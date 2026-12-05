@@ -19,13 +19,29 @@
 
 ---
 
-## 二、三大宿主安装与唤起方式
+## 二、两种日常唤起方式：自然语言（零记忆）& `/` 斜杠快捷指令
 
-| 宿主 | 安装命令（项目级 / 全局级） | 安装的 `/` 斜杠入口 | 对话唤起语法 |
+你**完全不需要背任何 CLI 命令或参数**。只要仓库做过一次 `fixctl init` + `fixctl setup`，在 Claude Code / Codex / Antigravity 中有两种等价用法：
+
+### 1. 自然语言直接说（最推荐，像跟资深工程师对话）
+
+| 你想做的事 | 直接在对话里这样说（中英文均可） | Skill 背后自动组合执行什么 |
+| --- | --- | --- |
+| **修一个 GitHub Bug** | *“帮我用 fixctl 修这个 issue：https://github.com/org/repo/issues/418”*<br>*“按 fixctl 流程修一下 #418，走完盲审和验证发 Draft PR”* | `intake` → `next` → 6 角色隔离执行 → `verify` → `publish` |
+| **处理 PR Review / QA 打回** | *“PR #419 同事 review 说要处理空列表和负数税率，帮我增量修一下，不用重跑全套”* | `revise --source review`（客观定轨 + 复用 `base` 证据）→ `next` → `publish` |
+| **查看进度与卡点** | *“GH-418 现在跑到哪一步了？盲审过了吗？有没有等我拍板的？”* | `status GH-418` + 读取 `state.json` / `review-*.json` 汇总汇报 |
+| **人类评论授权后恢复** | *“我已经在 PR 评论里回复同意 NV-0001 了（贴评论链接），继续把 GH-422 跑完”* | `resume GH-422 --reply <url>` → `next` → `publish` |
+| **确认是不是真 Bug（T0）** | *“先帮我查下 #502 是不是主干已经修过或设计如此，不用改代码就给 issue 留证据回复”* | `intake` → `repro/diagnose` → `classify --t0` → 盲审结论 → 回复 Issue |
+| **纯离线本地排查** | *“先别连 GitHub，离线用 fixctl 帮我修个本地 bug：空数组求平均会除零崩溃”* | `intake BUG-xxx --offline` → 完整隔离修复验证 → 本地生成 `pr_body.md` |
+| **复盘与质量度量** | *“帮我汇总一下最近 fixctl 修过的所有 bug 的耗时、返工次数和常见缺陷模式”* | `scorecard --all` + `harvest --all` 生成复盘总结 |
+
+### 2. 三大宿主装配路径 & `/` 斜杠快捷指令
+
+| 宿主 | 安装命令（项目级 / 全局级） | 安装的 `/` 斜杠入口 | 斜杠快捷写法 / 自然语言 |
 | --- | --- | --- | --- |
-| **Claude Code** | `fixctl setup claude`<br>（全局加 `--scope user`） | `.claude/skills/fixctl/`<br>`.claude/commands/fixctl.md`<br>`.claude/agents/fixctl-*.md` | `/fixctl https://github.com/org/repo/issues/418`<br>`/fixctl revise GH-418 Handle empty list` |
-| **Codex** | `fixctl setup codex`<br>（全局加 `--scope user`） | `.codex/skills/fixctl/`<br>`.codex/prompts/fixctl.md` | `/prompts:fixctl #418`<br>或 `$fixctl` / `/fixctl #418` |
-| **Antigravity (AGY)** | `fixctl setup antigravity`<br>（全局加 `--scope user`） | `.agents/skills/fixctl/`<br>`.agents/workflows/fixctl.md`（全局在 `~/.gemini/antigravity/global_workflows/`） | `/fixctl https://github.com/org/repo/issues/418`<br>`/fixctl revise GH-418 Handle empty list` |
+| **Claude Code** | `fixctl setup claude`<br>（全局加 `--scope user`） | `.claude/skills/fixctl/`<br>`.claude/commands/fixctl.md`<br>`.claude/agents/fixctl-*.md` | `/fixctl https://github.com/org/repo/issues/418`<br>或直接说：*“用 fixctl 修 #418”* |
+| **Codex** | `fixctl setup codex`<br>（全局加 `--scope user`） | `.codex/skills/fixctl/`<br>`.codex/prompts/fixctl.md` | `/prompts:fixctl #418` / `$fixctl`<br>或直接说：*“用 fixctl 修 #418”* |
+| **Antigravity (AGY)** | `fixctl setup antigravity`<br>（全局加 `--scope user`） | `.agents/skills/fixctl/`<br>`.agents/workflows/fixctl.md`（全局在 `~/.gemini/antigravity/global_workflows/`） | `/fixctl https://github.com/org/repo/issues/418`<br>或直接说：*“用 fixctl 修 #418”* |
 
 > **选 `--scope project` 还是 `--scope user`？**
 > - **团队协作推荐 `--scope project`**（默认）：把 `.fixctl.toml` 和宿主 Skill/Hook 提交进仓库，团队成员拉代码即共享同一套防线。
@@ -66,18 +82,26 @@
 
 **背景**：PR 发出去之后，同事 Review 留言说 *"请顺手补一个空购物车边界测试"*，或者 *"把折扣校验抽成一个 helper 函数，并处理负数税率"*。如果重跑整套 intake/repro/diagnose 太浪费时间！
 
-**做法 A（在对话里直接用 `/fixctl revise`）**：
+**做法 A（直接自然语言或 `/fixctl revise`）**：
 ```text
+# 自然语言直接说：
+"PR #419 同事 review 说要处理负数税率边界并补单测，用 fixctl 增量修一下，复用之前的 base 证据"
+
+# 或斜杠快捷写法：
 /fixctl revise GH-418 Handle negative tax rate edge case
 ```
 
-**做法 B（同事直接在 GitHub PR 下面评论指令，你用 `/fixctl resume` 拉取执行）**：
+**做法 B（同事直接在 GitHub PR 下面评论指令，你用自然语言或 `/fixctl resume` 拉取执行）**：
 - 同事在 PR 评论写：
   ```text
   /fixctl revise unit: Extract clampDiscount helper without changing behavior
   ```
-- 你在对话里输入：
+- 你在对话里直接说：
   ```text
+  # 自然语言：
+  "同事在 PR 评论发了 revise 指令，帮我按这条评论继续处理 GH-418：https://github.com/org/repo/pull/419#issuecomment-123456789"
+
+  # 或斜杠快捷写法：
   /fixctl resume GH-418 https://github.com/org/repo/pull/419#issuecomment-123456789
   ```
 
@@ -210,8 +234,12 @@ Skill 会继续从当前步骤无缝跑完。
 
 **背景**：开始排查 `#502` 后，复现阶段发现 `origin/main` 上周已经修过了，或者现象完全符合产品规范，不应该强行改代码。
 
-**做法**：
-- 如果一开始就知道可能无需改码，可在接单时指定，或在 `repro` 查明后由 Skill（或你）执行后置归类：
+**做法（自然语言即可触发 T0 研判）**：
+- 在对话里直接说：
+  ```text
+  "帮我用 fixctl 查一下 #502 是不是主干已经修过或者属于设计如此；如果确认不需要改代码，就走 T0 流程把证据写清楚并回复 issue"
+  ```
+- Skill 在复现查明后会自动执行后置归类（也可手动触发）：
   ```bash
   fixctl classify GH-502 --t0 fixed_on_main
   # 可选结论：by_design | fixed_on_main | cannot_reproduce | duplicate | invalid
@@ -235,9 +263,13 @@ Skill 会继续从当前步骤无缝跑完。
    [forge]
    provider = "local"
    ```
-2. 在对话里输入：
+2. 在对话里直接用自然语言或斜杠唤起：
    ```text
-   /fixctl BUG-101 --offline  （描述：修复空数组求平均时除零崩溃）
+   # 自然语言：
+   "先别连 GitHub，离线用 fixctl 帮我修一个本地 bug：空数组求平均时会触发除零崩溃"
+
+   # 或斜杠快捷写法：
+   /fixctl BUG-101 --offline  修复空数组求平均时除零崩溃
    ```
 3. Skill 依然会完整执行隔离 worktree、冻结 AC、根因定位、盲审与 `base vs fix` 对比；最后 `publish` 会将渲染好的 `pr_body.md`、`issue_comment.md` 和本地 receipt 写入 `.fixctl/tickets/BUG-101/`，你可以直接复制或上线后再推 PR。
 
@@ -245,7 +277,12 @@ Skill 会继续从当前步骤无缝跑完。
 
 ### 场景 8：团队复盘、知识复利与质量度量（`harvest` & `scorecard`）
 
-每单完成后，Skill 会自动执行收割与遥测记录，团队每周可以一键看全局数据：
+每单完成后，Skill 会自动执行收割与遥测记录，团队每周可以直接用自然语言让 AI 复盘，或在终端运行命令：
+
+```text
+# 在对话里直接说：
+"帮我用 fixctl 汇总最近修过的所有 bug 的耗时、返工次数、门禁失败热点，以及复利沉淀出的高频缺陷模式"
+```
 
 ```bash
 # 1. 查看所有已处理工单的客观质量大盘（耗时、等级、诚实结论、门禁失败次数、返工次数）
