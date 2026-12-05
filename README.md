@@ -52,6 +52,7 @@ You don't type `fixctl intake / next / done` manually — invoke the Skill via *
 
 ## Documentation
 
+- [**User Guide (8 Production Scenarios & FAQ)**](docs/USER-GUIDE.md)
 - [MVP Specification](docs/MVP-SPEC.md)
 - [Technical Design Document](docs/TECH-DESIGN.md)
 - [Bundled Universal Skill](fixctl/skill/SKILL.md)
