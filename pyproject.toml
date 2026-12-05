@@ -22,6 +22,11 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/xiudongy/fixctl"
+Repository = "https://github.com/xiudongy/fixctl"
+Issues = "https://github.com/xiudongy/fixctl/issues"
+
 [project.scripts]
 fixctl = "fixctl.cli:main"
 

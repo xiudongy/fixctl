@@ -21,7 +21,7 @@ Coding agents are great at reasoning and writing patches — and terrible at pol
 
 ```bash
 # Install CLI + bundled Skill Pack (Python 3.12+, zero third-party runtime dependencies)
-uv tool install .
+uv tool install git+https://github.com/xiudongy/fixctl.git
 
 # Auto-detect your single-repo or monorepo stack & write .fixctl.toml
 fixctl init
