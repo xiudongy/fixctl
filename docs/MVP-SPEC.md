@@ -157,7 +157,9 @@ test_globs = ["**/*test*", "**/*spec*", "tests/**", "__tests__/**"]
 
 ---
 
-## 7. CLI Surface (MVP Commands)
+## 7. Skill Entrypoint & Control-Plane CLI Surface
+
+Developers invoke the bundled **`/fixctl` Skill** inside Claude Code, Codex, or Antigravity (via `/fixctl <issue-url | #123 | revise ...>` or natural language). The Skill orchestrates subagents and composes the deterministic CLI primitives below behind the scenes; humans only run `init / setup / doctor` once and `waive / accept / decide` for red-line governance overrides.
 
 | Command | Purpose |
 | --- | --- |

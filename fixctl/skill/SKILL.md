@@ -1,57 +1,70 @@
 ---
 name: fixctl
-description: Fix a production defect ticket under deterministic `fixctl` control-plane gates — from intake and frozen reproduction through blind review, base-vs-fix verification, and honest PR publication. Works across TypeScript, Python, Java, Go, and monorepos.
+description: >-
+  Fix a production bug or handle post-PR review/CI/QA feedback under deterministic
+  `fixctl` control-plane gates (intake -> frozen repro -> diagnose -> scope -> fix ->
+  blind review -> base-vs-fix verify -> honest PR publish, plus 4-track revise).
+  Invoke via `/fixctl <issue-url | #123 | revise ...>` or whenever the user asks to
+  fix a GitHub issue, patch a production defect, or address PR review/QA feedback in
+  a repo configured with `.fixctl.toml`.
+argument-hint: "<issue-url | #123 | TICKET | revise TICKET ...>"
+user-invocable: true
 ---
 
-# `fixctl` — Production Bugfix Control Plane Skill
+# `/fixctl` — Production Bugfix Control Plane Skill
 
-You fix one defect ticket. `fixctl` owns the workflow order, gates, risk tiering, and verification verdicts. You never skip steps or declare completion without passing the gate.
+You are the orchestrator for a governed production bugfix. **The user interacts with you via `/fixctl` or natural language — they never run control-plane CLI steps manually.** You call and compose `fixctl` CLI commands behind the scenes, launch isolated subagent roles when instructed, and surface only concise milestones or human-decision `STOP` points.
 
 Read [rules.md](rules.md) before starting.
 
-## Procedure
+## Arguments (`$ARGUMENTS`)
 
-1. If the ticket is not initialized yet, run:
-   ```sh
-   fixctl intake <TICKET>
-   ```
-   (`fixctl intake` automatically locks `base`, creates the isolated worktree, and passes the `intake` gate.)
-2. Run:
+Parse `$ARGUMENTS` (or the user's message) to determine the entry action:
+
+1. **New or existing bug ticket** (GitHub Issue URL, `#123`, or ticket ID like `GH-418` / `BUG-42`):
+   - If the ticket workspace does not exist yet, initialize it with `fixctl intake <TICKET>` (automatically locks `base`, creates an isolated worktree, and passes the `intake` gate).
+   - Then enter the control-plane loop with `fixctl next <TICKET>`.
+2. **Post-PR review / CI / QA feedback** (e.g. `revise GH-418 Handle empty list`, or user describes review/QA comments on an existing ticket):
+   - Run `fixctl revise <TICKET> --source review|ci|qa --summary "<finding>" [--track lite|unit|proof|full]`.
+   - Then enter the control-plane loop with `fixctl next <TICKET>`.
+3. **Resume after a human decision** (e.g. `resume GH-418 <reply-url>`):
+   - Run `fixctl resume <TICKET> [--reply <url>] [--redo <step>]`.
+   - Then continue with `fixctl next <TICKET>`.
+4. **No arguments provided**:
+   - Check active tickets with `fixctl scorecard --all` (or `.fixctl/tickets`), or ask the user for the GitHub issue URL / bug description.
+
+## Orchestration Loop (Composing `fixctl` CLI Primitives)
+
+Drive the ticket autonomously by looping `fixctl next` until `STOP`:
+
+1. Run:
    ```sh
    fixctl next <TICKET>
    ```
-3. Inspect the output:
+2. Inspect the output:
    - **`STEP` / `ACTOR` / `TIER` / `BRIEF`**: Execute or delegate the step.
-     - If `ACTOR` is `main`, perform the step and write the exact `RESULT FILE`.
-     - If `ACTOR` names a subagent (`reproducer`, `diagnoser`, `scanner`, `fixer`, `reviewer`, `harvester`), launch that role in an isolated child context with the exact `BRIEF` from `fixctl next`. **Never inject your own reasoning or defense into a `reviewer` brief.**
-     - If `ACTOR` is `script`, execute the exact command specified in `BRIEF` (`fixctl verify` and `fixctl publish` automatically pass their gates on success).
-   - **`STOP`**: Follow the stop reason (`done`, `product_question`, `gate_stuck`, `not_reproduced`, `blocked`). If a harvest `BRIEF` is included on `done`, run `fixctl harvest <TICKET>` (or delegate to `harvester`), then end the run.
-   - **`ERROR`**: Do not guess or work around the error. Report it and end cleanly.
-4. For agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`), run the deterministic gate:
+     - If `ACTOR` is `main`: perform the step and write the exact `RESULT FILE`.
+     - If `ACTOR` names a subagent (`reproducer`, `diagnoser`, `scanner`, `fixer`, `reviewer`, `harvester`): launch that isolated role (`fixctl-<role>`) with the exact `BRIEF` from `fixctl next`. **Never inject your own reasoning or defense into a `reviewer` brief.**
+     - If `ACTOR` is `script`: run the exact command specified in `BRIEF` (`fixctl verify` and `fixctl publish` automatically run and pass their own gates on success).
+   - **`STOP`**: Honor the stop reason (`done`, `product_question`, `gate_stuck`, `not_reproduced`, `blocked`).
+     - On `done`: if a harvest `BRIEF` is present, run `fixctl harvest <TICKET>` (or delegate to `harvester`), then present the concise PR URL, honest verdict label, and evidence summary to the user.
+     - On human-decision stops: present the clear options and exact reply command (`/fixctl accept ...`, `/fixctl decide ...`, or `/fixctl revise ...`), then stop cleanly.
+   - **`ERROR`**: Do not guess or bypass the error. Report it and stop cleanly.
+3. For agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`), validate via the deterministic gate:
    ```sh
    fixctl done <TICKET> <STEP>
    ```
-5. If the gate passes (`GATE PASS`), go back to step 2.
-6. If the gate fails (`GATE FAIL`), read every failure reason:
+   (For deterministic commands `intake`, `verify`, and `publish`, the command itself already passes its gate.)
+4. If `GATE PASS`, return to step 1 (`fixctl next <TICKET>`).
+5. If `GATE FAIL`, read every failure reason:
    - Fix the underlying defect or artifact (never edit `state.json` or tamper with `review-*.json` / frozen `ac.json`).
    - If `GATE NEXT` says `rework_fix`, delegate to `fixer` for a new commit on the ticket worktree.
-   - Repeat step 4 until `GATE PASS` or `fixctl` issues a `STOP`.
-
-## Incremental Follow-Up Revisions (`revise`)
-
-When PR review, CI, or QA reports an issue after `publish`, do **not** redo intake, repro, or diagnosis if the root cause still holds:
-
-```sh
-fixctl revise <TICKET> --source review|ci|qa --summary "<finding>" [--track lite|unit|proof|full]
-fixctl next <TICKET>
-```
-
-`fixctl` enforces objective diff risk floors (`lite` for test-only, `unit` for scoped non-risk refactor, `proof` for behavior/sensitive-domain changes with reused `base` proof, `full` for schema migrations or new monorepo packages).
+   - Repeat step 3 until `GATE PASS` or a `STOP` is issued.
 
 ## Human Authority Boundaries
 
 Agents may **never** execute `fixctl waive`, `fixctl accept`, or `fixctl decide` (the `PreToolUse` hook blocks them). When a high/critical finding is deferred, an AC is unproven, or a product decision is ambiguous:
 
 1. Run `fixctl stop <TICKET> --reason product_question|blocked --detail "<clear options & recommendation>"`.
-2. Let a verified human reply via PR/issue comment (`/fixctl accept ...`, `/fixctl decide ...`, `/fixctl revise ...`) or from their own shell.
-3. Resume with `fixctl resume <TICKET> --reply <comment-url>`.
+2. Let a verified human reply via GitHub PR/issue comment (`/fixctl accept ...`, `/fixctl decide ...`, `/fixctl revise ...`) or from their own terminal.
+3. Resume when invoked again via `/fixctl resume <TICKET> --reply <comment-url>`.

@@ -134,8 +134,29 @@ def _merge_hooks_config(settings_path: Path, *, matcher: str, include_env: bool 
     return settings_path
 
 
+def _install_slash_command(dest: Path, *, skill_dir: Path, runtime_name: str) -> Path:
+    """Install a `/` slash-command / workflow shim that invokes the installed `fixctl` skill."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    skill_md = skill_dir / "SKILL.md"
+    rules_md = skill_dir / "rules.md"
+    content = (
+        "---\n"
+        "description: Run a governed production bugfix or post-PR revise via the fixctl control plane\n"
+        'argument-hint: "<issue-url | #123 | TICKET | revise TICKET ...>"\n'
+        "---\n\n"
+        f"# `/fixctl` ({runtime_name} slash entrypoint)\n\n"
+        "Invoke the `fixctl` skill to handle this request end-to-end by composing `fixctl` CLI primitives "
+        "and isolated subagent roles. Do not ask the user to run control-plane CLI commands manually.\n\n"
+        f"1. Read `{skill_md}` and `{rules_md}`.\n"
+        "2. Parse the user arguments below and follow the `fixctl` Skill procedure until `STOP`:\n\n"
+        "$ARGUMENTS\n"
+    )
+    dest.write_text(content, encoding="utf-8")
+    return dest
+
+
 def setup_runtime(runtime: str, repo_root: Path, *, scope: str = "project") -> dict[str, Any]:
-    """Install bundled `fixctl` skill, subagent definitions, and runtime-specific guardrail hooks."""
+    """Install bundled `fixctl` skill, `/` slash entrypoint, subagent roles, and guardrail hooks."""
     rt = runtime.strip().lower()
     if rt not in ("claude", "codex", "antigravity", "agy"):
         raise ValueError(f"Unsupported runtime {runtime!r}; choose claude, codex, or antigravity")
@@ -145,6 +166,11 @@ def setup_runtime(runtime: str, repo_root: Path, *, scope: str = "project") -> d
 
     if rt == "claude":
         skill_dest = _copy_skill_tree(base / ".claude" / "skills" / "fixctl")
+        slash_cmd = _install_slash_command(
+            base / ".claude" / "commands" / "fixctl.md",
+            skill_dir=skill_dest,
+            runtime_name="Claude Code",
+        )
         agents = _install_claude_agents(base / ".claude" / "agents")
         settings = _merge_hooks_config(
             base / ".claude" / "settings.json",
@@ -152,16 +178,25 @@ def setup_runtime(runtime: str, repo_root: Path, *, scope: str = "project") -> d
             include_env=True,
         )
         result["skill_dir"] = str(skill_dest)
+        result["slash_command"] = str(slash_cmd)
+        result["invoke"] = "/fixctl <issue-url | #123 | revise ...>"
         result["agents"] = agents
         result["settings"] = str(settings)
     elif rt == "codex":
         skill_dest = _copy_skill_tree(base / ".codex" / "skills" / "fixctl")
+        slash_cmd = _install_slash_command(
+            base / ".codex" / "prompts" / "fixctl.md",
+            skill_dir=skill_dest,
+            runtime_name="Codex",
+        )
         hooks_path = _merge_hooks_config(
             base / ".codex" / "hooks.json",
             matcher="shell|exec|Bash|Write|Edit",
             include_env=True,
         )
         result["skill_dir"] = str(skill_dest)
+        result["slash_command"] = str(slash_cmd)
+        result["invoke"] = "/prompts:fixctl <issue-url>  (or $fixctl / /fixctl)"
         result["hooks"] = str(hooks_path)
     else:
         # Antigravity / AGY: skills live in ~/.agents/skills or <repo>/.agents/skills
@@ -170,6 +205,11 @@ def setup_runtime(runtime: str, repo_root: Path, *, scope: str = "project") -> d
         )
         if scope == "user":
             skill_dest = _copy_skill_tree(Path.home() / ".agents" / "skills" / "fixctl")
+            slash_cmd = _install_slash_command(
+                Path.home() / ".gemini" / "antigravity" / "global_workflows" / "fixctl.md",
+                skill_dir=skill_dest,
+                runtime_name="Antigravity",
+            )
             hooks_path = _merge_hooks_config(
                 Path.home() / ".gemini" / "config" / "hooks.json",
                 matcher=agy_matcher,
@@ -177,12 +217,19 @@ def setup_runtime(runtime: str, repo_root: Path, *, scope: str = "project") -> d
             )
         else:
             skill_dest = _copy_skill_tree(repo_root.resolve() / ".agents" / "skills" / "fixctl")
+            slash_cmd = _install_slash_command(
+                repo_root.resolve() / ".agents" / "workflows" / "fixctl.md",
+                skill_dir=skill_dest,
+                runtime_name="Antigravity",
+            )
             hooks_path = _merge_hooks_config(
                 repo_root.resolve() / ".agents" / "hooks.json",
                 matcher=agy_matcher,
                 include_env=False,
             )
         result["skill_dir"] = str(skill_dest)
+        result["slash_command"] = str(slash_cmd)
+        result["invoke"] = "/fixctl <issue-url | #123 | revise ...>"
         result["hooks"] = str(hooks_path)
 
     return result
