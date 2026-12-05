@@ -361,12 +361,14 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     )
 
             elif step == Step.VERIFY:
-                brief = f"Run `fixctl verify {state.ticket}` and then `fixctl done {state.ticket} verify`."
+                brief = (
+                    f"Run `fixctl verify {state.ticket}` (auto-passes the verify gate when all ACs match)."
+                )
 
             elif step == Step.PUBLISH:
                 brief = (
-                    f"Run `fixctl render {state.ticket}`, then `fixctl publish {state.ticket}`, "
-                    f"then `fixctl done {state.ticket} publish`."
+                    f"Run `fixctl publish {state.ticket}` "
+                    f"(renders with privacy scan, publishes PR/comment, and auto-passes the publish gate)."
                 )
 
             return NextInstruction(
@@ -402,11 +404,25 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
         )
 
 
-def run_done_gate(store: TicketStore, step: Step, cfg: FixctlConfig) -> GateOutcome:
+def run_done_gate(
+    store: TicketStore,
+    step: Step,
+    cfg: FixctlConfig,
+    *,
+    idempotent: bool = True,
+) -> GateOutcome:
     """Execute the gate for `step`, enforce ordering prerequisites, update `state.json`, and manage budgets."""
     gate_fn = GATES[step]
     with store.transaction() as state:
         _sync_worktree_head(state)
+
+        head_rec = state.head_sha if step in HEAD_BOUND and state.tier != Tier.T0 else None
+        if (
+            idempotent
+            and step in (Step.INTAKE, Step.VERIFY, Step.PUBLISH)
+            and state.passed_gate(step, head=head_rec) is not None
+        ):
+            return GateOutcome(passed=True, details={"already_passed": True})
 
         # Enforce strict pipeline ordering: cannot skip prerequisite steps
         missing = missing_prerequisites(state, step)
@@ -419,7 +435,6 @@ def run_done_gate(store: TicketStore, step: Step, cfg: FixctlConfig) -> GateOutc
             )
 
         outcome = gate_fn(store, state, cfg)
-        head_rec = state.head_sha if step in HEAD_BOUND and state.tier != Tier.T0 else None
         state.gates.append(
             GateRecord(
                 step=step.value,

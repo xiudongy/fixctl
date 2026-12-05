@@ -15,6 +15,7 @@ Read [rules.md](rules.md) before starting.
    ```sh
    fixctl intake <TICKET>
    ```
+   (`fixctl intake` automatically locks `base`, creates the isolated worktree, and passes the `intake` gate.)
 2. Run:
    ```sh
    fixctl next <TICKET>
@@ -23,10 +24,10 @@ Read [rules.md](rules.md) before starting.
    - **`STEP` / `ACTOR` / `TIER` / `BRIEF`**: Execute or delegate the step.
      - If `ACTOR` is `main`, perform the step and write the exact `RESULT FILE`.
      - If `ACTOR` names a subagent (`reproducer`, `diagnoser`, `scanner`, `fixer`, `reviewer`, `harvester`), launch that role in an isolated child context with the exact `BRIEF` from `fixctl next`. **Never inject your own reasoning or defense into a `reviewer` brief.**
-     - If `ACTOR` is `script`, execute the exact command specified in `BRIEF`.
+     - If `ACTOR` is `script`, execute the exact command specified in `BRIEF` (`fixctl verify` and `fixctl publish` automatically pass their gates on success).
    - **`STOP`**: Follow the stop reason (`done`, `product_question`, `gate_stuck`, `not_reproduced`, `blocked`). If a harvest `BRIEF` is included on `done`, run `fixctl harvest <TICKET>` (or delegate to `harvester`), then end the run.
    - **`ERROR`**: Do not guess or work around the error. Report it and end cleanly.
-4. After the step completes, run its gate:
+4. For agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`), run the deterministic gate:
    ```sh
    fixctl done <TICKET> <STEP>
    ```

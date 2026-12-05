@@ -162,11 +162,11 @@ test_globs = ["**/*test*", "**/*spec*", "tests/**", "__tests__/**"]
 | Command | Purpose |
 | --- | --- |
 | `fixctl init [--force]` | Auto-detect repo topology (single/monorepo), language stacks (TS/Python/Java/Go), test/CI setup, and write `.fixctl.toml` |
-| `fixctl intake <ticket> [--title ...]` | Initialize ticket workspace, lock `base`, create isolated worktree, fetch issue via `TrackerAdapter` |
+| `fixctl intake <ticket> [--title ...]` | Initialize ticket workspace, lock `base`, create isolated worktree, fetch issue via `TrackerAdapter`, and **auto-pass** the `intake` gate |
 | `fixctl next <ticket>` | Output deterministic `STEP`, `ACTOR`, `TIER`, `STEP FILE`, `RESULT FILE`, `AGENT`, and full `BRIEF` (or `STOP` / `ERROR`) |
-| `fixctl done <ticket> <step>` | Execute step gate checks, advance state machine or report exact failure reasons |
+| `fixctl done <ticket> <step>` | Execute step gate checks for agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`); idempotent for auto-gated steps (`intake`, `verify`, `publish`) |
 | `fixctl status <ticket> [--json]` | Show classification, step progress, active revision, seals, and completion label preview |
-| `fixctl verify <ticket> [--side base\|fix\|both]` | Run frozen `ac.json` checks & regression tests on `base` and/or `fix`, recording `verify.json` |
+| `fixctl verify <ticket> [--side base\|fix\|both]` | Run frozen `ac.json` checks & regression tests on `base` and/or `fix`, recording `verify.json` and **auto-passing** the `verify` gate when `--side both` and prerequisites are met |
 | `fixctl risk <ticket>` | Compute diff stats, risk pattern hits, contract/migration flags, and tier escalation inputs (`risk.json`) |
 | `fixctl related <ticket> [--fresh]` | Discover and execute related tests (Ring 1 diff → Ring 2 `rg` references → Ring 3 native command) |
 | `fixctl scan <ticket> --pattern <regex>` | Run language-agnostic same-defect scan across repo/packages (`scan.json`) |
@@ -175,7 +175,7 @@ test_globs = ["**/*test*", "**/*spec*", "tests/**", "__tests__/**"]
 | `fixctl resume <ticket> [--reply <ref>] [--redo <step>]` | Resume stopped ticket and ingest verified human commands (`/fixctl accept|decide|revise`) |
 | `fixctl waive / decide / accept <ticket> ...` | Human-only governance commands (refused by `fixctl hook` inside agent sessions) |
 | `fixctl render <ticket>` | Deterministically render PR body, evidence table, and issue summary with privacy secret checks |
-| `fixctl publish <ticket> [--dry-run]` | Push branch, create/update Draft PR via `ForgeAdapter`, post evidence comment via `TrackerAdapter` |
+| `fixctl publish <ticket> [--dry-run]` | Push branch, create/update Draft PR via `ForgeAdapter`, post evidence comment via `TrackerAdapter`, and **auto-pass** the `publish` gate |
 | `fixctl harvest <ticket> \| --all` | Collect reusable `facts`, `shapes`, and `gaps` at ticket close |
 | `fixctl scorecard <ticket> \| --all` | Report elapsed time, gate failures, rework loops, and token/cost usage |
 | `fixctl setup <claude\|codex\|antigravity>` | Install bundled universal `fixing-bugs` skill, agent roles, and guardrail hooks for the chosen runtime |

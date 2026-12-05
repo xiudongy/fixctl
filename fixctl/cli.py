@@ -165,10 +165,11 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         "captured_at": utc_now(),
     }
     store.write_json("preflight.json", preflight)
+    outcome = run_done_gate(store, Step.INTAKE, cfg)
     if args.json:
-        _out_json(preflight)
+        _out_json({**preflight, "gate": outcome.to_dict()})
     else:
-        print(f"INTAKE OK: {tid}")
+        print(f"INTAKE OK: {tid}" + (" (gate passed)" if outcome.passed else " (gate failed)"))
         print(f"  base:     {base_sha[:12]}")
         if branch:
             print(f"  branch:   {branch}")
@@ -176,7 +177,9 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         else:
             print(f"  tier:     T0 ({args.t0})")
         print(f"  dir:      {store.dir}")
-    return 0
+        for r in outcome.reasons:
+            print(f"  - {r}")
+    return 0 if outcome.passed else 1
 
 
 def _cmd_classify(args: argparse.Namespace) -> int:
@@ -293,8 +296,15 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                 st.head_sha = head
             state = store.read()
     rec = run_verification(store, state, cfg, side=args.side)
+    gate_outcome = None
+    if args.side == "both" and not missing_prerequisites(state, Step.VERIFY):
+        gate_outcome = run_done_gate(store, Step.VERIFY, cfg, idempotent=False)
+
     if args.json:
-        _out_json(rec)
+        payload = dict(rec)
+        if gate_outcome is not None:
+            payload["gate"] = gate_outcome.to_dict()
+        _out_json(payload)
     else:
         print(f"VERIFY ({args.side}) recorded -> {store.path('verify.json')}")
         for s in ("base", "fix"):
@@ -305,7 +315,14 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                 print(f"  {s:4s}: exit={entry.get('exit_code')} acs=[{summary}]")
         if rec.get("reused_base"):
             print("  note: reused verified base-side proof from prior run")
-    return 0
+        if gate_outcome is not None:
+            if gate_outcome.passed:
+                print(f"GATE PASS: {store.ticket} verify")
+            else:
+                print(f"GATE FAIL: {store.ticket} verify")
+                for r in gate_outcome.reasons:
+                    print(f"  - {r}")
+    return 0 if (gate_outcome is None or gate_outcome.passed) else 1
 
 
 def _cmd_risk(args: argparse.Namespace) -> int:
@@ -646,14 +663,21 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         "published_at": utc_now(),
     }
     store.write_json("published.json", published)
+    outcome = run_done_gate(store, Step.PUBLISH, cfg)
     if args.json:
-        _out_json(published)
+        _out_json({**published, "gate": outcome.to_dict()})
     else:
         print(f"PUBLISHED: {state.ticket} ({manifest['label']})")
         if pr_url:
             print(f"  PR:      {pr_url}")
         print(f"  Comment: {receipt.url}")
-    return 0
+        if outcome.passed:
+            print(f"GATE PASS: {state.ticket} publish (DONE)")
+        else:
+            print(f"GATE FAIL: {state.ticket} publish")
+            for r in outcome.reasons:
+                print(f"  - {r}")
+    return 0 if outcome.passed else 1
 
 
 def _cmd_harvest(args: argparse.Namespace) -> int:

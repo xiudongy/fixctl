@@ -362,3 +362,58 @@ def test_review_cross_reviewer_finding_collision_and_rework_reopens_fix(
     )
     assert main(["--repo", str(repo), "done", "GH-305", "review"]) == 1
     assert store.read().facts.get("rework_required_from_head") == head
+
+
+def test_deterministic_commands_auto_pass_their_gates(
+    python_bug_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`fixctl intake`, `fixctl verify` (after review), and `fixctl publish` auto-pass their gates cleanly."""
+    repo = python_bug_repo
+    assert main(["--repo", str(repo), "init"]) == 0
+    assert (
+        main(
+            [
+                "--repo",
+                str(repo),
+                "intake",
+                "GH-500",
+                "--offline",
+                "--title",
+                "Streamlined UX",
+                "--t0",
+                "by_design",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    # Immediately after `fixctl intake`, `fixctl next` goes straight to `repro` (no redundant `done intake`!)
+    assert main(["--repo", str(repo), "next", "GH-500"]) == 0
+    out = capsys.readouterr().out
+    assert "STEP: repro" in out
+
+    # Explicit `done intake` remains idempotent
+    assert main(["--repo", str(repo), "done", "GH-500", "intake"]) == 0
+
+    assert main(["--repo", str(repo), "done", "GH-500", "repro"]) == 0
+    assert main(["--repo", str(repo), "next", "GH-500"]) == 0
+    cfg = load_config(repo)
+    store = TicketStore("GH-500", cfg.tickets_root)
+    store.write_json(
+        "review-R1-conclusion.json",
+        {
+            "review_id": "R1-conclusion",
+            "kind": "conclusion",
+            "head": None,
+            "verdict": "approve",
+            "findings": [],
+        },
+    )
+    assert main(["--repo", str(repo), "done", "GH-500", "review"]) == 0
+
+    # `fixctl publish` auto-passes `publish` gate and marks ticket DONE!
+    assert main(["--repo", str(repo), "publish", "GH-500"]) == 0
+    st = store.read()
+    assert st.stopped is not None and st.stopped["reason"] == "done"
+    assert store.path("scorecard.json").is_file()
