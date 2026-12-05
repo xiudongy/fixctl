@@ -1,0 +1,76 @@
+"""Objective ticket telemetry (`scorecard.json`) for measuring gate rework, failures, and outcomes."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from fixctl.core.label import compute_label
+from fixctl.core.state import TicketStore, utc_now
+
+
+def _parse_iso(ts: str) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def build_scorecard(store: TicketStore) -> dict[str, Any]:
+    state = store.read()
+    label_report = compute_label(store, state)
+
+    created = _parse_iso(state.created_at)
+    ended = (
+        _parse_iso(state.stopped["at"])
+        if state.stopped and state.stopped.get("at")
+        else _parse_iso(state.updated_at)
+    )
+    elapsed_sec = max(0, int((ended - created).total_seconds())) if created and ended else 0
+
+    failed_gates = [{"step": g.step, "at": g.at, "reasons": g.reasons} for g in state.gates if not g.passed]
+    passed_steps = [g.step for g in state.gates if g.passed]
+    rework_count = max(0, len([g for g in state.gates if g.step == "fix" and g.passed]) - 1)
+
+    card = {
+        "ticket": state.ticket,
+        "generated_at": utc_now(),
+        "tier": state.tier.value,
+        "conclusion": state.conclusion.value if state.conclusion else None,
+        "label": label_report.label,
+        "stopped_reason": state.stopped.get("reason") if state.stopped else None,
+        "elapsed_seconds": elapsed_sec,
+        "passed_steps": passed_steps,
+        "failed_gate_count": len(failed_gates),
+        "failed_gates": failed_gates,
+        "review_rounds": max((r.round for r in state.reviews), default=0),
+        "revisions": len(state.revisions) + (1 if state.active_revision else 0),
+        "rework_count": rework_count,
+        "waivers": len(state.waivers),
+        "acceptances": len(state.acceptances),
+        "unaccepted_blockers": list(label_report.unaccepted_blockers),
+    }
+    store.write_json("scorecard.json", card)
+    return card
+
+
+def aggregate_scorecards(tickets_root: Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    if not tickets_root.is_dir():
+        return rows
+    for tdir in sorted(tickets_root.iterdir()):
+        if not (tdir / "state.json").is_file():
+            continue
+        sc_path = tdir / "scorecard.json"
+        if sc_path.is_file():
+            try:
+                rows.append(json.loads(sc_path.read_text(encoding="utf-8")))
+                continue
+            except (OSError, ValueError):
+                pass
+        rows.append(build_scorecard(TicketStore(tdir.name, tickets_root)))
+    return rows

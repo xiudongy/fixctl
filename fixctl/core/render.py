@@ -1,0 +1,180 @@
+"""Deterministic PR description and issue comment renderer with mandatory privacy scan."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fixctl.core.config import FixctlConfig
+from fixctl.core.label import compute_label
+from fixctl.core.models import Tier
+from fixctl.core.privacy import load_local_secrets, scan_privacy
+from fixctl.core.state import TicketStore, utc_now
+
+
+class PrivacyBlockedError(RuntimeError):
+    def __init__(self, categories: list[str], target: str) -> None:
+        self.categories = categories
+        self.target = target
+        super().__init__(
+            f"Privacy check refused rendering {target}: matched secret categories {', '.join(categories)}"
+        )
+
+
+def _secret_dirs(cfg: FixctlConfig) -> list[Path]:
+    dirs: list[Path] = []
+    for pkg in cfg.packages:
+        p = pkg.resolve_path(cfg.repo_root)
+        if p != cfg.repo_root:
+            dirs.append(p)
+    return dirs
+
+
+def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, Any]:
+    """Render deterministic `render/pr_body.md`, `render/issue_comment.md`, and `render/manifest.json`."""
+    state = store.read()
+    report = compute_label(store, state)
+    diag = store.read_json("diagnosis.json")
+    risk = store.read_json("risk.json")
+    related = store.read_json("related.json")
+    summary = store.read_json("summary.json")
+
+    lines: list[str] = [
+        f"## {state.ticket}: {state.title or 'Bugfix'}",
+        "",
+        f"**Verdict:** `{report.label}` · **Verification Tier:** `{report.tier.value}`"
+        + (f" · **Head:** `{state.head_sha[:10]}`" if state.tier != Tier.T0 and state.head_sha else ""),
+        "",
+    ]
+
+    if state.active_revision:
+        rev = state.active_revision
+        lines.extend(
+            [
+                f"> **Incremental Revision `{rev.get('id')}`** (`track={rev.get('effective_track')}`, "
+                f"source=`{rev.get('source')}`): {rev.get('summary', '')}",
+                "",
+            ]
+        )
+
+    raw_fwd = diag.get("first_wrong_decision")
+    fwd: dict[str, Any] = raw_fwd if isinstance(raw_fwd, dict) else {}
+    if fwd:
+        cite = f"{fwd.get('file', '')}:{fwd.get('line', '')}@{str(fwd.get('sha', state.base_sha))[:10]}"
+        lines.extend(
+            [
+                "### Root Cause",
+                f"- **First wrong decision:** `{cite}` — {fwd.get('why', '')}",
+            ]
+        )
+        for ev in (diag.get("evidence") or [])[:5]:
+            lines.append(f"- **Evidence:** {ev}")
+        lines.append("")
+
+    if report.ac_rows:
+        lines.extend(
+            [
+                "### Verification Evidence (`base` vs `fix`)",
+                "",
+                "| AC | Kind | Level | Base | Fix | Result |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for row in report.ac_rows:
+            mark = "PASS" if row.met else "UNMET"
+            extra = f" (injected: {row.ac.injected})" if row.ac.injected else ""
+            lines.append(
+                f"| `{row.ac.id}` | {row.ac.kind} | {row.measured_level} | `{row.base_status}` | `{row.fix_status}` | **{mark}**{extra} |"
+            )
+        lines.append("")
+
+    if report.criteria:
+        lines.append("### Gate Criteria")
+        for key, ok in report.criteria.items():
+            box = "x" if ok else " "
+            lines.append(f"- [{box}] `{key}`")
+        lines.append("")
+
+    if risk and state.tier != Tier.T0:
+        lines.append("### Diff & Regression Scope")
+        lines.append(
+            f"- Production diff: **{len(risk.get('prod_files', []))}** file(s), "
+            f"**+{risk.get('prod_lines_added', 0)} / -{risk.get('prod_lines_deleted', 0)}** lines"
+        )
+        pkgs = risk.get("affected_packages") or []
+        if pkgs:
+            lines.append(f"- Affected packages: {', '.join(f'`{p}`' for p in pkgs)}")
+        if risk.get("risk_hits"):
+            lines.append(f"- Risk triggers: {', '.join(f'`{k}`' for k in sorted(risk['risk_hits']))}")
+        if related:
+            lines.append(f"- Related regression check: `{'PASS' if related.get('passed') else 'FAIL'}`")
+        lines.append("")
+
+    if report.not_verified or report.open_points:
+        lines.append("### Not Verified / Open Points")
+        for nv_id, text in sorted(report.not_verified.items()):
+            tag = " *(accepted)*" if nv_id in report.accepted_items else ""
+            lines.append(f"- `{nv_id}`: {text}{tag}")
+        for op_id, text in sorted(report.open_points.items()):
+            tag = " *(accepted)*" if op_id in report.accepted_items else ""
+            lines.append(f"- `{op_id}`: {text}{tag}")
+        lines.append("")
+
+    if report.unaccepted_blockers:
+        prefix = cfg.channel.human_command_prefix
+        lines.append("### Human Action Commands")
+        lines.append("```text")
+        for item in report.unaccepted_blockers:
+            lines.append(f"{prefix} accept {item}: <reason>")
+        lines.append("```")
+        lines.append("")
+
+    if summary.get("notes"):
+        lines.extend(["### Notes", str(summary["notes"]), ""])
+
+    lines.append("---")
+    lines.append("*Generated deterministically by `fixctl` from verified gate records.*")
+
+    pr_body = "\n".join(lines) + "\n"
+    if state.tier == Tier.T0:
+        issue_comment = (
+            f"### `fixctl` Triage Conclusion · {state.ticket}\n\n"
+            f"- **Verdict:** `{report.label}` (`T0` — no code change)\n"
+        )
+        if summary.get("notes"):
+            issue_comment += f"- **Summary:** {summary['notes']}\n"
+    else:
+        issue_comment = (
+            f"### `fixctl` Verification Update · {state.ticket}\n\n"
+            f"- **Verdict:** `{report.label}` (`{report.tier.value}`)\n"
+            f"- **Branch:** `{state.branch}` (`{state.head_sha[:10] if state.head_sha else 'n/a'}`)\n"
+            f"- **Criteria met:** {sum(1 for v in report.criteria.values() if v)}/{len(report.criteria)}\n"
+        )
+        if report.unaccepted_blockers:
+            issue_comment += (
+                f"- **Items needing human acceptance:** "
+                f"{', '.join(f'`{i}`' for i in report.unaccepted_blockers)}\n"
+            )
+
+    terms = load_local_secrets(cfg.repo_root, cfg.privacy.secret_env_files, extra_dirs=_secret_dirs(cfg))
+    for name, content in (("render/pr_body.md", pr_body), ("render/issue_comment.md", issue_comment)):
+        hits = scan_privacy(content, terms, cfg.privacy.extra_patterns)
+        if hits:
+            raise PrivacyBlockedError(hits, name)
+
+    render_dir = store.path("render")
+    render_dir.mkdir(parents=True, exist_ok=True)
+    (render_dir / "pr_body.md").write_text(pr_body, encoding="utf-8")
+    (render_dir / "issue_comment.md").write_text(issue_comment, encoding="utf-8")
+
+    manifest = {
+        "ticket": state.ticket,
+        "head_sha": state.head_sha,
+        "rendered_at": utc_now(),
+        "label": report.label,
+        "tier": report.tier.value,
+        "files": ["render/pr_body.md", "render/issue_comment.md"],
+        "privacy_checked": True,
+    }
+    store.write_json("render/manifest.json", manifest)
+    return manifest

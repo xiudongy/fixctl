@@ -1,0 +1,316 @@
+"""Two-tier progressive verification backends: `worktree` (default) and `ephemeral` (containers/hooks)."""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import socket
+import subprocess
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fixctl.core.acceptance import (
+    ac_digest,
+    check_scripts_digest,
+    defect_digest,
+    load_acs,
+    parse_ac_jsonl,
+)
+from fixctl.core.config import FixctlConfig
+from fixctl.core.git_ops import changed_files, is_test_file, run_git
+from fixctl.core.revise import can_reuse_base_proof
+from fixctl.core.state import TicketState, TicketStore, utc_now
+from fixctl.core.test_parser import parse_test_output
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _safe_compose_id(ticket: str, side: str) -> str:
+    slug = re.sub(r"[^a-z0-9_-]+", "-", ticket.lower()).strip("-") or "ticket"
+    return f"{slug}-{side}-{uuid.uuid4().hex[:6]}"
+
+
+def _substitute(template: str, mapping: dict[str, str]) -> str:
+    out = template
+    for k, v in mapping.items():
+        out = out.replace(k, v)
+    return out
+
+
+def _overlay_new_tests(
+    fix_wt: Path, base_wt: Path, base_sha: str, head_sha: str, cfg: FixctlConfig
+) -> list[str]:
+    """Copy test files changed/added on `head` (or untracked/modified in `fix_wt` during repro) onto `base_wt`."""
+    candidates: set[str] = set()
+    if head_sha and head_sha != base_sha:
+        candidates.update(changed_files(fix_wt, base_sha, head_sha))
+    else:
+        # During `repro`, new failing regression tests may live uncommitted in `fix_wt`
+        status = run_git(fix_wt, "status", "--porcelain")
+        if status.code == 0:
+            for line in status.stdout.splitlines():
+                if len(line) >= 4:
+                    rel = line[3:].strip().strip('"')
+                    if " -> " in rel:
+                        rel = rel.split(" -> ", 1)[1]
+                    candidates.add(rel)
+
+    copied: list[str] = []
+    for rel in sorted(candidates):
+        pkg = cfg.package_for_file(rel)
+        if not is_test_file(rel, pkg.test_globs):
+            continue
+        src = fix_wt / rel
+        dst = base_wt / rel
+        if src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(src.read_bytes())
+            copied.append(rel)
+    return copied
+
+
+def _run_shell(cmd: str, cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            shell=True,
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+        )
+        return proc.returncode, (proc.stdout + ("\n" + proc.stderr if proc.stderr else "")).strip()
+    except subprocess.TimeoutExpired:
+        return 124, f"command timed out after {timeout}s"
+
+
+def _run_ephemeral_side(
+    cfg: FixctlConfig,
+    store: TicketStore,
+    state: TicketState,
+    wt: Path,
+    side: str,
+    ac_log: Path,
+) -> dict[str, Any]:
+    """Execute optional ephemeral lifecycle (`up` -> `health` -> checks -> guaranteed `down`)."""
+    run_id = _safe_compose_id(state.ticket, side)
+    port = _free_port()
+    env = {
+        **os.environ,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "FIXCTL_TICKET": state.ticket,
+        "FIXCTL_TICKET_DIR": str(store.dir),
+        "FIXCTL_RUN_ID": run_id,
+        "FIXCTL_SIDE": side,
+        "FIXCTL_WORKTREE": str(wt),
+        "FIXCTL_PORT": str(port),
+        "FIXCTL_AC_LOG": str(ac_log),
+    }
+    placeholders = {
+        "{run_id}": run_id,
+        "{port}": str(port),
+        "{side}": side,
+        "{ticket}": state.ticket,
+        "{worktree}": shlex.quote(str(wt)),
+    }
+
+    lifecycle: dict[str, Any] = {
+        "mode": cfg.verifier.mode,
+        "run_id": run_id,
+        "port": port,
+        "torn_down": False,
+    }
+    up_attempted = False
+    try:
+        if cfg.verifier.mode == "ephemeral" and cfg.verifier.up:
+            # Mark attempted BEFORE running `up` so partial failures/timeouts still run `down`!
+            up_attempted = True
+            code_up, out_up = _run_shell(
+                _substitute(cfg.verifier.up, placeholders), wt, env, timeout=cfg.verifier.timeout_seconds
+            )
+            lifecycle["up_exit"] = code_up
+            if code_up != 0:
+                lifecycle["up_error"] = out_up[-500:]
+                return {"ran": False, "lifecycle": lifecycle, "acs": {}, "suite": None}
+
+            if cfg.verifier.health:
+                healthy = False
+                for _ in range(max(1, cfg.verifier.health_retries)):
+                    code_h, _ = _run_shell(
+                        _substitute(cfg.verifier.health, placeholders), wt, env, timeout=15
+                    )
+                    if code_h == 0:
+                        healthy = True
+                        break
+                    time.sleep(cfg.verifier.health_interval_seconds)
+                lifecycle["healthy"] = healthy
+                if not healthy:
+                    return {"ran": False, "lifecycle": lifecycle, "acs": {}, "suite": None}
+
+        run_script = store.path("repro/run.sh")
+        guards_script = store.path("proof/guards.sh")
+        suite_summary: dict[str, Any] | None = None
+        script_exit = 0
+        script_output = ""
+
+        if run_script.is_file():
+            script_exit, script_output = _run_shell(
+                f"bash {shlex.quote(str(run_script))}",
+                wt,
+                env,
+                timeout=cfg.verifier.timeout_seconds,
+            )
+            if guards_script.is_file():
+                g_exit, g_out = _run_shell(
+                    f"bash {shlex.quote(str(guards_script))}",
+                    wt,
+                    env,
+                    timeout=cfg.verifier.timeout_seconds,
+                )
+                script_output += ("\n--- guards ---\n" + g_out) if g_out else ""
+                if g_exit != 0 and script_exit == 0:
+                    script_exit = g_exit
+        else:
+            pkg_suites: list[dict[str, Any]] = []
+            overall_ok = True
+            with tempfile.TemporaryDirectory(prefix="fixctl-junit-") as jdir:
+                for pkg in cfg.packages:
+                    if not pkg.test_cmd:
+                        continue
+                    junit_file = Path(jdir) / f"{pkg.name}.xml"
+                    pkg_cwd = wt if pkg.path in ("", ".") else (wt / pkg.path)
+                    cmd = _substitute(
+                        pkg.test_cmd,
+                        {
+                            **placeholders,
+                            "{package_dir}": shlex.quote(str(pkg_cwd)),
+                            "{junit}": shlex.quote(str(junit_file)),
+                            "{files}": "",
+                        },
+                    )
+                    code, out = _run_shell(cmd, pkg_cwd, env, timeout=cfg.verifier.timeout_seconds)
+                    junit_target = (
+                        (pkg_cwd / pkg.junit_path)
+                        if pkg.junit_path and not junit_file.is_file()
+                        else junit_file
+                    )
+                    parsed = parse_test_output(code, out, junit_target if junit_target.exists() else None)
+                    pkg_suites.append({"package": pkg.name, "exit": code, **parsed.to_dict()})
+                    if code != 0 or parsed.failed > 0 or parsed.errors > 0:
+                        overall_ok = False
+                suite_summary = {"packages": pkg_suites, "passed": overall_ok}
+                script_exit = 0 if overall_ok else 1
+
+        measured = parse_ac_jsonl(ac_log)
+        if not measured and store.path("ac.json").is_file():
+            items, _ = load_acs(store)
+            for ac in items:
+                if ac.withdrawn or ac.unproven:
+                    continue
+                if ac.kind == "defect":
+                    status = "pass" if script_exit == 0 else "fail"
+                    measured[ac.id] = {"status": status, "level": "unit", "detail": f"exit={script_exit}"}
+                else:
+                    # Do NOT synthesize guard=fail from a defect failure on base; require explicit ac.jsonl for guards
+                    if script_exit == 0:
+                        measured[ac.id] = {"status": "pass", "level": "unit", "detail": "suite passed"}
+                    else:
+                        measured[ac.id] = {
+                            "status": "missing",
+                            "level": "unit",
+                            "detail": "guard AC requires explicit ac.jsonl emission in repro/run.sh or proof/guards.sh",
+                        }
+
+        return {
+            "ran": True,
+            "at": utc_now(),
+            "exit_code": script_exit,
+            "output_tail": script_output[-1200:],
+            "lifecycle": lifecycle,
+            "suite": suite_summary,
+            "acs": measured,
+        }
+    finally:
+        if up_attempted and cfg.verifier.mode == "ephemeral" and cfg.verifier.down:
+            code_down, out_down = _run_shell(
+                _substitute(cfg.verifier.down, placeholders), wt, env, timeout=120
+            )
+            lifecycle["down_exit"] = code_down
+            lifecycle["torn_down"] = code_down == 0
+            if code_down != 0:
+                lifecycle["down_error"] = out_down[-400:]
+
+
+def run_verification(
+    store: TicketStore,
+    state: TicketState,
+    cfg: FixctlConfig,
+    *,
+    side: str = "both",  # "base" | "fix" | "both"
+) -> dict[str, Any]:
+    """Execute frozen ACs on `base` and/or `fix`, reusing verified `base` evidence only when digests match."""
+    items, _ = load_acs(store)
+    a_digest = ac_digest(items) if items else ""
+    d_digest = defect_digest(items) if items else ""
+    s_digest = check_scripts_digest(store)
+    prior = store.read_json("verify.json")
+
+    can_reuse = can_reuse_base_proof(
+        prior,
+        base_sha=state.base_sha,
+        scripts_digest=s_digest,
+        defect_digest=d_digest,
+    ) and (not prior.get("ac_digest") or prior.get("ac_digest") == a_digest)
+
+    fix_wt = Path(state.worktree)
+    record: dict[str, Any] = {
+        "ticket": state.ticket,
+        "base_sha": state.base_sha,
+        "head_sha": state.head_sha,
+        "mode": cfg.verifier.mode,
+        "ac_digest": a_digest,
+        "defect_digest": d_digest,
+        "scripts_digest": s_digest,
+        "at": utc_now(),
+        "base": prior.get("base") if (side == "fix" and can_reuse) else None,
+        "fix": None,
+        "reused_base": side == "fix" and can_reuse,
+    }
+
+    with tempfile.TemporaryDirectory(prefix="fixctl-verify-") as td:
+        tmp = Path(td)
+
+        if side in ("base", "both"):
+            if side == "both" and state.active_revision and can_reuse:
+                record["base"] = prior["base"]
+                record["reused_base"] = True
+            else:
+                base_wt = tmp / "base-wt"
+                added = run_git(cfg.repo_root, "worktree", "add", "--detach", str(base_wt), state.base_sha)
+                if added.code != 0:
+                    raise RuntimeError(f"Failed to create detached base worktree: {added.stderr.strip()}")
+                try:
+                    overlaid = _overlay_new_tests(fix_wt, base_wt, state.base_sha, state.head_sha, cfg)
+                    base_log = tmp / "base-ac.jsonl"
+                    base_res = _run_ephemeral_side(cfg, store, state, base_wt, "base", base_log)
+                    base_res["overlaid_tests"] = overlaid
+                    record["base"] = base_res
+                finally:
+                    run_git(cfg.repo_root, "worktree", "remove", "--force", str(base_wt))
+
+        if side in ("fix", "both"):
+            fix_log = tmp / "fix-ac.jsonl"
+            record["fix"] = _run_ephemeral_side(cfg, store, state, fix_wt, "fix", fix_log)
+
+    store.write_json("verify.json", record)
+    return record
