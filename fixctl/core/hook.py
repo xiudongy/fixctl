@@ -308,42 +308,83 @@ def handle_hook_event(event: dict[str, Any], repo_root: Path | None = None) -> t
                     )
         return 0, ""
 
-    # 2. SubagentStop -> record Agent Seals
+    # 2. SubagentStop -> record Agent Seals (supports Claude Code, Codex, and Antigravity payloads)
     if hook_name == "SubagentStop":
         cfg = load_config(repo_root)
-        agent_type = str(event.get("agent_type") or event.get("role") or "").lower()
-        agent_id = str(event.get("agent_id") or agent_type or "subagent")
-        brief = str(event.get("brief") or "")
+        agent_type = str(
+            event.get("agent_type")
+            or event.get("subagent_type")
+            or event.get("type_name")
+            or event.get("agent_name")
+            or event.get("role")
+            or event.get("agent")
+            or ""
+        ).lower()
+        agent_id = str(
+            event.get("agent_id")
+            or event.get("conversation_id")
+            or event.get("subagent_id")
+            or agent_type
+            or "subagent"
+        )
+        brief = str(
+            event.get("brief") or event.get("prompt") or event.get("task") or event.get("input") or ""
+        )
 
-        transcript_path = event.get("agent_transcript_path")
+        transcript_path = event.get("agent_transcript_path") or event.get("transcript_path")
         if not brief and isinstance(transcript_path, str) and Path(transcript_path).is_file():
             for line in Path(transcript_path).read_text(encoding="utf-8", errors="replace").splitlines():
                 try:
                     item = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(item, dict) and item.get("type") == "user":
+                if not isinstance(item, dict):
+                    continue
+                # Claude Code / Codex transcript format
+                if item.get("type") == "user":
                     msg = item.get("message") or {}
                     content = msg.get("content", "")
                     if isinstance(content, str):
                         brief = content
                     elif isinstance(content, list):
                         brief = " ".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
-                    break
+                    if brief:
+                        break
+                # Antigravity transcript format (`source: "USER"` or `type: "USER_INPUT"`)
+                if item.get("type") == "USER_INPUT" or item.get("source") == "USER":
+                    raw_c = item.get("content") or item.get("text") or ""
+                    if isinstance(raw_c, str) and raw_c.strip():
+                        brief = raw_c
+                        break
+                    if isinstance(raw_c, list):
+                        joined_c = " ".join(
+                            str(b.get("text", "") if isinstance(b, dict) else b) for b in raw_c
+                        ).strip()
+                        if joined_c:
+                            brief = joined_c
+                            break
 
         store = _extract_brief_ticket(brief, cfg.tickets_root)
         if store is None:
             return 0, ""
 
-        if "reviewer" in agent_type:
+        if "reviewer" in agent_type or "review" in agent_type:
             rev_file = _extract_review_file(brief)
             if rev_file and store.path(rev_file).is_file():
                 record_file_seal(store, rev_file, agent=agent_id)
-        elif "fixer" in agent_type:
+            else:
+                # Fallback: seal any issued review file present on disk that has no seal yet
+                state = store.read()
+                sealed_files = state.seals.get("files") or {}
+                for rev in state.reviews:
+                    if rev.file not in sealed_files and store.path(rev.file).is_file():
+                        record_file_seal(store, rev.file, agent=agent_id)
+        elif "fixer" in agent_type or "fix" in agent_type:
             state = store.read()
             if state.worktree and Path(state.worktree).is_dir():
                 head = current_head(Path(state.worktree))
-                record_head_seal(store, head, agent=agent_id)
+                if head and head != state.base_sha:
+                    record_head_seal(store, head, agent=agent_id)
         return 0, ""
 
     # 3. Stop -> prevent orchestrator abandoning an active unstopped ticket

@@ -1,9 +1,11 @@
 # Step: `diagnose`
 
 1. Inspect the failing reproduction and trace the root cause on locked `base`.
-2. Write `diagnosis.json` with:
+2. Perform an **L0 Evidence-Backed Premise Check**: check whether the slow/broken call or layer is actually redundant because a lighter/newer alternative already exists in the repo. Only set `premise_check.elimination_viable: true` when concrete code citations support it (never propose speculative rewrites).
+3. Write `diagnosis.json` with:
    - `base_sha`: exact locked base SHA
    - `first_wrong_decision`: `{ "file", "line", "sha", "why" }` (verified in Git)
    - `affected_acs`: list of reproduced AC IDs
    - `evidence`: concrete observations and `file:line@sha` citations
-3. Run `fixctl done <TICKET> diagnose`.
+   - `premise_check` (optional): `{ "checked": true, "elimination_viable": false|true, "existing_alternative": "...", "option_a_local": "...", "option_b_architectural": "..." }`
+4. Run `fixctl done <TICKET> diagnose` (if `elimination_viable: true`, `fixctl` stops with `architecture_choice` for a 10-second human A/B decision before coding).

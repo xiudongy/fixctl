@@ -22,25 +22,30 @@ def run_pattern_scan(
     rg = shutil.which("rg")
     results: list[dict[str, Any]] = []
     truncated: list[str] = []
-    target = worktree / subpath if subpath else worktree
+    target_arg = subpath if subpath else "."
 
     for pattern in patterns:
         hits: list[dict[str, Any]] = []
         if rg:
+            # Run `rg` with cwd=worktree, `--no-ignore-parent` (so outer `.gitignore`'s
+            # `.fixctl/` rule never hides a worktree living under `.fixctl/worktrees/<TICKET>`),
+            # and relative target so `!.fixctl/**` only excludes `<worktree>/.fixctl/**`.
             proc = subprocess.run(
                 [
                     rg,
                     "-n",
                     "--no-heading",
                     "--color=never",
+                    "--no-ignore-parent",
                     "--glob",
                     "!.fixctl/**",
                     "--glob",
                     "!.git/**",
                     "-e",
                     pattern,
-                    str(target),
+                    target_arg,
                 ],
+                cwd=str(worktree),
                 capture_output=True,
                 text=True,
                 stdin=subprocess.DEVNULL,
@@ -54,10 +59,14 @@ def run_pattern_scan(
                 fpath, lineno_s, snippet = parts
                 if not lineno_s.isdigit():
                     continue
-                try:
-                    rel = Path(fpath).resolve().relative_to(worktree.resolve()).as_posix()
-                except ValueError:
-                    rel = fpath
+                rel_p = Path(fpath)
+                if rel_p.is_absolute():
+                    try:
+                        rel = rel_p.resolve().relative_to(worktree.resolve()).as_posix()
+                    except ValueError:
+                        rel = fpath
+                else:
+                    rel = rel_p.as_posix().removeprefix("./")
                 hits.append(
                     {
                         "file": rel,

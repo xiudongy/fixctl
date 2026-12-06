@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,33 @@ def collect_harvest(store: TicketStore) -> dict[str, Any]:
                 }
             )
 
+    # Extract high-signal review findings as reusable defect-pattern shapes
+    seen_patterns: set[str] = set()
+    for rev in state.reviews:
+        rdata = store.read_json(rev.file)
+        for f in rdata.get("findings", []) if isinstance(rdata.get("findings"), list) else []:
+            if not isinstance(f, dict):
+                continue
+            sev = str(f.get("severity", "")).lower()
+            if sev not in ("critical", "high", "medium"):
+                continue
+            fpath = str(f.get("file") or f.get("location") or "").split(":", 1)[0].strip()
+            title = str(f.get("title", "")).strip()
+            if not title:
+                continue
+            summary = f"[{fpath}] {title}" if fpath else title
+            if summary in seen_patterns:
+                continue
+            seen_patterns.add(summary)
+            candidates.append(
+                {
+                    "kind": "shape",
+                    "summary": summary[:200],
+                    "file": fpath,
+                    "source": rev.file,
+                }
+            )
+
     payload = {
         "ticket": store.ticket,
         "collected_at": utc_now(),
@@ -62,6 +90,47 @@ def collect_harvest(store: TicketStore) -> dict[str, Any]:
     }
     store.write_json("harvest.json", payload)
     return {"valid": True, "errors": [], **payload}
+
+
+def promote_checklists(store: TicketStore, checklists_root: Path, *, max_lines: int = 15) -> list[str]:
+    """Promote harvested review defect shapes into compact `<=max_lines` domain checklists under `checklists_root`."""
+    data = store.read_json("harvest.json")
+    if not data:
+        data = collect_harvest(store)
+    candidates = data.get("candidates", []) if isinstance(data, dict) else []
+    by_domain: dict[str, list[tuple[str, str]]] = {}
+    for item in candidates:
+        if not isinstance(item, dict) or item.get("kind") != "shape":
+            continue
+        fpath = str(item.get("file", "")).strip()
+        summary = str(item.get("summary", "")).strip()
+        if not summary or not fpath:
+            continue
+        stem = re.sub(r"[^a-z0-9_-]+", "-", Path(fpath).stem.lower()).strip("-") or "general"
+        by_domain.setdefault(stem, []).append((fpath, summary))
+
+    written: list[str] = []
+    if not by_domain:
+        return written
+    checklists_root.mkdir(parents=True, exist_ok=True)
+    for stem, entries in sorted(by_domain.items()):
+        md = checklists_root / f"{stem}.md"
+        existing_lines = md.read_text(encoding="utf-8", errors="replace").splitlines() if md.is_file() else []
+        if not existing_lines:
+            globs = sorted({f"**/{Path(fp).name}" for fp, _ in entries})
+            existing_lines = [
+                f"<!-- globs: {', '.join(globs)} -->",
+                f"# Checklist: {stem}",
+            ]
+        existing_set = {ln.strip() for ln in existing_lines}
+        for _, summary in entries:
+            bullet = f"- {summary}"
+            if bullet not in existing_set and len(existing_lines) < max_lines:
+                existing_lines.append(bullet)
+                existing_set.add(bullet)
+        md.write_text("\n".join(existing_lines[:max_lines]) + "\n", encoding="utf-8")
+        written.append(str(md))
+    return written
 
 
 def aggregate_harvests(tickets_root: Path) -> dict[str, Any]:

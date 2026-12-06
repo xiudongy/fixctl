@@ -21,7 +21,7 @@ from fixctl.core.acceptance import (
     parse_ac_jsonl,
 )
 from fixctl.core.config import FixctlConfig
-from fixctl.core.git_ops import changed_files, is_test_file, run_git
+from fixctl.core.git_ops import changed_files, is_test_file, run_git, run_worktree_setup
 from fixctl.core.revise import can_reuse_base_proof
 from fixctl.core.state import TicketState, TicketStore, utc_now
 from fixctl.core.test_parser import parse_test_output
@@ -300,6 +300,12 @@ def run_verification(
                 if added.code != 0:
                     raise RuntimeError(f"Failed to create detached base worktree: {added.stderr.strip()}")
                 try:
+                    if cfg.worktree_setup_cmd:
+                        setup_res = run_worktree_setup(base_wt, cfg.repo_root, cfg.worktree_setup_cmd)
+                        if setup_res.code != 0:
+                            raise RuntimeError(
+                                f"worktree_setup_cmd failed on detached base worktree: {setup_res.output[-400:]}"
+                            )
                     overlaid = _overlay_new_tests(fix_wt, base_wt, state.base_sha, state.head_sha, cfg)
                     base_log = tmp / "base-ac.jsonl"
                     base_res = _run_ephemeral_side(cfg, store, state, base_wt, "base", base_log)

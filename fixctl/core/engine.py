@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fixctl.core.config import FixctlConfig
+from fixctl.core.context_pack import build_context_pack
 from fixctl.core.gates import GATES, merge_tier, plan_review_required, required_review_kinds
 from fixctl.core.git_ops import current_head, is_dirty, lines_touched_near, resolve_ref, run_git
 from fixctl.core.models import (
@@ -272,6 +273,8 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
             actor = STEP_ACTORS[step]
             action = ""
             review_id = ""
+            parallel_tasks: tuple[dict[str, Any], ...] = ()
+            use_delta_model = False
             result_file = str(store.path(RESULT_FILES[step]))
             brief = (
                 f"ticket {state.ticket}; ticket dir {store.dir}; "
@@ -279,6 +282,21 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 + (f"head {state.head_sha}; " if state.head_sha else "")
                 + f"read facts.md first if present; write {result_file}"
             )
+
+            # Enrich fixer brief with deterministic 2-hop context pack + matched domain checklists
+            if step == Step.FIX and state.worktree and Path(state.worktree).is_dir():
+                try:
+                    pack_info = build_context_pack(
+                        store,
+                        state,
+                        cfg,
+                        out_md="context-pack-fix.md",
+                        out_json="context-pack-fix.json",
+                        include_blind_safe_only=False,
+                    )
+                    brief += f"; read context pack {pack_info['markdown_file']}"
+                except Exception:
+                    pass
 
             # Scope plan review sub-phase
             if step == Step.SCOPE and store.path("scope.json").is_file() and plan_review_required(cfg, state):
@@ -340,16 +358,66 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 issues = _ensure_code_review_issues(store, state, cfg)
                 pending = [i for i in issues if not store.path(i.file).is_file()]
                 if pending:
+                    cur_round = pending[0].round
+                    prev_heads = [
+                        r.head
+                        for r in state.reviews
+                        if r.kind != ReviewKind.PLAN.value
+                        and r.round < cur_round
+                        and r.head
+                        and r.head != state.head_sha
+                    ]
+                    prev_head = prev_heads[-1] if prev_heads else ""
+                    pack_note = ""
+                    delta_mode = "full"
+                    if state.tier != Tier.T0 and state.worktree and Path(state.worktree).is_dir():
+                        try:
+                            rpack = build_context_pack(
+                                store,
+                                state,
+                                cfg,
+                                prev_head=prev_head,
+                                out_md=f"context-pack-R{cur_round}.md",
+                                out_json=f"context-pack-R{cur_round}.json",
+                                include_blind_safe_only=True,
+                            )
+                            delta_mode = str(rpack.get("delta_mode", "full"))
+                            pack_note = (
+                                f"; mode {delta_mode}; start from navigation pack {rpack['markdown_file']}"
+                            )
+                            if prev_head:
+                                pack_note += f" (delta {prev_head[:10]}..{state.head_sha[:10]})"
+                        except Exception:
+                            pass
+
+                    use_delta_model = delta_mode == "delta"
+                    agent_str = cfg.models.for_role("reviewer", delta=use_delta_model)
+
+                    def _review_brief(item: ReviewIssue, note: str = pack_note) -> str:
+                        return (
+                            f"ticket {state.ticket}; ticket dir {store.dir}; review {item.id} ({item.kind}); "
+                            f"worktree {state.worktree}; base {state.base_sha}; head {state.head_sha}"
+                            f"{note}; do not read fixer reasoning or facts.md; write {store.path(item.file)}"
+                        )
+
                     target = pending[0]
                     actor = "reviewer"
                     action = "review_code"
                     review_id = target.id
                     result_file = str(store.path(target.file))
-                    brief = (
-                        f"ticket {state.ticket}; ticket dir {store.dir}; review {target.id} ({target.kind}); "
-                        f"worktree {state.worktree}; base {state.base_sha}; head {state.head_sha}; "
-                        f"do not read fixer reasoning or facts.md; write {result_file}"
-                    )
+                    brief = _review_brief(target)
+                    if cfg.governance.parallel_reviews and len(pending) > 1:
+                        parallel_tasks = tuple(
+                            {
+                                "review_id": item.id,
+                                "kind": item.kind,
+                                "actor": "reviewer",
+                                "result_file": str(store.path(item.file)),
+                                "brief": _review_brief(item),
+                                "agent_line": agent_str,
+                            }
+                            for item in pending
+                        )
                 else:
                     actor = "main"
                     cur_round = issues[0].round if issues else 1
@@ -379,9 +447,10 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 step_file=_skill_step_file(step),
                 result_file=result_file,
                 brief=brief,
-                agent_line=ROLE_PROFILES.get(actor, actor),
+                agent_line=cfg.models.for_role(actor, delta=use_delta_model),
                 review_id=review_id,
                 action=action,
+                parallel_tasks=parallel_tasks,
             )
 
         state.stop(StopReason.DONE, "All verification gates passed and publish is complete.")
@@ -452,6 +521,19 @@ def run_done_gate(
                 state.facts["ac_freeze"] = outcome.details["ac_freeze"]
                 if outcome.details.get("has_injected"):
                     state.tier = merge_tier(state.tier, Tier.T3)
+            elif step == Step.DIAGNOSE and outcome.details.get("architecture_choice_needed"):
+                pc = outcome.details.get("premise_check") or {}
+                state.facts["l0_elimination_triggered"] = True
+                detail = (
+                    "Evidence-backed architectural elimination option detected before coding.\n"
+                    f"Existing alternative: {pc.get('existing_alternative', '')}\n"
+                    f"Option A (local fix): {pc.get('option_a_local', '')}\n"
+                    f"Option B (architectural elimination): {pc.get('option_b_architectural', '')}\n"
+                    f'Choose via `fixctl accept {state.ticket} architecture --reason "option_a|option_b: ..."` '
+                    f"then `fixctl resume {state.ticket}`."
+                )
+                state.stop(StopReason.ARCHITECTURE_CHOICE, detail)
+                build_scorecard(store)
             elif step == Step.SCOPE:
                 state.facts.pop("plan_rejected_digest", None)
                 if int(outcome.details.get("sibling_sites", 0)) > 0:

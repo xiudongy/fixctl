@@ -35,6 +35,20 @@ def build_scorecard(store: TicketStore) -> dict[str, Any]:
     failed_gates = [{"step": g.step, "at": g.at, "reasons": g.reasons} for g in state.gates if not g.passed]
     passed_steps = [g.step for g in state.gates if g.passed]
     rework_count = max(0, len([g for g in state.gates if g.step == "fix" and g.passed]) - 1)
+    code_review_rounds = max((r.round for r in state.reviews if r.kind != "plan"), default=0)
+
+    tq = store.read_json("test-quality.json")
+    tq_metrics: dict[str, Any] | None = None
+    if tq:
+        mut = tq.get("mutation") or {}
+        tq_metrics = {
+            "passed": bool(tq.get("passed")),
+            "deadlocked": bool((tq.get("base") or {}).get("deadlocked")),
+            "tautology": bool((tq.get("base") or {}).get("tautology")),
+            "leaked_globals": len((tq.get("head") or {}).get("leaked_globals", [])),
+            "mutants_killed": int(mut.get("killed", 0)),
+            "mutants_survived": len(mut.get("survived", [])),
+        }
 
     card = {
         "ticket": state.ticket,
@@ -48,8 +62,17 @@ def build_scorecard(store: TicketStore) -> dict[str, Any]:
         "failed_gate_count": len(failed_gates),
         "failed_gates": failed_gates,
         "review_rounds": max((r.round for r in state.reviews), default=0),
+        "code_review_rounds": code_review_rounds,
+        "first_round_pass": code_review_rounds == 1 and rework_count == 0,
         "revisions": len(state.revisions) + (1 if state.active_revision else 0),
         "rework_count": rework_count,
+        "l0_elimination_triggered": bool(state.facts.get("l0_elimination_triggered")),
+        "drift_detected": bool(
+            state.facts.get("base_drift_detected_at") or state.facts.get("publish_drift_blocked_at")
+        ),
+        "seals_files_count": len(state.seals.get("files") or {}),
+        "seals_heads_count": len(state.seals.get("heads") or []),
+        "test_quality": tq_metrics,
         "waivers": len(state.waivers),
         "acceptances": len(state.acceptances),
         "unaccepted_blockers": list(label_report.unaccepted_blockers),

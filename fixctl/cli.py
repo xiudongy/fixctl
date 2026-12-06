@@ -17,6 +17,7 @@ from fixctl.adapters.stack import detect_repo_config
 from fixctl.adapters.tracker import get_channel, get_forge, get_tracker
 from fixctl.adapters.verifier import run_verification
 from fixctl.core.config import CONFIG_FILENAME, FixctlConfig, find_repo_root, load_config, render_config_toml
+from fixctl.core.context_pack import build_context_pack
 from fixctl.core.engine import (
     compute_next,
     escalate_revision,
@@ -25,8 +26,17 @@ from fixctl.core.engine import (
     run_done_gate,
     start_revision,
 )
-from fixctl.core.git_ops import current_head, ensure_worktree, is_git_repo, resolve_ref, run_git
-from fixctl.core.harvest import aggregate_harvests, collect_harvest
+from fixctl.core.git_ops import (
+    changed_files,
+    check_branch_drift,
+    current_head,
+    ensure_worktree,
+    is_git_repo,
+    resolve_ref,
+    run_git,
+    run_worktree_setup,
+)
+from fixctl.core.harvest import aggregate_harvests, collect_harvest, promote_checklists
 from fixctl.core.hook import run_hook_from_stdin
 from fixctl.core.label import compute_label
 from fixctl.core.models import RevisionSource, RevisionTrack, Step, StopReason, Tier, Verdict
@@ -37,6 +47,7 @@ from fixctl.core.scan import run_pattern_scan
 from fixctl.core.scorecard import aggregate_scorecards, build_scorecard
 from fixctl.core.seals import seals_enforced
 from fixctl.core.state import TicketStore, normalize_ticket_id, utc_now
+from fixctl.core.test_quality import run_test_quality
 
 
 def _out_json(data: Any) -> None:
@@ -132,11 +143,21 @@ def _cmd_intake(args: argparse.Namespace) -> int:
     branch = ""
     wt_str = ""
     head_sha = ""
+    setup_ran = False
     if not args.t0:
         branch = args.branch or f"fix/{tid.lower()}"
         wt_path = ensure_worktree(
             cfg.repo_root, cfg.worktrees_root / tid, branch, base_sha, force_reset=bool(args.force)
         )
+        if cfg.worktree_setup_cmd:
+            sres = run_worktree_setup(wt_path, cfg.repo_root, cfg.worktree_setup_cmd)
+            if sres.code != 0:
+                print(
+                    f"error: worktree_setup_cmd failed (exit {sres.code}): {sres.output[-400:]}",
+                    file=sys.stderr,
+                )
+                return 1
+            setup_ran = True
         wt_str = str(wt_path)
         head_sha = current_head(wt_path)
 
@@ -161,6 +182,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         "default_branch": cfg.default_branch,
         "branch": branch,
         "worktree": wt_str,
+        "worktree_setup_ran": setup_ran,
         "packages": [p.name for p in cfg.packages],
         "captured_at": utc_now(),
     }
@@ -211,6 +233,7 @@ def _cmd_next(args: argparse.Namespace) -> int:
                 "result_file": instr.result_file,
                 "brief": instr.brief,
                 "agent_line": instr.agent_line,
+                "parallel_tasks": list(instr.parallel_tasks),
                 "stop_reason": instr.stop_reason.value if instr.stop_reason else None,
                 "detail": instr.detail,
             }
@@ -404,6 +427,109 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     else:
         print(
             f"SCAN: {res['total_hits']} hit(s) across {len(args.pattern)} pattern(s) -> {store.path('scan.json')}"
+        )
+    return 0
+
+
+def _cmd_drift(args: argparse.Namespace) -> int:
+    cfg = _load_ctx(args.repo)
+    store = _store(cfg, args.ticket)
+    state = store.read()
+    wt = Path(state.worktree) if state.worktree and Path(state.worktree).is_dir() else cfg.repo_root
+    watched: set[str] = set()
+    if state.base_sha and state.head_sha and state.head_sha != state.base_sha:
+        watched.update(changed_files(wt, state.base_sha, state.head_sha))
+    scope = store.read_json("scope.json")
+    for site in scope.get("fix_plan", []) if isinstance(scope.get("fix_plan"), list) else []:
+        if isinstance(site, dict) and site.get("file"):
+            watched.add(str(site["file"]))
+    diag = store.read_json("diagnosis.json")
+    fwd = diag.get("first_wrong_decision")
+    if isinstance(fwd, dict) and fwd.get("file"):
+        watched.add(str(fwd["file"]))
+
+    res = check_branch_drift(
+        cfg.repo_root,
+        state.base_sha,
+        cfg.default_branch,
+        sorted(watched),
+        fetch=bool(args.fetch),
+        max_commits_behind=cfg.governance.drift_max_commits,
+    )
+    store.write_json("drift.json", res)
+    if args.json:
+        _out_json(res)
+    elif res["drifted"]:
+        print(
+            f"DRIFT DETECTED: {state.ticket} base {state.base_sha[:10]} is {res['commits_behind']} commit(s) "
+            f"behind {res['target_ref']} ({res['latest_sha'][:10]})"
+        )
+        if res["overlapping_files"]:
+            print("  overlapping files: " + ", ".join(res["overlapping_files"]))
+        for c in res["recent_commits"][:5]:
+            print(f"  - {c}")
+    else:
+        print(
+            f"DRIFT OK: {state.ticket} ({res['commits_behind']} commit(s) behind {res['target_ref']}, "
+            "0 overlapping files)"
+        )
+    return 1 if res["drifted"] else 0
+
+
+def _cmd_verify_tests(args: argparse.Namespace) -> int:
+    cfg = _load_ctx(args.repo)
+    store = _store(cfg, args.ticket)
+    state = store.read()
+    if state.worktree and Path(state.worktree).is_dir():
+        head = current_head(Path(state.worktree))
+        if head != state.head_sha:
+            with store.transaction() as st:
+                st.head_sha = head
+            state = store.read()
+    res = run_test_quality(
+        store,
+        state,
+        cfg,
+        run_mutation=False if args.no_mutation else None,
+        timeout_seconds=args.timeout if args.timeout else None,
+    )
+    if args.json:
+        _out_json(res)
+    else:
+        mut = res.get("mutation") or {}
+        print(
+            f"VERIFY-TESTS: {state.ticket} passed={res['passed']} "
+            f"(tests={len(res['test_files'])}, base_fast_fail={res['base'].get('failed_fast')}, "
+            f"mutants_killed={mut.get('killed', 0)}/{mut.get('total_hunks', 0)}) -> {store.path('test-quality.json')}"
+        )
+        for f in res.get("findings", []):
+            print(f"  [{f['severity']}] {f['code']}: {f['detail']}")
+    return 0 if res["passed"] else 1
+
+
+def _cmd_pack(args: argparse.Namespace) -> int:
+    cfg = _load_ctx(args.repo)
+    store = _store(cfg, args.ticket)
+    state = store.read()
+    if state.worktree and Path(state.worktree).is_dir():
+        head = current_head(Path(state.worktree))
+        if head != state.head_sha:
+            with store.transaction() as st:
+                st.head_sha = head
+            state = store.read()
+    res = build_context_pack(
+        store,
+        state,
+        cfg,
+        prev_head=args.prev_head or "",
+        include_blind_safe_only=bool(args.blind),
+    )
+    if args.json:
+        _out_json(res)
+    else:
+        print(
+            f"PACK: {state.ticket} mode={res['delta_mode']} files={len(res['touched_files'])} "
+            f"2hop_groups={len(res['two_hop_refs'])} checklists={len(res['checklists'])} -> {res['markdown_file']}"
         )
     return 0
 
@@ -616,6 +742,37 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         if state.tier != Tier.T0 and (not state.head_sha or state.head_sha == state.base_sha):
             print("error: cannot publish code fix with no commit beyond base_sha", file=sys.stderr)
             return 1
+        if (
+            state.tier != Tier.T0
+            and cfg.governance.drift_check
+            and not getattr(args, "allow_drift", False)
+            and state.worktree
+            and Path(state.worktree).is_dir()
+        ):
+            watched = changed_files(Path(state.worktree), state.base_sha, state.head_sha)
+            drift = check_branch_drift(
+                cfg.repo_root,
+                state.base_sha,
+                cfg.default_branch,
+                watched,
+                fetch=cfg.forge.provider != "local",
+                max_commits_behind=cfg.governance.drift_max_commits,
+            )
+            store.write_json("drift.json", drift)
+            if drift["drifted"]:
+                detail = (
+                    f"{drift['target_ref']} moved {drift['commits_behind']} commit(s) ahead of base "
+                    f"{state.base_sha[:10]} touching overlapping file(s): "
+                    f"{', '.join(drift['overlapping_files']) or '(commit threshold exceeded)'}."
+                )
+                with store.transaction() as st:
+                    st.facts["publish_drift_blocked_at"] = utc_now()
+                    st.stop(StopReason.STALE_BASE, detail)
+                build_scorecard(store)
+                print(f"STOPPED ({StopReason.STALE_BASE.value}): {detail}", file=sys.stderr)
+                for c in drift.get("recent_commits", [])[:5]:
+                    print(f"  - {c}", file=sys.stderr)
+                return 1
 
     try:
         manifest = render_ticket_outputs(store, cfg)
@@ -689,7 +846,10 @@ def _cmd_harvest(args: argparse.Namespace) -> int:
     if not args.ticket:
         print("error: provide <ticket> or --all", file=sys.stderr)
         return 2
-    res = collect_harvest(_store(cfg, args.ticket))
+    store = _store(cfg, args.ticket)
+    res = collect_harvest(store)
+    if getattr(args, "promote_checklists", False):
+        res["promoted_checklists"] = promote_checklists(store, cfg.checklists_root)
     _out_json(res)
     return 0 if res.get("valid", True) else 1
 
@@ -862,6 +1022,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--json", action="store_true")
     p_scan.set_defaults(func=_cmd_scan)
 
+    p_drift = sub.add_parser(
+        "drift", help="Check whether default branch drifted over ticket files since base"
+    )
+    p_drift.add_argument("ticket")
+    p_drift.add_argument("--fetch", action="store_true", help="Run `git fetch origin` before checking drift")
+    p_drift.add_argument("--json", action="store_true")
+    p_drift.set_defaults(func=_cmd_drift)
+
+    p_vt = sub.add_parser(
+        "verify-tests",
+        help="Deterministic test quality audit: base fast-fail/deadlock, global leaks, and hunk-level mutation",
+    )
+    p_vt.add_argument("ticket")
+    p_vt.add_argument("--no-mutation", action="store_true", help="Skip hunk-level mutation checks")
+    p_vt.add_argument("--timeout", type=int, default=0, help="Per-run timeout in seconds")
+    p_vt.add_argument("--json", action="store_true")
+    p_vt.set_defaults(func=_cmd_verify_tests)
+
+    p_pack = sub.add_parser(
+        "pack",
+        help="Generate deterministic 2-hop context pack (callers, shared state map, diff stat, checklists)",
+    )
+    p_pack.add_argument("ticket")
+    p_pack.add_argument("--prev-head", default="", help="Previous reviewed SHA for Smart Delta Pack")
+    p_pack.add_argument(
+        "--blind", action="store_true", help="Omit checklists/fixer notes for blind reviewers"
+    )
+    p_pack.add_argument("--json", action="store_true")
+    p_pack.set_defaults(func=_cmd_pack)
+
     p_stop = sub.add_parser("stop", help="Stop a ticket with a typed stop reason")
     p_stop.add_argument("ticket")
     p_stop.add_argument("--reason", choices=[r.value for r in StopReason], required=True)
@@ -925,12 +1115,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub = sub.add_parser("publish", help="Push branch, create/update Draft PR, and post verified summary")
     p_pub.add_argument("ticket")
     p_pub.add_argument("--dry-run", action="store_true")
+    p_pub.add_argument("--allow-drift", action="store_true", help="Publish even if default branch drifted")
     p_pub.add_argument("--json", action="store_true")
     p_pub.set_defaults(func=_cmd_publish)
 
     p_har = sub.add_parser("harvest", help="Collect or aggregate reusable facts, shapes, and gaps")
     p_har.add_argument("ticket", nargs="?")
     p_har.add_argument("--all", action="store_true")
+    p_har.add_argument(
+        "--promote-checklists",
+        action="store_true",
+        help="Promote harvested defect shapes into compact domain checklists under .fixctl/checklists/",
+    )
     p_har.set_defaults(func=_cmd_harvest)
 
     p_sc = sub.add_parser("scorecard", help="Generate or aggregate objective ticket scorecards")

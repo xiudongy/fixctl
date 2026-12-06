@@ -80,7 +80,38 @@ class GovernanceConfig:
     facts_max_lines: int = 60
     facts_max_bytes: int = 6000
     related_tests_max: int = 60
+    drift_check: bool = True
+    drift_max_commits: int = 0
+    parallel_reviews: bool = True
+    verify_tests_timeout_seconds: int = 15
+    verify_tests_mutation: bool = True
     extra_risk_patterns: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ModelsConfig:
+    main: str = "main model=inherit effort=medium"
+    reproducer: str = "fixctl-reproducer model=inherit effort=medium"
+    diagnoser: str = "fixctl-diagnoser model=inherit effort=high"
+    scanner: str = "fixctl-scanner model=inherit effort=medium"
+    fixer: str = "fixctl-fixer model=inherit effort=high"
+    reviewer: str = "fixctl-reviewer model=inherit effort=high"
+    delta_reviewer: str = "fixctl-reviewer model=inherit effort=medium"
+    harvester: str = "fixctl-harvester model=inherit effort=low"
+
+    def for_role(self, actor: str, *, delta: bool = False) -> str:
+        if actor == "reviewer" and delta:
+            return self.delta_reviewer
+        return {
+            "main": self.main,
+            "reproducer": self.reproducer,
+            "diagnoser": self.diagnoser,
+            "scanner": self.scanner,
+            "fixer": self.fixer,
+            "reviewer": self.reviewer,
+            "harvester": self.harvester,
+            "script": "script",
+        }.get(actor, actor)
 
 
 @dataclass(frozen=True)
@@ -119,10 +150,13 @@ class FixctlConfig:
     default_branch: str = "main"
     ticket_dir: str = ".fixctl/tickets"
     worktree_dir: str = ".fixctl/worktrees"
+    checklists_dir: str = ".fixctl/checklists"
+    worktree_setup_cmd: str = ""
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
     forge: ForgeConfig = field(default_factory=ForgeConfig)
     channel: ChannelConfig = field(default_factory=ChannelConfig)
     governance: GovernanceConfig = field(default_factory=GovernanceConfig)
+    models: ModelsConfig = field(default_factory=ModelsConfig)
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
     verifier: VerifierConfig = field(default_factory=VerifierConfig)
     packages: tuple[PackageConfig, ...] = (PackageConfig(name="root"),)
@@ -135,6 +169,11 @@ class FixctlConfig:
     @property
     def worktrees_root(self) -> Path:
         p = Path(self.worktree_dir).expanduser()
+        return p if p.is_absolute() else (self.repo_root / p).resolve()
+
+    @property
+    def checklists_root(self) -> Path:
+        p = Path(self.checklists_dir).expanduser()
         return p if p.is_absolute() else (self.repo_root / p).resolve()
 
     def package_for_file(self, rel_path: str) -> PackageConfig:
@@ -216,6 +255,7 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
     forge_raw = raw.get("forge") or {}
     channel_raw = raw.get("channel") or {}
     gov_raw = raw.get("governance") or {}
+    models_raw = raw.get("models") or {}
     priv_raw = raw.get("privacy") or {}
     ver_raw = raw.get("verifier") or {}
     pkgs_raw = raw.get("packages") or []
@@ -262,6 +302,8 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
         default_branch=str(project.get("default_branch", "main")),
         ticket_dir=str(project.get("ticket_dir", ".fixctl/tickets")),
         worktree_dir=str(project.get("worktree_dir", ".fixctl/worktrees")),
+        checklists_dir=str(project.get("checklists_dir", ".fixctl/checklists")),
+        worktree_setup_cmd=str(project.get("worktree_setup_cmd", "")),
         tracker=TrackerConfig(
             provider=str(tracker_raw.get("provider", "github")),
             repo=tracker_repo,
@@ -292,7 +334,22 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             facts_max_lines=int(gov_raw.get("facts_max_lines", 60)),
             facts_max_bytes=int(gov_raw.get("facts_max_bytes", 6000)),
             related_tests_max=int(gov_raw.get("related_tests_max", 60)),
+            drift_check=bool(gov_raw.get("drift_check", True)),
+            drift_max_commits=int(gov_raw.get("drift_max_commits", 0)),
+            parallel_reviews=bool(gov_raw.get("parallel_reviews", True)),
+            verify_tests_timeout_seconds=int(gov_raw.get("verify_tests_timeout_seconds", 15)),
+            verify_tests_mutation=bool(gov_raw.get("verify_tests_mutation", True)),
             extra_risk_patterns=_as_str_dict(gov_raw.get("extra_risk_patterns")),
+        ),
+        models=ModelsConfig(
+            main=str(models_raw.get("main", ModelsConfig.main)),
+            reproducer=str(models_raw.get("reproducer", ModelsConfig.reproducer)),
+            diagnoser=str(models_raw.get("diagnoser", ModelsConfig.diagnoser)),
+            scanner=str(models_raw.get("scanner", ModelsConfig.scanner)),
+            fixer=str(models_raw.get("fixer", ModelsConfig.fixer)),
+            reviewer=str(models_raw.get("reviewer", ModelsConfig.reviewer)),
+            delta_reviewer=str(models_raw.get("delta_reviewer", ModelsConfig.delta_reviewer)),
+            harvester=str(models_raw.get("harvester", ModelsConfig.harvester)),
         ),
         privacy=PrivacyConfig(
             secret_env_files=_as_str_tuple(priv_raw.get("secret_env_files"), (".env", ".env.local")),
@@ -328,6 +385,7 @@ def render_config_toml(cfg: FixctlConfig) -> str:
         f"default_branch = {_toml_str(cfg.default_branch)}",
         f"ticket_dir = {_toml_str(cfg.ticket_dir)}",
         f"worktree_dir = {_toml_str(cfg.worktree_dir)}",
+        *([f"worktree_setup_cmd = {_toml_str(cfg.worktree_setup_cmd)}"] if cfg.worktree_setup_cmd else []),
         "",
         "[tracker]",
         f"provider = {_toml_str(cfg.tracker.provider)}  # github | local | linear",

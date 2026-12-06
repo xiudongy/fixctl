@@ -170,7 +170,30 @@ def gate_diagnose(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> 
     if not isinstance(affected, list) or not affected:
         reasons.append("diagnosis.json requires non-empty 'affected_acs' list")
 
-    return GateOutcome(passed=not reasons, reasons=tuple(reasons))
+    # Optional L0 evidence-backed premise/elimination check: only triggers when concrete
+    # repo evidence supports removing/replacing the broken dependency instead of patching locally.
+    details: dict[str, Any] = {}
+    pc = diag.get("premise_check")
+    if isinstance(pc, dict) and pc.get("elimination_viable") is True:
+        alt = str(pc.get("existing_alternative", "")).strip()
+        opt_a = str(pc.get("option_a_local", "")).strip()
+        opt_b = str(pc.get("option_b_architectural", "")).strip()
+        if not alt:
+            reasons.append(
+                "diagnosis.json premise_check.elimination_viable=true requires concrete 'existing_alternative' evidence"
+            )
+        if not opt_a or not opt_b:
+            reasons.append(
+                "diagnosis.json premise_check.elimination_viable=true requires both 'option_a_local' and 'option_b_architectural'"
+            )
+        if not reasons:
+            already_decided = any(
+                str(a.get("item", "")).lower().startswith("architecture") for a in state.acceptances
+            )
+            details["premise_check"] = pc
+            details["architecture_choice_needed"] = not already_decided
+
+    return GateOutcome(passed=not reasons, reasons=tuple(reasons), details=details)
 
 
 def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateOutcome:

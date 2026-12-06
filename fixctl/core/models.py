@@ -53,6 +53,8 @@ class Verdict(StrEnum):
 class StopReason(StrEnum):
     DONE = "done"
     PRODUCT_QUESTION = "product_question"
+    ARCHITECTURE_CHOICE = "architecture_choice"
+    STALE_BASE = "stale_base"
     NO_ACCESS = "no_access"
     NOT_REPRODUCED = "not_reproduced"
     SECOND_FIX_FAILED = "second_fix_failed"
@@ -128,6 +130,7 @@ class NextInstruction:
     detail: str = ""
     review_id: str = ""
     action: str = ""
+    parallel_tasks: tuple[dict[str, Any], ...] = ()
 
     def format_text(self) -> str:
         if self.kind == "ERROR":
@@ -161,4 +164,12 @@ class NextInstruction:
             lines.append(self.brief)
         if self.agent_line:
             lines.append(f"AGENT: {self.agent_line}")
+        if len(self.parallel_tasks) > 1:
+            lines.append(f"PARALLEL TASKS ({len(self.parallel_tasks)}):")
+            for idx, task in enumerate(self.parallel_tasks, 1):
+                rid = task.get("review_id") or task.get("id") or f"task-{idx}"
+                lines.append(
+                    f"  [{idx}] {rid} | ACTOR={task.get('actor', '')} | RESULT={task.get('result_file', '')} | AGENT={task.get('agent_line', '')}"
+                )
+                lines.append(f"      BRIEF: {task.get('brief', '')}")
         return "\n".join(lines) + "\n"

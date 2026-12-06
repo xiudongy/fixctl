@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from fixctl.core.config import DEFAULT_TEST_GLOBS, strip_dot_slash
 
@@ -228,3 +230,102 @@ def is_production_file(rel_path: str, test_globs: Sequence[str] = DEFAULT_TEST_G
     if low.endswith(NON_PROD_SUFFIXES) or low.startswith(NON_PROD_DIRS):
         return False
     return low not in ("readme", "license", "changelog", ".gitignore", ".fixctl.toml")
+
+
+def run_worktree_setup(
+    worktree: Path,
+    repo_root: Path,
+    setup_cmd: str,
+    *,
+    timeout: float = 120.0,
+) -> CmdResult:
+    """Execute optional configured `worktree_setup_cmd` inside a newly created worktree."""
+    cmd = setup_cmd.strip()
+    if not cmd:
+        return CmdResult(0, "", "")
+    env = {
+        **os.environ,
+        "FIXCTL_REPO_ROOT": str(repo_root.resolve()),
+        "FIXCTL_WORKTREE": str(worktree.resolve()),
+    }
+    proc = subprocess.run(
+        cmd,
+        shell=True,
+        cwd=str(worktree),
+        env=env,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=timeout,
+    )
+    return CmdResult(proc.returncode, proc.stdout, proc.stderr)
+
+
+def check_branch_drift(
+    repo_root: Path,
+    base_sha: str,
+    default_branch: str,
+    watched_files: Sequence[str],
+    *,
+    fetch: bool = False,
+    max_commits_behind: int = 0,
+) -> dict[str, Any]:
+    """Check whether `origin/<default_branch>` (or local `<default_branch>`) moved ahead of `base_sha`
+    and whether any commits touched `watched_files`."""
+    fetched = False
+    fetch_error = ""
+    if fetch:
+        fres = run_git(repo_root, "fetch", "origin", "--quiet", timeout=30.0)
+        if fres.code == 0:
+            fetched = True
+        else:
+            fetch_error = fres.stderr.strip()
+
+    target_ref = f"origin/{default_branch}"
+    latest_sha = resolve_ref(repo_root, target_ref)
+    if not latest_sha:
+        target_ref = default_branch
+        latest_sha = resolve_ref(repo_root, target_ref) or base_sha
+
+    if not base_sha or latest_sha == base_sha:
+        return {
+            "drifted": False,
+            "base_sha": base_sha,
+            "latest_sha": latest_sha,
+            "target_ref": target_ref,
+            "commits_behind": 0,
+            "overlapping_files": [],
+            "recent_commits": [],
+            "fetched": fetched,
+            "fetch_error": fetch_error,
+        }
+
+    cnt_res = run_git(repo_root, "rev-list", "--count", f"{base_sha}..{latest_sha}")
+    commits_behind = (
+        int(cnt_res.stdout.strip()) if cnt_res.code == 0 and cnt_res.stdout.strip().isdigit() else 0
+    )
+
+    changed_on_default = set(changed_files(repo_root, base_sha, latest_sha))
+    watched_norm = {strip_dot_slash(f) for f in watched_files if f}
+    overlapping = sorted(changed_on_default & watched_norm)
+
+    log_args = ["log", "--oneline", "-n", "10", f"{base_sha}..{latest_sha}"]
+    if overlapping:
+        log_args.extend(["--", *overlapping])
+    log_res = run_git(repo_root, *log_args)
+    recent_commits = (
+        [ln.strip() for ln in log_res.stdout.splitlines() if ln.strip()] if log_res.code == 0 else []
+    )
+
+    drifted = bool(overlapping) or (max_commits_behind > 0 and commits_behind >= max_commits_behind)
+    return {
+        "drifted": drifted,
+        "base_sha": base_sha,
+        "latest_sha": latest_sha,
+        "target_ref": target_ref,
+        "commits_behind": commits_behind,
+        "overlapping_files": overlapping,
+        "recent_commits": recent_commits,
+        "fetched": fetched,
+        "fetch_error": fetch_error,
+    }
