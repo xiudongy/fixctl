@@ -14,7 +14,15 @@ from fixctl.core.state import TicketStore, utc_now
 AC_FILE = "ac.json"
 AC_ID_RE = re.compile(r"^AC-\d+$")
 VALID_KINDS = frozenset({"defect", "guard"})
-VALID_LEVELS = frozenset({"unit", "api", "ui", "job"})
+VALID_LEVELS = frozenset({"unit", "api", "integration", "ui", "e2e", "job"})
+LEVEL_RANK: dict[str, int] = {
+    "unit": 1,
+    "job": 1,
+    "api": 2,
+    "integration": 2,
+    "ui": 3,
+    "e2e": 3,
+}
 
 
 @dataclass(frozen=True)
@@ -23,12 +31,17 @@ class AcItem:
     kind: str  # "defect" | "guard"
     description: str
     level: str = "unit"
+    required_level: str = ""
+    target_files: tuple[str, ...] = ()
     injected: str | None = None
     unproven: str | None = None
     withdrawn: str | None = None
 
+    def effective_required_level(self) -> str:
+        return self.required_level or self.level
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "id": self.id,
             "kind": self.kind,
             "description": self.description,
@@ -37,14 +50,23 @@ class AcItem:
             "unproven": self.unproven,
             "withdrawn": self.withdrawn,
         }
+        if self.required_level:
+            out["required_level"] = self.required_level
+        if self.target_files:
+            out["target_files"] = list(self.target_files)
+        return out
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> AcItem:
+        raw_targets = d.get("target_files")
+        targets = tuple(str(x).strip() for x in raw_targets if str(x).strip()) if isinstance(raw_targets, list) else ()
         return AcItem(
             id=str(d.get("id", "")).strip(),
             kind=str(d.get("kind", "defect")).strip().lower(),
             description=str(d.get("description", "")).strip(),
             level=str(d.get("level", "unit")).strip().lower(),
+            required_level=str(d.get("required_level", "")).strip().lower(),
+            target_files=targets,
             injected=str(d["injected"]).strip() if d.get("injected") else None,
             unproven=str(d["unproven"]).strip() if d.get("unproven") else None,
             withdrawn=str(d["withdrawn"]).strip() if d.get("withdrawn") else None,
@@ -92,6 +114,8 @@ def load_acs(store: TicketStore) -> tuple[list[AcItem], list[str]]:
             errors.append(f"{item.id}: description is required")
         if item.level not in VALID_LEVELS:
             errors.append(f"{item.id}: level must be one of {sorted(VALID_LEVELS)}")
+        if item.required_level and item.required_level not in VALID_LEVELS:
+            errors.append(f"{item.id}: required_level must be one of {sorted(VALID_LEVELS)}")
         items.append(item)
 
     if not any(i.kind == "defect" and not i.withdrawn for i in items):

@@ -52,6 +52,21 @@ def resolve_ref(path: Path, ref: str) -> str | None:
     return res.stdout.strip() if res.code == 0 else None
 
 
+def is_ancestor(repo: Path, ancestor_sha: str, descendant_sha: str) -> bool:
+    """Return True if `ancestor_sha` is a valid Git commit and an ancestor of `descendant_sha`."""
+    if not ancestor_sha or not descendant_sha:
+        return False
+    return run_git(repo, "merge-base", "--is-ancestor", ancestor_sha, descendant_sha).code == 0
+
+
+def file_exists_at_sha(repo: Path, sha: str, file_path: str) -> bool:
+    """Return True if `file_path` exists in the Git tree at `sha`."""
+    norm = strip_dot_slash(file_path)
+    if not sha or not norm:
+        return False
+    return run_git(repo, "cat-file", "-e", f"{sha}:{norm}").code == 0
+
+
 def detect_default_branch(path: Path) -> str:
     res = run_git(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     if res.code == 0:

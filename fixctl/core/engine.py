@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import os
 from pathlib import Path
 from typing import Any
 
-from fixctl.core.config import FixctlConfig
+from fixctl.core.config import FixctlConfig, strip_dot_slash
 from fixctl.core.context_pack import build_context_pack
 from fixctl.core.gates import GATES, merge_tier, plan_review_required, required_review_kinds
-from fixctl.core.git_ops import current_head, is_dirty, lines_touched_near, resolve_ref, run_git
+from fixctl.core.git_ops import (
+    changed_files,
+    current_head,
+    file_exists_at_sha,
+    is_dirty,
+    lines_touched_near,
+    resolve_ref,
+    run_git,
+)
+from fixctl.core.harvest import collect_harvest, promote_checklists
 from fixctl.core.models import (
     HEAD_BOUND,
     STEP_ACTORS,
@@ -113,7 +123,7 @@ def _sync_worktree_head(state: TicketState) -> None:
 
 def _check_base_drift(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> bool:
     """Before the first fix commit, check if default branch moved over cited diagnosis/scope lines.
-    Syncs the worktree branch cleanly to `latest_ref` and reopens repro/diagnose/scope."""
+    Syncs the worktree cleanly to `latest_ref` and surgically reopens only affected steps."""
     if state.tier == Tier.T0 or (state.head_sha and state.head_sha != state.base_sha):
         return False
     latest_ref = resolve_ref(cfg.repo_root, f"origin/{cfg.default_branch}") or resolve_ref(
@@ -122,23 +132,44 @@ def _check_base_drift(store: TicketStore, state: TicketState, cfg: FixctlConfig)
     if not latest_ref or latest_ref == state.base_sha:
         return False
 
-    cited_sites: list[tuple[str, int]] = []
+    diag_sites: list[tuple[str, int]] = []
+    scope_sites: list[tuple[str, int]] = []
+    new_file_sites: list[str] = []
     diag = store.read_json("diagnosis.json")
     raw_fwd = diag.get("first_wrong_decision")
     fwd: dict[str, Any] = raw_fwd if isinstance(raw_fwd, dict) else {}
     if fwd.get("file") and str(fwd.get("line", "")).isdigit():
-        cited_sites.append((str(fwd["file"]), int(fwd["line"])))
+        diag_sites.append((strip_dot_slash(str(fwd["file"])), int(fwd["line"])))
     scope = store.read_json("scope.json")
     raw_plan = scope.get("fix_plan")
     for site in raw_plan if isinstance(raw_plan, list) else []:
-        if isinstance(site, dict) and site.get("file") and str(site.get("line", "")).isdigit():
-            cited_sites.append((str(site["file"]), int(site["line"])))
+        if not isinstance(site, dict) or not site.get("file"):
+            continue
+        norm_f = strip_dot_slash(str(site["file"]))
+        if site.get("new_file") is True:
+            new_file_sites.append(norm_f)
+        elif str(site.get("line", "")).isdigit():
+            scope_sites.append((norm_f, int(site["line"])))
 
-    drifted = any(
+    diag_drifted = any(
         lines_touched_near(cfg.repo_root, state.base_sha, latest_ref, f, ln, radius=10)
-        for f, ln in cited_sites
+        for f, ln in diag_sites
     )
-    if not drifted:
+    scope_drifted = any(
+        lines_touched_near(cfg.repo_root, state.base_sha, latest_ref, f, ln, radius=10)
+        for f, ln in scope_sites
+    ) or any(file_exists_at_sha(cfg.repo_root, latest_ref, nf) for nf in new_file_sites)
+    upstream_files = {strip_dot_slash(f) for f in changed_files(cfg.repo_root, state.base_sha, latest_ref)}
+    ac_data = store.read_json("ac.json")
+    ac_targets = {
+        strip_dot_slash(str(f).strip())
+        for item in (ac_data.get("items") or [])
+        if isinstance(item, dict)
+        for f in (item.get("target_files") or [])
+        if str(f).strip()
+    }
+    repro_drifted = bool(ac_targets and (ac_targets & upstream_files))
+    if not (diag_drifted or scope_drifted or repro_drifted):
         return False
 
     wt = Path(state.worktree) if state.worktree else None
@@ -156,14 +187,88 @@ def _check_base_drift(store: TicketStore, state: TicketState, cfg: FixctlConfig)
             )
             return True
 
+    # Surgically reopen only the steps whose cited files actually drifted on base.
+    reopen_steps: set[str] = set()
+    if scope_drifted or diag_drifted:
+        reopen_steps.add(Step.SCOPE.value)
+    if diag_drifted:
+        reopen_steps.add(Step.DIAGNOSE.value)
+    if repro_drifted or (not ac_targets and diag_drifted):
+        reopen_steps.add(Step.REPRO.value)
+        state.facts.pop("ac_freeze", None)
+
+    # Invalidate stale pre-drift plan reviews & archive their artifacts whenever SCOPE is reopened
+    # so neither `compute_next` nor `gate_scope` can reuse a pre-drift `review-P1-plan.json`!
+    if Step.SCOPE.value in reopen_steps:
+        stale_plans = [r.to_dict() for r in state.reviews if r.kind == ReviewKind.PLAN.value]
+        if stale_plans:
+            state.facts.setdefault("superseded_plan_reviews", []).extend(stale_plans)
+        sup_dir = store.path("superseded")
+        for r in list(state.reviews):
+            if r.kind == ReviewKind.PLAN.value:
+                rf = store.path(r.file)
+                if rf.is_file():
+                    sup_dir.mkdir(parents=True, exist_ok=True)
+                    rf.replace(sup_dir / f"drift-{latest_ref[:10]}-{rf.name}")
+                for aux in (store.path(f"scope-P{r.round}.json"), store.path(f"plan-delta-P{r.round}.md")):
+                    if aux.is_file():
+                        sup_dir.mkdir(parents=True, exist_ok=True)
+                        aux.replace(sup_dir / f"drift-{latest_ref[:10]}-{aux.name}")
+        state.reviews = [r for r in state.reviews if r.kind != ReviewKind.PLAN.value]
+        state.facts.pop("plan_rejected_digest", None)
+        if store.path("scope.json").is_file():
+            state.facts["scope_drift_digest"] = _file_sha(store.path("scope.json"))
+
     state.base_sha = latest_ref
     state.head_sha = latest_ref
     state.facts["base_drift_detected_at"] = utc_now()
-    state.facts.pop("ac_freeze", None)
-    state.gates = [
-        g for g in state.gates if g.step not in (Step.REPRO.value, Step.DIAGNOSE.value, Step.SCOPE.value)
-    ]
+    state.facts["base_drift_reopened"] = sorted(reopen_steps)
+    state.gates = [g for g in state.gates if g.step not in reopen_steps]
     return True
+
+
+def _write_plan_delta(store: TicketStore, cur_round: int, prev_review: ReviewIssue | None) -> str:
+    """Write a compact delta pack for plan review round 2+ (`scope.json` diff + open findings only)."""
+    cur_text = store.path("scope.json").read_text(encoding="utf-8", errors="replace").splitlines()
+    prev_snap = store.path(f"scope-P{cur_round - 1}.json")
+    prev_text = prev_snap.read_text(encoding="utf-8", errors="replace").splitlines() if prev_snap.is_file() else []
+    diff_lines = list(
+        difflib.unified_diff(
+            prev_text,
+            cur_text,
+            fromfile=f"scope-P{cur_round - 1}.json",
+            tofile="scope.json",
+            n=2,
+            lineterm="",
+        )
+    )
+    lines = [
+        f"# Plan Delta Pack (P{cur_round}-plan)",
+        "",
+        "> Review ONLY the changes since the previous plan round and verify open findings are resolved.",
+        "",
+    ]
+    if prev_review is not None:
+        prev_data = store.read_json(prev_review.file)
+        open_f = [
+            f
+            for f in (prev_data.get("findings") or [])
+            if isinstance(f, dict) and str(f.get("severity", "")).lower() != "note"
+        ]
+        if open_f:
+            lines.append(f"## Open Findings from {prev_review.id}")
+            for f in open_f:
+                lines.append(
+                    f"- [{f.get('severity')}] `{f.get('id', '?')}`: {f.get('title', '')} — {str(f.get('detail', ''))[:240]}"
+                )
+            lines.append("")
+    lines.append("## Scope Diff")
+    lines.append("```diff")
+    lines.extend(diff_lines[:250] if diff_lines else ["(no textual diff captured; read scope.json)"])
+    lines.append("```")
+    out = store.path(f"plan-delta-P{cur_round}.md")
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return str(out)
 
 
 def _ensure_plan_review_issue(store: TicketStore, state: TicketState) -> ReviewIssue:
@@ -275,6 +380,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
             review_id = ""
             parallel_tasks: tuple[dict[str, Any], ...] = ()
             use_delta_model = False
+            primary_review_kind = ""
             result_file = str(store.path(RESULT_FILES[step]))
             brief = (
                 f"ticket {state.ticket}; ticket dir {store.dir}; "
@@ -282,6 +388,13 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 + (f"head {state.head_sha}; " if state.head_sha else "")
                 + f"read facts.md first if present; write {result_file}"
             )
+
+            # Warm combined diagnose+scope option (100% backwards-compatible: keeps both gates)
+            if step == Step.DIAGNOSE and cfg.governance.combine_diagnose_scope:
+                brief += (
+                    f"; combined warm mode: after root cause and `fixctl scan {state.ticket}`, "
+                    f"also write concise {store.path('scope.json')} (<= {cfg.governance.scope_max_bytes} bytes)"
+                )
 
             # Enrich fixer brief with deterministic 2-hop context pack + matched domain checklists
             if step == Step.FIX and state.worktree and Path(state.worktree).is_dir():
@@ -299,47 +412,70 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     pass
 
             # Scope plan review sub-phase
-            if step == Step.SCOPE and store.path("scope.json").is_file() and plan_review_required(cfg, state):
+            if step == Step.SCOPE and store.path("scope.json").is_file() and plan_review_required(cfg, state, store):
+                completed_plan_revs = [
+                    r
+                    for r in state.reviews
+                    if r.kind == ReviewKind.PLAN.value and store.path(r.file).is_file()
+                ]
+                # Enforce `max_plan_rechecks` BEFORE asking for another scope rewrite so rejected P2 stops immediately!
+                if len(completed_plan_revs) >= cfg.governance.max_plan_rechecks and (
+                    store.read_json(completed_plan_revs[-1].file).get("verdict") != "approve"
+                ):
+                    state.stop(
+                        StopReason.PLAN_REVIEW_LIMIT,
+                        f"Plan review limit ({cfg.governance.max_plan_rechecks}) reached; human guidance needed.",
+                    )
+                    build_scorecard(store)
+                    return NextInstruction(
+                        kind="STOP",
+                        tier=state.tier,
+                        stop_reason=StopReason.PLAN_REVIEW_LIMIT,
+                        detail=str(state.stopped["detail"]) if state.stopped else "",
+                    )
                 scope_digest = _file_sha(store.path("scope.json"))
                 rejected_digest = str(state.facts.get("plan_rejected_digest", ""))
-                if rejected_digest and scope_digest == rejected_digest:
+                drift_digest = str(state.facts.get("scope_drift_digest", ""))
+                if (rejected_digest and scope_digest == rejected_digest) or (
+                    drift_digest and scope_digest == drift_digest
+                ):
                     # Wait for scanner/fixer to update scope.json before starting another plan review
                     action = "correct_plan"
                     actor = "scanner"
+                    reason_hint = (
+                        "refresh citations against new base_sha"
+                        if (drift_digest and scope_digest == drift_digest)
+                        else "address open plan review findings"
+                    )
                     brief = (
                         f"ticket {state.ticket}; ticket dir {store.dir}; "
-                        f"update {store.path('scope.json')} to address open plan review findings"
+                        f"update {store.path('scope.json')} to {reason_hint}"
                     )
                 else:
-                    completed_plan_revs = [
-                        r
-                        for r in state.reviews
-                        if r.kind == ReviewKind.PLAN.value and store.path(r.file).is_file()
-                    ]
-                    if len(completed_plan_revs) >= cfg.governance.max_plan_rechecks and (
-                        store.read_json(completed_plan_revs[-1].file).get("verdict") != "approve"
-                    ):
-                        state.stop(
-                            StopReason.PLAN_REVIEW_LIMIT,
-                            f"Plan review limit ({cfg.governance.max_plan_rechecks}) reached; human guidance needed.",
-                        )
-                        build_scorecard(store)
-                        return NextInstruction(
-                            kind="STOP",
-                            tier=state.tier,
-                            stop_reason=StopReason.PLAN_REVIEW_LIMIT,
-                            detail=str(state.stopped["detail"]) if state.stopped else "",
-                        )
                     issue = _ensure_plan_review_issue(store, state)
+                    # Snapshot scope.json for delta diffing on any subsequent plan round
+                    snap_path = store.path(f"scope-P{issue.round}.json")
+                    if not snap_path.is_file():
+                        snap_path.write_bytes(store.path("scope.json").read_bytes())
                     actor = "reviewer"
                     action = "review_plan"
                     review_id = issue.id
                     result_file = str(store.path(issue.file))
-                    brief = (
-                        f"ticket {state.ticket}; ticket dir {store.dir}; review {issue.id}; "
-                        f"independently review {store.path('scope.json')} against {store.path('diagnosis.json')}; "
-                        f"do not read facts.md; write {result_file}"
-                    )
+                    if issue.round > 1:
+                        prev_rev = completed_plan_revs[-1] if completed_plan_revs else None
+                        delta_file = _write_plan_delta(store, issue.round, prev_rev)
+                        use_delta_model = True
+                        brief = (
+                            f"ticket {state.ticket}; ticket dir {store.dir}; review {issue.id} (delta plan); "
+                            f"read plan delta {delta_file} (only changed scope + open findings); "
+                            f"do not read facts.md; write {result_file}"
+                        )
+                    else:
+                        brief = (
+                            f"ticket {state.ticket}; ticket dir {store.dir}; review {issue.id}; "
+                            f"independently review {store.path('scope.json')} against {store.path('diagnosis.json')}; "
+                            f"do not read facts.md; write {result_file}"
+                        )
 
             elif step == Step.REVIEW:
                 code_rounds = {r.round for r in state.reviews if r.kind != ReviewKind.PLAN.value}
@@ -391,7 +527,6 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                             pass
 
                     use_delta_model = delta_mode == "delta"
-                    agent_str = cfg.models.for_role("reviewer", delta=use_delta_model)
 
                     def _review_brief(item: ReviewIssue, note: str = pack_note) -> str:
                         return (
@@ -406,6 +541,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     review_id = target.id
                     result_file = str(store.path(target.file))
                     brief = _review_brief(target)
+                    primary_review_kind = target.kind
                     if cfg.governance.parallel_reviews and len(pending) > 1:
                         parallel_tasks = tuple(
                             {
@@ -414,7 +550,9 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                                 "actor": "reviewer",
                                 "result_file": str(store.path(item.file)),
                                 "brief": _review_brief(item),
-                                "agent_line": agent_str,
+                                "agent_line": cfg.models.for_role(
+                                    "reviewer", delta=use_delta_model, review_kind=item.kind
+                                ),
                             }
                             for item in pending
                         )
@@ -447,7 +585,11 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 step_file=_skill_step_file(step),
                 result_file=result_file,
                 brief=brief,
-                agent_line=cfg.models.for_role(actor, delta=use_delta_model),
+                agent_line=cfg.models.for_role(
+                    actor,
+                    delta=use_delta_model,
+                    review_kind=primary_review_kind,
+                ),
                 review_id=review_id,
                 action=action,
                 parallel_tasks=parallel_tasks,
@@ -473,6 +615,19 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
         )
 
 
+def run_lint_gate(store: TicketStore, step: Step, cfg: FixctlConfig) -> GateOutcome:
+    """Read-only dry-run gate precheck (zero `state.json` mutation, zero failure counter increment)."""
+    state = store.read()
+    _sync_worktree_head(state)
+    missing = missing_prerequisites(state, step)
+    if missing:
+        return GateOutcome(
+            passed=False,
+            reasons=(f"prerequisite step(s) not passed: {', '.join(missing)}",),
+        )
+    return GATES[step](store, state, cfg)
+
+
 def run_done_gate(
     store: TicketStore,
     step: Step,
@@ -482,6 +637,7 @@ def run_done_gate(
 ) -> GateOutcome:
     """Execute the gate for `step`, enforce ordering prerequisites, update `state.json`, and manage budgets."""
     gate_fn = GATES[step]
+    run_post_publish_harvest = False
     with store.transaction() as state:
         _sync_worktree_head(state)
 
@@ -578,6 +734,7 @@ def run_done_gate(
                     state.revisions.append(closed)
                     state.active_revision = None
                 build_scorecard(store)
+                run_post_publish_harvest = cfg.governance.auto_harvest_on_publish
         else:
             if outcome.next_action == "correct_plan":
                 state.facts["plan_rejected_digest"] = _file_sha(store.path("scope.json"))
@@ -614,7 +771,16 @@ def run_done_gate(
                     )
                     build_scorecard(store)
 
-        return outcome
+        result_outcome = outcome
+
+    # Run auto-harvest OUTSIDE the transaction so `collect_harvest` reads the committed `state.json`!
+    if run_post_publish_harvest:
+        try:
+            collect_harvest(store)
+            promote_checklists(store, cfg.checklists_root)
+        except Exception:
+            pass
+    return result_outcome
 
 
 def start_revision(

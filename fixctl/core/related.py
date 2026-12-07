@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
 import os
 import re
 import shlex
@@ -18,6 +21,7 @@ from fixctl.core.git_ops import (
     is_production_file,
     is_test_file,
     run_git,
+    run_worktree_setup,
 )
 from fixctl.core.test_parser import parse_test_output
 
@@ -78,8 +82,22 @@ def _search_files_containing(worktree: Path, pkg_rel: str, symbols: list[str]) -
 
     rg = shutil.which("rg")
     if rg:
+        target_arg = "." if pkg_rel in ("", ".") else pkg_rel
         proc = subprocess.run(
-            [rg, "-l", "--no-messages", "-e", pattern, str(search_root)],
+            [
+                rg,
+                "-l",
+                "--no-messages",
+                "--no-ignore-parent",
+                "--glob",
+                "!.fixctl/**",
+                "--glob",
+                "!.git/**",
+                "-e",
+                pattern,
+                target_arg,
+            ],
+            cwd=str(worktree),
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -88,11 +106,14 @@ def _search_files_containing(worktree: Path, pkg_rel: str, symbols: list[str]) -
         raw_lines = proc.stdout.splitlines() if proc.returncode in (0, 1) else []
         out: list[str] = []
         for p in raw_lines:
-            try:
-                rel = Path(p).resolve().relative_to(worktree.resolve()).as_posix()
-                out.append(rel)
-            except ValueError:
-                continue
+            rel_p = Path(p)
+            if rel_p.is_absolute():
+                try:
+                    out.append(rel_p.resolve().relative_to(worktree.resolve()).as_posix())
+                except ValueError:
+                    continue
+            else:
+                out.append(rel_p.as_posix().removeprefix("./"))
         return sorted(set(out))
 
     args = ["grep", "-l", "-E", pattern]
@@ -195,6 +216,44 @@ def _substitute_cmd(
     return cmd
 
 
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write JSON via temp file + fsync + os.replace to prevent partial reads."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def _classify_failures(
+    pkg_name: str,
+    code_h: int,
+    head_failed: set[str],
+    code_b: int,
+    base_failed: set[str],
+    new_failures: list[str],
+    preexisting_failures: list[str],
+) -> None:
+    """Partition head failures into regressions vs preexisting base failures."""
+    if not head_failed and code_h != 0:
+        if code_b == 0:
+            new_failures.append(f"{pkg_name}: suite exited {code_h} on head (passed on base)")
+        else:
+            preexisting_failures.append(f"{pkg_name}: suite failed on both base and head")
+        return
+    for name in sorted(head_failed - base_failed):
+        new_failures.append(f"{pkg_name}:{name}")
+    for name in sorted(head_failed & base_failed):
+        preexisting_failures.append(f"{pkg_name}:{name}")
+
+
 def run_related_tests(
     repo_root: Path,
     worktree: Path,
@@ -261,55 +320,108 @@ def run_related_tests(
             }
 
             if pkg_res["status"] == "fail":
-                base_wt = Path(td) / "base-wt"
-                added = run_git(repo_root, "worktree", "add", "--detach", str(base_wt), base_sha)
-                try:
-                    if added.code == 0:
-                        existing_on_base = [f for f in target_files if (base_wt / f).exists()]
-                        if "{files}" in cmd_template and not existing_on_base:
-                            # Every failing target file is newly added on head -> unequivocally a new failure!
-                            for name in suite_h.failed_names() or [f"exit {code_h}"]:
-                                new_failures.append(f"{pkg_name}:{name}")
-                        else:
-                            junit_base = Path(td) / "base-junit.xml"
-                            base_pkg_cwd = base_wt if pkg.path in ("", ".") else (base_wt / pkg.path)
-                            cmd_base = _substitute_cmd(
-                                cmd_template, base_wt, pkg, existing_on_base, junit_base
-                            )
-                            code_b, out_b = _run_pkg_command(
-                                cmd_base, base_pkg_cwd, timeout=cfg.verifier.timeout_seconds
-                            )
-                            base_junit_target = (
-                                (base_pkg_cwd / pkg.junit_path)
-                                if pkg.junit_path and not junit_base.is_file()
-                                else junit_base
-                            )
-                            suite_b = parse_test_output(
-                                code_b, out_b, base_junit_target if base_junit_target.exists() else None
-                            )
-                            pkg_res["base_exit"] = code_b
-                            pkg_res["base"] = suite_b.to_dict()
+                cache_key_raw = json.dumps(
+                    {
+                        "base_sha": base_sha,
+                        "pkg": pkg_name,
+                        "cmd": cmd_template,
+                        "files": sorted(target_files),
+                    },
+                    sort_keys=True,
+                )
+                cache_hash = hashlib.sha256(cache_key_raw.encode("utf-8")).hexdigest()[:12]
+                cache_file = cfg.cache_root / f"base-related-{base_sha[:12]}-{cache_hash}.json"
+                cached_base: dict[str, Any] | None = None
+                if cache_file.is_file():
+                    try:
+                        loaded = json.loads(cache_file.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict) and loaded.get("base_sha") == base_sha:
+                            c_exit = int(loaded.get("base_exit", 1))
+                            c_failed = loaded.get("failed_names", [])
+                            # Reject poisoned cache entries (timeouts or unparsed infra crashes)
+                            if c_exit != 124 and (c_exit == 0 or (isinstance(c_failed, list) and bool(c_failed))):
+                                cached_base = loaded
+                    except (OSError, ValueError):
+                        cached_base = None
 
-                            head_failed = set(suite_h.failed_names())
-                            base_failed = set(suite_b.failed_names())
-                            if not head_failed and code_h != 0:
-                                if code_b == 0:
-                                    new_failures.append(
-                                        f"{pkg_name}: suite exited {code_h} on head (passed on base)"
-                                    )
-                                else:
-                                    preexisting_failures.append(
-                                        f"{pkg_name}: suite failed on both base and head"
-                                    )
-                            else:
-                                for name in sorted(head_failed - base_failed):
+                if cached_base is not None:
+                    code_b = int(cached_base.get("base_exit", 1))
+                    base_failed = {str(x) for x in cached_base.get("failed_names", [])}
+                    pkg_res["base_exit"] = code_b
+                    pkg_res["base"] = cached_base.get("base_suite", {})
+                    pkg_res["base_cached"] = True
+                    _classify_failures(
+                        pkg_name,
+                        code_h,
+                        set(suite_h.failed_names()),
+                        code_b,
+                        base_failed,
+                        new_failures,
+                        preexisting_failures,
+                    )
+                else:
+                    base_wt = Path(td) / "base-wt"
+                    added = run_git(repo_root, "worktree", "add", "--detach", str(base_wt), base_sha)
+                    try:
+                        if added.code == 0:
+                            if cfg.worktree_setup_cmd:
+                                run_worktree_setup(base_wt, repo_root, cfg.worktree_setup_cmd)
+                            existing_on_base = [f for f in target_files if (base_wt / f).exists()]
+                            if "{files}" in cmd_template and not existing_on_base:
+                                # Every failing target file is newly added on head -> unequivocally a new failure!
+                                for name in suite_h.failed_names() or [f"exit {code_h}"]:
                                     new_failures.append(f"{pkg_name}:{name}")
-                                for name in sorted(head_failed & base_failed):
-                                    preexisting_failures.append(f"{pkg_name}:{name}")
-                    else:
-                        new_failures.append(f"{pkg_name}: head failed and base worktree could not be created")
-                finally:
-                    run_git(repo_root, "worktree", "remove", "--force", str(base_wt))
+                            else:
+                                junit_base = Path(td) / "base-junit.xml"
+                                base_pkg_cwd = base_wt if pkg.path in ("", ".") else (base_wt / pkg.path)
+                                cmd_base = _substitute_cmd(
+                                    cmd_template, base_wt, pkg, existing_on_base, junit_base
+                                )
+                                code_b, out_b = _run_pkg_command(
+                                    cmd_base, base_pkg_cwd, timeout=cfg.verifier.timeout_seconds
+                                )
+                                base_junit_target = (
+                                    (base_pkg_cwd / pkg.junit_path)
+                                    if pkg.junit_path and not junit_base.is_file()
+                                    else junit_base
+                                )
+                                suite_b = parse_test_output(
+                                    code_b, out_b, base_junit_target if base_junit_target.exists() else None
+                                )
+                                pkg_res["base_exit"] = code_b
+                                pkg_res["base"] = suite_b.to_dict()
+                                pkg_res["base_cached"] = False
+
+                                head_failed = set(suite_h.failed_names())
+                                base_failed = set(suite_b.failed_names())
+                                # Persist reusable base-side result only for clean pass or parsed test failures
+                                # (never cache timeouts or unparseable infrastructure crashes).
+                                if code_b != 124 and (code_b == 0 or bool(base_failed)):
+                                    with contextlib.suppress(OSError):
+                                        _write_json_atomic(
+                                            cache_file,
+                                            {
+                                                "base_sha": base_sha,
+                                                "package": pkg_name,
+                                                "base_exit": code_b,
+                                                "failed_names": sorted(base_failed),
+                                                "base_suite": suite_b.to_dict(),
+                                            },
+                                        )
+
+                                _classify_failures(
+                                    pkg_name,
+                                    code_h,
+                                    head_failed,
+                                    code_b,
+                                    base_failed,
+                                    new_failures,
+                                    preexisting_failures,
+                                )
+                        else:
+                            new_failures.append(f"{pkg_name}: head failed and base worktree could not be created")
+                    finally:
+                        run_git(repo_root, "worktree", "remove", "--force", str(base_wt))
 
             results[pkg_name] = pkg_res
 

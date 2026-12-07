@@ -334,9 +334,16 @@ class GitHubCommentChannel:
 
             m_accept = re.match(r"^accept\s+([^:]+):\s*(.+)$", rest, re.I)
             if m_accept:
+                raw_target = m_accept.group(1).strip()
+                # Strip optional leading ticket prefix (`/fixctl accept GH-421 AC-2: ...` -> `AC-2`)
+                # without ever stripping `AC-\d+` / `NV-\d+` acceptance items like `AC-1 injected`.
+                m_pref_ticket = re.match(
+                    r"^(?!(?:AC|NV)-\d+\b)(?:#\d+|[A-Z]{2,10}-\d+)\s+(.+)$", raw_target, re.I
+                )
+                norm_target = m_pref_ticket.group(1).strip() if m_pref_ticket else raw_target
                 cmds.append(
                     HumanCommand(
-                        kind="accept", target=m_accept.group(1).strip(), reason=m_accept.group(2).strip()
+                        kind="accept", target=norm_target, reason=m_accept.group(2).strip()
                     )
                 )
                 continue

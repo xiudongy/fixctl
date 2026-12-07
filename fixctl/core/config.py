@@ -47,6 +47,7 @@ class PackageConfig:
     preset: str = "auto"
     test_cmd: str = ""
     related_cmd: str = ""
+    hygiene_cmd: str = ""
     junit_path: str = ""
     prod_globs: tuple[str, ...] = ("**/*",)
     test_globs: tuple[str, ...] = DEFAULT_TEST_GLOBS
@@ -73,18 +74,24 @@ class GovernanceConfig:
     agent_seals: bool = True
     max_gate_failures: int = 3
     max_review_rounds: int = 5
-    max_plan_rechecks: int = 5
+    max_plan_rechecks: int = 2
     max_fix_attempts: int = 2
     size_review_files: int = 2
     size_review_lines: int = 50
+    scope_max_bytes: int = 32768
     facts_max_lines: int = 60
     facts_max_bytes: int = 6000
     related_tests_max: int = 60
     drift_check: bool = True
     drift_max_commits: int = 0
     parallel_reviews: bool = True
+    combine_diagnose_scope: bool = False
+    risk_gated_plan_review: bool = False
+    auto_harvest_on_publish: bool = True
     verify_tests_timeout_seconds: int = 15
     verify_tests_mutation: bool = True
+    micro_mutation_max: int = 8
+    micro_mutation_budget_seconds: int = 25
     extra_risk_patterns: dict[str, str] = field(default_factory=dict)
 
 
@@ -96,19 +103,23 @@ class ModelsConfig:
     scanner: str = "fixctl-scanner model=inherit effort=medium"
     fixer: str = "fixctl-fixer model=inherit effort=high"
     reviewer: str = "fixctl-reviewer model=inherit effort=high"
+    tests_reviewer: str = "fixctl-reviewer model=inherit effort=medium"
     delta_reviewer: str = "fixctl-reviewer model=inherit effort=medium"
     harvester: str = "fixctl-harvester model=inherit effort=low"
 
-    def for_role(self, actor: str, *, delta: bool = False) -> str:
-        if actor == "reviewer" and delta:
-            return self.delta_reviewer
+    def for_role(self, actor: str, *, delta: bool = False, review_kind: str = "") -> str:
+        if actor == "reviewer":
+            if delta:
+                return self.delta_reviewer
+            if review_kind == "tests":
+                return self.tests_reviewer
+            return self.reviewer
         return {
             "main": self.main,
             "reproducer": self.reproducer,
             "diagnoser": self.diagnoser,
             "scanner": self.scanner,
             "fixer": self.fixer,
-            "reviewer": self.reviewer,
             "harvester": self.harvester,
             "script": "script",
         }.get(actor, actor)
@@ -151,6 +162,7 @@ class FixctlConfig:
     ticket_dir: str = ".fixctl/tickets"
     worktree_dir: str = ".fixctl/worktrees"
     checklists_dir: str = ".fixctl/checklists"
+    cache_dir: str = ".fixctl/cache"
     worktree_setup_cmd: str = ""
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
     forge: ForgeConfig = field(default_factory=ForgeConfig)
@@ -174,6 +186,11 @@ class FixctlConfig:
     @property
     def checklists_root(self) -> Path:
         p = Path(self.checklists_dir).expanduser()
+        return p if p.is_absolute() else (self.repo_root / p).resolve()
+
+    @property
+    def cache_root(self) -> Path:
+        p = Path(self.cache_dir).expanduser()
         return p if p.is_absolute() else (self.repo_root / p).resolve()
 
     def package_for_file(self, rel_path: str) -> PackageConfig:
@@ -284,6 +301,7 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
                 preset=str(item.get("preset", "auto")),
                 test_cmd=str(item.get("test_cmd", "")),
                 related_cmd=str(item.get("related_cmd", "")),
+                hygiene_cmd=str(item.get("hygiene_cmd", "")),
                 junit_path=str(item.get("junit_path", "")),
                 prod_globs=_as_str_tuple(item.get("prod_globs"), ("**/*",)),
                 test_globs=_as_str_tuple(item.get("test_globs"), DEFAULT_TEST_GLOBS),
@@ -303,6 +321,7 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
         ticket_dir=str(project.get("ticket_dir", ".fixctl/tickets")),
         worktree_dir=str(project.get("worktree_dir", ".fixctl/worktrees")),
         checklists_dir=str(project.get("checklists_dir", ".fixctl/checklists")),
+        cache_dir=str(project.get("cache_dir", ".fixctl/cache")),
         worktree_setup_cmd=str(project.get("worktree_setup_cmd", "")),
         tracker=TrackerConfig(
             provider=str(tracker_raw.get("provider", "github")),
@@ -327,18 +346,24 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             agent_seals=bool(gov_raw.get("agent_seals", True)),
             max_gate_failures=int(gov_raw.get("max_gate_failures", 3)),
             max_review_rounds=int(gov_raw.get("max_review_rounds", 5)),
-            max_plan_rechecks=int(gov_raw.get("max_plan_rechecks", 5)),
+            max_plan_rechecks=int(gov_raw.get("max_plan_rechecks", 2)),
             max_fix_attempts=int(gov_raw.get("max_fix_attempts", 2)),
             size_review_files=int(gov_raw.get("size_review_files", 2)),
             size_review_lines=int(gov_raw.get("size_review_lines", 50)),
+            scope_max_bytes=int(gov_raw.get("scope_max_bytes", 32768)),
             facts_max_lines=int(gov_raw.get("facts_max_lines", 60)),
             facts_max_bytes=int(gov_raw.get("facts_max_bytes", 6000)),
             related_tests_max=int(gov_raw.get("related_tests_max", 60)),
             drift_check=bool(gov_raw.get("drift_check", True)),
             drift_max_commits=int(gov_raw.get("drift_max_commits", 0)),
             parallel_reviews=bool(gov_raw.get("parallel_reviews", True)),
+            combine_diagnose_scope=bool(gov_raw.get("combine_diagnose_scope", False)),
+            risk_gated_plan_review=bool(gov_raw.get("risk_gated_plan_review", False)),
+            auto_harvest_on_publish=bool(gov_raw.get("auto_harvest_on_publish", True)),
             verify_tests_timeout_seconds=int(gov_raw.get("verify_tests_timeout_seconds", 15)),
             verify_tests_mutation=bool(gov_raw.get("verify_tests_mutation", True)),
+            micro_mutation_max=int(gov_raw.get("micro_mutation_max", 8)),
+            micro_mutation_budget_seconds=int(gov_raw.get("micro_mutation_budget_seconds", 25)),
             extra_risk_patterns=_as_str_dict(gov_raw.get("extra_risk_patterns")),
         ),
         models=ModelsConfig(
@@ -348,6 +373,7 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             scanner=str(models_raw.get("scanner", ModelsConfig.scanner)),
             fixer=str(models_raw.get("fixer", ModelsConfig.fixer)),
             reviewer=str(models_raw.get("reviewer", ModelsConfig.reviewer)),
+            tests_reviewer=str(models_raw.get("tests_reviewer", ModelsConfig.tests_reviewer)),
             delta_reviewer=str(models_raw.get("delta_reviewer", ModelsConfig.delta_reviewer)),
             harvester=str(models_raw.get("harvester", ModelsConfig.harvester)),
         ),
@@ -405,9 +431,14 @@ def render_config_toml(cfg: FixctlConfig) -> str:
         f"agent_seals = {'true' if cfg.governance.agent_seals else 'false'}",
         f"max_gate_failures = {cfg.governance.max_gate_failures}",
         f"max_review_rounds = {cfg.governance.max_review_rounds}",
+        f"max_plan_rechecks = {cfg.governance.max_plan_rechecks}",
         f"max_fix_attempts = {cfg.governance.max_fix_attempts}",
         f"size_review_files = {cfg.governance.size_review_files}",
         f"size_review_lines = {cfg.governance.size_review_lines}",
+        f"scope_max_bytes = {cfg.governance.scope_max_bytes}",
+        *(["combine_diagnose_scope = true"] if cfg.governance.combine_diagnose_scope else []),
+        *(["risk_gated_plan_review = true"] if cfg.governance.risk_gated_plan_review else []),
+        *(["auto_harvest_on_publish = false"] if not cfg.governance.auto_harvest_on_publish else []),
         "",
         "[privacy]",
         f"secret_env_files = [{', '.join(_toml_str(p) for p in cfg.privacy.secret_env_files)}]",
@@ -438,6 +469,8 @@ def render_config_toml(cfg: FixctlConfig) -> str:
         )
         if pkg.related_cmd:
             lines.append(f"related_cmd = {_toml_str(pkg.related_cmd)}")
+        if pkg.hygiene_cmd:
+            lines.append(f"hygiene_cmd = {_toml_str(pkg.hygiene_cmd)}")
         if pkg.junit_path:
             lines.append(f"junit_path = {_toml_str(pkg.junit_path)}")
     lines.append("")

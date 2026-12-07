@@ -41,6 +41,7 @@ def build_scorecard(store: TicketStore) -> dict[str, Any]:
     tq_metrics: dict[str, Any] | None = None
     if tq:
         mut = tq.get("mutation") or {}
+        mm = tq.get("micro_mutation") or {}
         tq_metrics = {
             "passed": bool(tq.get("passed")),
             "deadlocked": bool((tq.get("base") or {}).get("deadlocked")),
@@ -48,7 +49,19 @@ def build_scorecard(store: TicketStore) -> dict[str, Any]:
             "leaked_globals": len((tq.get("head") or {}).get("leaked_globals", [])),
             "mutants_killed": int(mut.get("killed", 0)),
             "mutants_survived": len(mut.get("survived", [])),
+            "micro_mutants_killed": int(mm.get("killed", 0)),
+            "micro_mutants_survived": len(mm.get("survived", [])),
         }
+
+    # Measurable quality KPI: count medium+ findings surfaced in code review after plan approval
+    post_plan_defects = 0
+    for rev in state.reviews:
+        if rev.kind == "plan":
+            continue
+        rdata = store.read_json(rev.file)
+        for f in rdata.get("findings", []) if isinstance(rdata.get("findings"), list) else []:
+            if isinstance(f, dict) and str(f.get("severity", "")).lower() in ("critical", "high", "medium"):
+                post_plan_defects += 1
 
     card = {
         "ticket": state.ticket,
@@ -64,6 +77,7 @@ def build_scorecard(store: TicketStore) -> dict[str, Any]:
         "review_rounds": max((r.round for r in state.reviews), default=0),
         "code_review_rounds": code_review_rounds,
         "first_round_pass": code_review_rounds == 1 and rework_count == 0,
+        "post_plan_defects": post_plan_defects,
         "revisions": len(state.revisions) + (1 if state.active_revision else 0),
         "rework_count": rework_count,
         "l0_elimination_triggered": bool(state.facts.get("l0_elimination_triggered")),

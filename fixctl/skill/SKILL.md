@@ -51,20 +51,21 @@ Drive the ticket autonomously by looping `fixctl next` until `STOP`:
      - On `done`: if a harvest `BRIEF` is present, run `fixctl harvest <TICKET> --promote-checklists` (or delegate to `harvester`), then present the concise PR URL, honest verdict label, and evidence summary to the user.
      - On `architecture_choice` / `stale_base` / other human-decision stops: present the clear options (Option A vs Option B, or drifted commits) and exact reply command (`/fixctl accept ...`, `/fixctl decide ...`, or `/fixctl revise ...`), then stop cleanly.
    - **`ERROR`**: Do not guess or bypass the error. Report it and stop cleanly.
-3. For agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`), validate via the deterministic gate:
+3. For agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`), pre-check format with `fixctl lint <TICKET> <STEP>` (dry-run, zero failure penalty) if needed, then validate via the deterministic gate:
    ```sh
    fixctl done <TICKET> <STEP>
    ```
-   (For deterministic commands `intake`, `verify`, and `publish`, the command itself already passes its gate.)
+   Use `fixctl summary <TICKET>` to inspect compact verdicts and finding counts without loading large raw JSON files into the orchestrator context.
+   (For deterministic commands `intake`, `verify`, and `publish`, the command itself already passes its gate, and `publish` automatically runs `harvest`.)
 4. If `GATE PASS`, return to step 1 (`fixctl next <TICKET>`).
 5. If `GATE FAIL`, read every failure reason:
    - Fix the underlying defect or artifact (never edit `state.json` or tamper with `review-*.json` / frozen `ac.json`).
    - If `GATE NEXT` says `rework_fix`, delegate to `fixer` for a new commit on the ticket worktree.
    - Repeat step 3 until `GATE PASS` or a `STOP` is issued.
 
-## Human Authority Boundaries
+## Human Authority Boundaries & Feature Triage
 
-Agents may **never** execute `fixctl waive`, `fixctl accept`, or `fixctl decide` (the `PreToolUse` hook blocks them). When a high/critical finding is deferred, an AC is unproven, or a product decision is ambiguous:
+Agents may **never** execute `fixctl waive`, `fixctl accept`, or `fixctl decide` (the `PreToolUse` hook blocks them). When a high/critical finding is deferred, an AC is unproven, a product decision is ambiguous, or an issue turns out to be a multi-decision feature request (>3 unresolved design choices) rather than a bug:
 
 1. Run `fixctl stop <TICKET> --reason product_question|blocked --detail "<clear options & recommendation>"`.
 2. Let a verified human reply via GitHub PR/issue comment (`/fixctl accept ...`, `/fixctl decide ...`, `/fixctl revise ...`) or from their own terminal.

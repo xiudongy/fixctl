@@ -8,16 +8,64 @@ from pathlib import Path
 from typing import Any
 
 from fixctl.core.config import FixctlConfig, strip_dot_slash
-from fixctl.core.git_ops import changed_files, diff_patch_lines, is_production_file, run_git
+from fixctl.core.gates import scope_plan_files
+from fixctl.core.git_ops import (
+    changed_files,
+    diff_patch_lines,
+    is_production_file,
+    run_git,
+)
 from fixctl.core.scan import run_pattern_scan
 from fixctl.core.state import TicketState, TicketStore, utc_now
 
 FUNC_DEF_RE = re.compile(
-    r"\b(?:async\s+)?(?:function|def|class|fn)\s+([A-Za-z_][A-Za-z0-9_]{2,})"
+    r"\b(?:async\s+)?(?:function|def|class|fn|struct|interface|trait|type)\s+([A-Za-z_][A-Za-z0-9_]{2,})"
+    r"|\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]{2,})"
     r"|\b(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]{2,})\s*=\s*(?:async\s*)?(?:\(|function\b)"
 )
-STATE_KEY_RE = re.compile(r"\b(state|els|store|self)\.([A-Za-z_][A-Za-z0-9_]{2,})\b")
+# Language-agnostic shared-state / receiver member accesses (Python self, JS/TS/Java this, DOM els, Go/Rust/app state/store/ctx/cfg)
+STATE_KEY_RE = re.compile(r"\b(state|self|this|store|ctx|config|cfg|cache|els)\.([A-Za-z_][A-Za-z0-9_]{2,})\b")
 HUNK_CTX_RE = re.compile(r"^@@ [^@]+ @@\s*(.+)$")
+
+
+def find_active_ticket_overlaps(
+    tickets_root: Path,
+    current_ticket: str,
+    watched_files: list[str],
+) -> list[dict[str, Any]]:
+    """Detect other active (non-published, non-stopped) tickets touching the same files."""
+    watched = {strip_dot_slash(f) for f in watched_files if f}
+    if not watched or not tickets_root.is_dir():
+        return []
+    overlaps: list[dict[str, Any]] = []
+    for tdir in sorted(tickets_root.iterdir()):
+        if not tdir.is_dir() or tdir.name == current_ticket:
+            continue
+        if not (tdir / "state.json").is_file():
+            continue
+        other_store = TicketStore(tdir.name, tickets_root)
+        try:
+            other_state = other_store.read()
+        except (OSError, ValueError, KeyError):
+            continue
+        if other_state.stopped or any(g.step == "publish" and g.passed for g in other_state.gates):
+            continue
+        other_files: set[str] = set(scope_plan_files(other_store.read_json("scope.json")))
+        other_wt = Path(other_state.worktree) if other_state.worktree else None
+        if (
+            other_wt
+            and other_wt.is_dir()
+            and other_state.base_sha
+            and other_state.head_sha
+            and other_state.head_sha != other_state.base_sha
+        ):
+            other_files.update(
+                strip_dot_slash(f) for f in changed_files(other_wt, other_state.base_sha, other_state.head_sha)
+            )
+        shared = sorted(watched & other_files)
+        if shared:
+            overlaps.append({"ticket": other_state.ticket or tdir.name, "files": shared})
+    return overlaps
 
 
 def extract_diff_symbols(
@@ -41,13 +89,13 @@ def extract_diff_symbols(
                 hm = HUNK_CTX_RE.match(line)
                 if hm:
                     for m in FUNC_DEF_RE.finditer(hm.group(1)):
-                        name = m.group(1) or m.group(2)
+                        name = m.group(1) or m.group(2) or m.group(3)
                         if name and name not in seen_f:
                             seen_f.add(name)
                             funcs.append(name)
         for line in diff_patch_lines(worktree, old_sha, new_sha, rel):
             for m in FUNC_DEF_RE.finditer(line):
-                name = m.group(1) or m.group(2)
+                name = m.group(1) or m.group(2) or m.group(3)
                 if name and name not in seen_f:
                     seen_f.add(name)
                     funcs.append(name)
@@ -140,10 +188,7 @@ def build_context_pack(
         fwd = diag.get("first_wrong_decision")
         if isinstance(fwd, dict) and fwd.get("file"):
             cited.append(str(fwd["file"]))
-        scope = store.read_json("scope.json")
-        for site in scope.get("fix_plan", []) if isinstance(scope.get("fix_plan"), list) else []:
-            if isinstance(site, dict) and site.get("file"):
-                cited.append(str(site["file"]))
+        cited.extend(scope_plan_files(store.read_json("scope.json")))
         touched = list(dict.fromkeys(cited))
 
     prod_touched = [f for f in touched if is_production_file(f, cfg.package_for_file(f).test_globs)]
@@ -215,6 +260,7 @@ def build_context_pack(
                 "unhandled_rejections": (tq.get("head") or {}).get("unhandled_rejections", []),
             },
             "mutation": tq.get("mutation"),
+            "micro_mutation": tq.get("micro_mutation"),
             "findings": tq.get("findings", []),
         }
 
@@ -243,17 +289,24 @@ def build_context_pack(
                 md_lines.append(f"  - `{h['file']}:{h['line']}` — `{h['snippet']}`")
     if tq_summary is not None:
         mut = tq_summary.get("mutation") or {}
+        mm = tq_summary.get("micro_mutation") or {}
         md_lines.extend(
             [
                 "",
                 "## Deterministic Test Quality Report (`test-quality.json`)",
                 f"- passed={tq_summary['passed']} | base={tq_summary['base']} | "
-                f"mutation: killed={mut.get('killed', 0)}/{mut.get('total_hunks', 0)}, "
-                f"survived={len(mut.get('survived', []))}",
+                f"hunk_mutants: killed={mut.get('killed', 0)}/{mut.get('total_hunks', 0)} | "
+                f"micro_mutants: killed={mm.get('killed', 0)}/{mm.get('total', 0)} "
+                f"(survived={len(mm.get('survived', []))}, invalid={mm.get('invalid_skipped', 0)})",
             ]
         )
         for f in tq_summary.get("findings", []):
             md_lines.append(f"  - [{f.get('severity')}] `{f.get('code')}`: {f.get('detail')}")
+        for sm in mm.get("survived", [])[:6]:
+            md_lines.append(
+                f"  - [advisory micro-mutant] `{sm.get('file')}:{sm.get('line')}` ({sm.get('kind')}): "
+                f"`{sm.get('original')}` -> `{sm.get('mutated')}` still passed all tests"
+            )
     if checklists and not include_blind_safe_only:
         md_lines.extend(["", "## Matched Domain Checklists"])
         for cl in checklists:
@@ -281,3 +334,70 @@ def build_context_pack(
     }
     store.write_json(out_json, payload)
     return payload
+
+
+def build_ticket_summary(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> dict[str, Any]:
+    """Build a compact orchestrator digest (verdicts, finding IDs/severities, counts) without full prose."""
+    passed_steps = list(dict.fromkeys(g.step for g in state.gates if g.passed))
+    review_summaries: list[dict[str, Any]] = []
+    for rev in state.reviews:
+        rdata = store.read_json(rev.file)
+        if not rdata:
+            review_summaries.append({"id": rev.id, "kind": rev.kind, "round": rev.round, "status": "pending"})
+            continue
+        findings = [
+            {
+                "id": str(f.get("id", "")),
+                "severity": str(f.get("severity", "")),
+                "file": str(f.get("file") or f.get("location") or ""),
+                "title": str(f.get("title", ""))[:100],
+            }
+            for f in (rdata.get("findings") or [])
+            if isinstance(f, dict) and str(f.get("severity", "")).lower() != "note"
+        ]
+        review_summaries.append(
+            {
+                "id": rev.id,
+                "kind": rev.kind,
+                "round": rev.round,
+                "verdict": str(rdata.get("verdict", "")),
+                "actionable_count": len(findings),
+                "findings": findings,
+            }
+        )
+
+    watched: list[str] = []
+    wt = Path(state.worktree) if state.worktree and Path(state.worktree).is_dir() else None
+    if wt and state.base_sha and state.head_sha and state.head_sha != state.base_sha:
+        watched = changed_files(wt, state.base_sha, state.head_sha)
+    else:
+        watched = scope_plan_files(store.read_json("scope.json"))
+    overlaps = find_active_ticket_overlaps(cfg.tickets_root, state.ticket, watched)
+
+    tq = store.read_json("test-quality.json")
+    tq_short = (
+        {
+            "passed": tq.get("passed"),
+            "hunk_killed": (tq.get("mutation") or {}).get("killed", 0),
+            "hunk_total": (tq.get("mutation") or {}).get("total_hunks", 0),
+            "micro_survived": len((tq.get("micro_mutation") or {}).get("survived", [])),
+        }
+        if tq
+        else None
+    )
+    scope_bytes = len(store.path("scope.json").read_bytes()) if store.path("scope.json").is_file() else 0
+
+    return {
+        "ticket": state.ticket,
+        "title": state.title,
+        "tier": state.tier.value,
+        "base_sha": state.base_sha[:12],
+        "head_sha": state.head_sha[:12] if state.head_sha else "",
+        "stopped": state.stopped,
+        "passed_steps": passed_steps,
+        "scope_bytes": scope_bytes,
+        "scope_limit_bytes": cfg.governance.scope_max_bytes,
+        "reviews": review_summaries,
+        "test_quality": tq_short,
+        "active_ticket_overlaps": overlaps,
+    }

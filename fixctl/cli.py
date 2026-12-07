@@ -17,15 +17,17 @@ from fixctl.adapters.stack import detect_repo_config
 from fixctl.adapters.tracker import get_channel, get_forge, get_tracker
 from fixctl.adapters.verifier import run_verification
 from fixctl.core.config import CONFIG_FILENAME, FixctlConfig, find_repo_root, load_config, render_config_toml
-from fixctl.core.context_pack import build_context_pack
+from fixctl.core.context_pack import build_context_pack, build_ticket_summary
 from fixctl.core.engine import (
     compute_next,
     escalate_revision,
     missing_prerequisites,
     resume_ticket,
     run_done_gate,
+    run_lint_gate,
     start_revision,
 )
+from fixctl.core.gates import scope_plan_files
 from fixctl.core.git_ops import (
     changed_files,
     check_branch_drift,
@@ -243,6 +245,69 @@ def _cmd_next(args: argparse.Namespace) -> int:
     return 1 if instr.kind == "ERROR" else 0
 
 
+def _cmd_lint(args: argparse.Namespace) -> int:
+    """Read-only dry-run gate precheck (zero state.json writes, zero failure-count penalty)."""
+    cfg = _load_ctx(args.repo)
+    store = _store(cfg, args.ticket)
+    try:
+        step = Step(args.step.strip().lower())
+    except ValueError:
+        print(f"error: unknown step {args.step!r}", file=sys.stderr)
+        return 2
+    outcome = run_lint_gate(store, step, cfg)
+    if args.json:
+        _out_json({"ticket": store.ticket, "step": step.value, "dry_run": True, **outcome.to_dict()})
+    elif outcome.passed:
+        print(f"LINT PASS: {store.ticket} {step.value}")
+    else:
+        print(f"LINT FAIL: {store.ticket} {step.value}")
+        for r in outcome.reasons:
+            print(f"  - {r}")
+        if outcome.next_action:
+            print(f"LINT NEXT: {outcome.next_action}")
+    return 0 if outcome.passed else 1
+
+
+def _cmd_summary(args: argparse.Namespace) -> int:
+    """Print an ultra-compact orchestrator digest (verdicts + finding IDs only, no full prose)."""
+    cfg = _load_ctx(args.repo)
+    store = _store(cfg, args.ticket)
+    state = store.read()
+    digest = build_ticket_summary(store, state, cfg)
+    if args.json:
+        _out_json(digest)
+    else:
+        print(
+            f"SUMMARY {digest['ticket']} ({digest['tier']}) base={digest['base_sha']} head={digest['head_sha'] or '-'}"
+        )
+        print(
+            f"  passed={','.join(digest['passed_steps']) or '-'} | "
+            f"scope={digest['scope_bytes']}/{digest['scope_limit_bytes']}B"
+        )
+        if digest["test_quality"]:
+            tq = digest["test_quality"]
+            print(
+                f"  verify-tests: passed={tq['passed']} hunk_killed={tq['hunk_killed']}/{tq['hunk_total']} "
+                f"micro_survived={tq['micro_survived']}"
+            )
+        for r in digest["reviews"]:
+            if r.get("status") == "pending":
+                print(f"  review {r['id']}: pending")
+            else:
+                fids = ", ".join(f"{f['id']}({f['severity']})" for f in r.get("findings", []))
+                print(
+                    f"  review {r['id']}: {r.get('verdict')} ({r.get('actionable_count')} actionable"
+                    + (f": {fids}" if fids else "")
+                    + ")"
+                )
+        if digest["active_ticket_overlaps"]:
+            for ov in digest["active_ticket_overlaps"]:
+                print(f"  OVERLAP with {ov['ticket']}: {', '.join(ov['files'])}")
+        if digest["stopped"]:
+            print(f"  STOPPED: {digest['stopped'].get('reason')} — {digest['stopped'].get('detail', '')[:120]}")
+    return 0
+
+
 def _cmd_done(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
@@ -439,10 +504,7 @@ def _cmd_drift(args: argparse.Namespace) -> int:
     watched: set[str] = set()
     if state.base_sha and state.head_sha and state.head_sha != state.base_sha:
         watched.update(changed_files(wt, state.base_sha, state.head_sha))
-    scope = store.read_json("scope.json")
-    for site in scope.get("fix_plan", []) if isinstance(scope.get("fix_plan"), list) else []:
-        if isinstance(site, dict) and site.get("file"):
-            watched.add(str(site["file"]))
+    watched.update(scope_plan_files(store.read_json("scope.json")))
     diag = store.read_json("diagnosis.json")
     fwd = diag.get("first_wrong_decision")
     if isinstance(fwd, dict) and fwd.get("file"):
@@ -907,6 +969,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         problems.append("tracker.provider=github requires `gh` CLI on PATH")
     if cfg.verifier.mode == "ephemeral" and "docker" in cfg.verifier.up and not has_docker:
         problems.append("verifier.mode=ephemeral uses docker, but `docker` is not on PATH")
+    worktree_non_ascii = not str(cfg.worktrees_root).isascii()
+    if worktree_non_ascii:
+        problems.append(
+            f"worktrees_root ({cfg.worktrees_root}) contains non-ASCII characters; "
+            "set project.worktree_dir to an ASCII path to prevent toolchain false positives"
+        )
 
     checks = {
         "fixctl_version": __version__,
@@ -922,6 +990,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "verifier_mode": cfg.verifier.mode,
         "governance_profile": cfg.governance.profile.value,
         "seals_enforced": seals_enforced(cfg),
+        "worktree_setup_cmd": bool(cfg.worktree_setup_cmd),
+        "worktree_ascii_path": not worktree_non_ascii,
+        "scope_max_bytes": cfg.governance.scope_max_bytes,
+        "max_plan_rechecks": cfg.governance.max_plan_rechecks,
         "packages": [{"name": p.name, "path": p.path, "preset": p.preset} for p in cfg.packages],
         "problems": problems,
     }
@@ -990,6 +1062,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_done.add_argument("step", choices=[s.value for s in Step])
     p_done.add_argument("--json", action="store_true")
     p_done.set_defaults(func=_cmd_done)
+
+    p_lint = sub.add_parser(
+        "lint",
+        help="Dry-run step gate validation without mutating state.json or incrementing failure counts",
+    )
+    p_lint.add_argument("ticket")
+    p_lint.add_argument("step", choices=[s.value for s in Step])
+    p_lint.add_argument("--json", action="store_true")
+    p_lint.set_defaults(func=_cmd_lint)
+
+    p_sum = sub.add_parser(
+        "summary",
+        help="Compact orchestrator digest (verdicts, finding IDs, scope size, test quality, ticket overlaps)",
+    )
+    p_sum.add_argument("ticket")
+    p_sum.add_argument("--json", action="store_true")
+    p_sum.set_defaults(func=_cmd_summary)
 
     p_st = sub.add_parser("status", help="Inspect ticket classification, gates, and verdict preview")
     p_st.add_argument("ticket")

@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 from fixctl.core.acceptance import evaluate_rows, freeze_snapshot, load_acs, verify_freeze
-from fixctl.core.config import FixctlConfig
-from fixctl.core.git_ops import current_head, is_dirty, verify_citation
+from fixctl.core.config import FixctlConfig, strip_dot_slash
+from fixctl.core.git_ops import (
+    current_head,
+    file_exists_at_sha,
+    is_ancestor,
+    is_dirty,
+    is_production_file,
+    verify_citation,
+)
 from fixctl.core.models import (
     TIER_RANK,
     GateOutcome,
@@ -16,12 +24,15 @@ from fixctl.core.models import (
     RevisionTrack,
     Step,
     Tier,
+    Verdict,
 )
 from fixctl.core.privacy import load_local_secrets, scan_privacy
+from fixctl.core.risk import BUILTIN_RISK_PATTERNS, CONTRACT_PATH_RE, MIGRATION_PATH_RE
 from fixctl.core.seals import seals_enforced, verify_file_seal, verify_head_seal
 from fixctl.core.state import TicketState, TicketStore
 
 VALID_SEVERITIES = frozenset({"critical", "high", "medium", "low", "note"})
+VALID_MATRIX_STATUSES = frozenset({"checked", "ok", "na", "finding"})
 
 
 def required_review_kinds(cfg: FixctlConfig, state: TicketState) -> tuple[ReviewKind, ...]:
@@ -40,10 +51,97 @@ def required_review_kinds(cfg: FixctlConfig, state: TicketState) -> tuple[Review
     return (ReviewKind.ATTACK, ReviewKind.TESTS)
 
 
-def plan_review_required(cfg: FixctlConfig, state: TicketState) -> bool:
+def scope_plan_files(scope: dict[str, Any]) -> list[str]:
+    """Return deduplicated normalized file paths listed in `scope.json`'s `fix_plan`."""
+    raw_fp = scope.get("fix_plan")
+    if not isinstance(raw_fp, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for site in raw_fp:
+        if isinstance(site, dict) and site.get("file"):
+            norm = strip_dot_slash(str(site["file"]).strip())
+            if norm and norm not in seen:
+                seen.add(norm)
+                out.append(norm)
+    return out
+
+
+def _is_safe_new_relpath(raw_path: str) -> bool:
+    if not raw_path or raw_path.startswith(("/", "\\")):
+        return False
+    norm = strip_dot_slash(raw_path)
+    parts = norm.split("/")
+    if any(p in ("", "..") for p in parts):
+        return False
+    return parts[0] not in (".git", ".fixctl")
+
+
+def _scope_hits_risk_signal(scope: dict[str, Any], cfg: FixctlConfig) -> bool:
+    """Detect high-risk paths, risk patterns, or multi-sibling hits directly from `scope.json`."""
+    hits = scope.get("hits")
+    same_fix_here = sum(
+        1
+        for h in (hits if isinstance(hits, list) else [])
+        if isinstance(h, dict)
+        and str(h.get("label", "")).lower() == "same"
+        and str(h.get("action", "")).lower() == "fix_here"
+    )
+    if same_fix_here > 1:
+        return True
+
+    compiled_extra = {k: re.compile(v, re.I) for k, v in cfg.governance.extra_risk_patterns.items()}
+    all_patterns = {**BUILTIN_RISK_PATTERNS, **compiled_extra}
+
+    raw_fp = scope.get("fix_plan")
+    for site in raw_fp if isinstance(raw_fp, list) else []:
+        if not isinstance(site, dict):
+            continue
+        fpath = strip_dot_slash(str(site.get("file", "")).strip())
+        change = str(site.get("change", ""))
+        if CONTRACT_PATH_RE.search(fpath) or MIGRATION_PATH_RE.search(fpath):
+            return True
+        probe = f"{fpath}\n{change}"
+        if any(pat.search(probe) for pat in all_patterns.values()):
+            return True
+    return False
+
+
+def plan_review_required(
+    cfg: FixctlConfig, state: TicketState, store: TicketStore | None = None
+) -> bool:
     if state.tier == Tier.T0:
         return False
-    return not (cfg.governance.profile == GovernanceProfile.LEAN and state.tier == Tier.T1)
+    if cfg.governance.profile == GovernanceProfile.STRICT or state.tier == Tier.T3:
+        return True
+    if cfg.governance.profile == GovernanceProfile.LEAN and state.tier == Tier.T1:
+        return False
+    if cfg.governance.risk_gated_plan_review and store is not None:
+        if state.tier == Tier.T2 or state.facts.get("l0_elimination_triggered"):
+            return True
+        scope = store.read_json("scope.json")
+        if _scope_hits_risk_signal(scope, cfg):
+            return True
+        prod_files = {
+            f
+            for f in scope_plan_files(scope)
+            if is_production_file(f, cfg.package_for_file(f).test_globs)
+        }
+        pkgs = {cfg.package_for_file(f).name for f in prod_files}
+        return len(prod_files) > cfg.governance.size_review_files or len(pkgs) > 1
+    return True
+
+
+def _has_human_acceptance(state: TicketState, item: str) -> bool:
+    target = item.strip().lower()
+    ticket_prefix = f"{state.ticket.lower()} "
+    for a in state.acceptances:
+        val = str(a.get("item", "")).strip().lower()
+        if val == target:
+            return True
+        if val.startswith(ticket_prefix) and val[len(ticket_prefix) :].strip() == target:
+            return True
+    return False
 
 
 def _check_facts_limits(store: TicketStore, cfg: FixctlConfig) -> list[str]:
@@ -86,10 +184,38 @@ def gate_repro(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
     if state.tier == Tier.T0:
         if state.conclusion is None:
             reasons.append("T0 ticket requires an explicit conclusion verdict")
+        elif state.conclusion == Verdict.FIXED_ON_MAIN:
+            # Verify `fixed_by_sha` is a true Git ancestor whenever conclusion.json or diagnosis.json exists
+            conc = store.read_json("conclusion.json")
+            diag = store.read_json("diagnosis.json")
+            src = conc or diag
+            fixed_sha = str(src.get("fixed_by_sha", "")).strip() if isinstance(src, dict) else ""
+            if conc and not fixed_sha:
+                reasons.append("conclusion.json for T0 fixed_on_main requires non-empty 'fixed_by_sha'")
+            elif fixed_sha and state.base_sha and not is_ancestor(cfg.repo_root, fixed_sha, state.base_sha):
+                reasons.append(
+                    f"fixed_by_sha {fixed_sha[:10]} is not a Git ancestor of locked base {state.base_sha[:10]}"
+                )
         return GateOutcome(passed=not reasons, reasons=tuple(reasons))
 
     items, ac_errors = load_acs(store)
     reasons.extend(ac_errors)
+    if reasons:
+        return GateOutcome(passed=False, reasons=tuple(reasons))
+
+    # Guard vs defect target_files collision check: catches frozen guards pinned to test files that will be edited
+    defect_targets = {
+        strip_dot_slash(f) for ac in items if ac.kind == "defect" and not ac.withdrawn for f in ac.target_files
+    }
+    if defect_targets:
+        for ac in items:
+            if ac.kind == "guard" and not ac.withdrawn and ac.target_files:
+                overlap = sorted(defect_targets & {strip_dot_slash(f) for f in ac.target_files})
+                if overlap:
+                    reasons.append(
+                        f"guard {ac.id} overlaps defect target_files ({', '.join(overlap)}); "
+                        "split guard checks from files modified by the fix to prevent freeze deadlock"
+                    )
     if reasons:
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
@@ -202,6 +328,15 @@ def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
     reasons.extend(ac_errors)
     reasons.extend(verify_freeze(store, items, state.facts.get("ac_freeze")))
 
+    scope_path = store.path("scope.json")
+    if scope_path.is_file():
+        scope_bytes = len(scope_path.read_bytes())
+        if scope_bytes > cfg.governance.scope_max_bytes:
+            reasons.append(
+                f"scope.json is {scope_bytes} bytes (limit {cfg.governance.scope_max_bytes} bytes); "
+                "record decisions, target functions/files, and tests only — do not write prose code"
+            )
+
     scope = store.read_json("scope.json")
     if not scope:
         return GateOutcome(passed=False, reasons=(*reasons, "missing scope.json"))
@@ -220,9 +355,31 @@ def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
             if not fpath:
                 reasons.append(f"fix_plan[{idx}] missing 'file'")
                 continue
+            if site.get("new_file") is True:
+                if not _is_safe_new_relpath(fpath):
+                    reasons.append(f"fix_plan[{idx}]: new_file path {fpath!r} must be a clean relative repo path")
+                elif file_exists_at_sha(cfg.repo_root, state.base_sha, fpath):
+                    reasons.append(
+                        f"fix_plan[{idx}]: {fpath!r} already exists at base {state.base_sha[:10]}; "
+                        "remove new_file: true and cite exact line@sha"
+                    )
+                elif not str(site.get("change", "")).strip():
+                    reasons.append(f"fix_plan[{idx}]: new_file entry requires non-empty 'change' description")
+                continue
             ok, msg = verify_citation(cfg.repo_root, fpath, line, sha)
             if not ok:
                 reasons.append(f"fix_plan[{idx}]: {msg}")
+
+    # Check if any guard AC target_files conflict with files planned for edit in fix_plan
+    planned_files = set(scope_plan_files(scope))
+    for ac in items:
+        if ac.kind == "guard" and not ac.withdrawn and ac.target_files:
+            overlap = sorted(planned_files & {strip_dot_slash(f) for f in ac.target_files})
+            if overlap and not _has_human_acceptance(state, ac.id):
+                reasons.append(
+                    f"guard {ac.id} pins file(s) scheduled for edit in fix_plan ({', '.join(overlap)}); "
+                    "reopen repro or narrow guard scope"
+                )
 
     hits = scope.get("hits")
     sibling_sites = 0
@@ -244,7 +401,7 @@ def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
     if reasons:
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
-    if plan_review_required(cfg, state):
+    if plan_review_required(cfg, state, store):
         plan_reviews = [r for r in state.reviews if r.kind == ReviewKind.PLAN.value]
         if not plan_reviews:
             return GateOutcome(
@@ -421,6 +578,32 @@ def gate_review(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
         if verdict == "changes_requested" and rev_actionable == 0:
             reasons.append(f"{rev.file} returned verdict='changes_requested' with zero actionable findings")
 
+        # Optional 5-axis adversarial matrix: backwards-compatible when omitted, but when provided
+        # it must be a non-empty dict, every checked/ok axis requires concrete evidence, and at least
+        # one axis must be actively evaluated (prevents empty `{}` or all-`na` evasion).
+        if "matrix" in data and data.get("matrix") is not None:
+            matrix = data.get("matrix")
+            if not isinstance(matrix, dict) or not matrix:
+                reasons.append(f"{rev.file} matrix must be a non-empty object mapping axis -> {{status, evidence}}")
+            else:
+                active_axes = 0
+                for axis, entry in matrix.items():
+                    if not isinstance(entry, dict):
+                        reasons.append(f"{rev.file} matrix.{axis} must be an object with status and evidence")
+                        continue
+                    st_val = str(entry.get("status", "")).strip().lower()
+                    if st_val not in VALID_MATRIX_STATUSES:
+                        reasons.append(
+                            f"{rev.file} matrix.{axis} invalid status {st_val!r} (expected {sorted(VALID_MATRIX_STATUSES)})"
+                        )
+                        continue
+                    if st_val in ("checked", "ok", "finding"):
+                        active_axes += 1
+                    if st_val in ("checked", "ok") and not str(entry.get("evidence", "")).strip():
+                        reasons.append(f"{rev.file} matrix.{axis} marked {st_val!r} requires concrete 'evidence'")
+                if active_axes == 0:
+                    reasons.append(f"{rev.file} matrix cannot mark every axis 'na' without checking any axis")
+
     if reasons:
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
@@ -533,6 +716,16 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
         if row.ac.withdrawn or row.ac.unproven:
             continue
         if not row.met:
+            # Guard ACs may be explicitly accepted by a human (`/fixctl accept AC-2` or `verify:AC-2`);
+            # failing defect ACs require explicit `verify:AC-X` acceptance so `AC-1` / `AC-1 proof_level`
+            # can never accidentally waive a broken defect proof.
+            if row.ac.kind == "guard" and (
+                _has_human_acceptance(state, row.ac.id)
+                or _has_human_acceptance(state, f"verify:{row.ac.id}")
+            ):
+                continue
+            if row.ac.kind == "defect" and _has_human_acceptance(state, f"verify:{row.ac.id}"):
+                continue
             if row.ac.kind == "guard" and row.fix_status == "fail":
                 guard_broken = True
             reasons.append(

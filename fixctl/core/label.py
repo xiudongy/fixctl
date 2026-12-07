@@ -6,7 +6,7 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Any
 
-from fixctl.core.acceptance import AcRow, evaluate_rows, load_acs
+from fixctl.core.acceptance import LEVEL_RANK, AcRow, evaluate_rows, load_acs
 from fixctl.core.models import RevisionTrack, Step, Tier, Verdict
 from fixctl.core.state import TicketState, TicketStore
 
@@ -156,7 +156,8 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
         if text:
             open_points[item_hash_id("OP", text)] = text
 
-    accepted_set = {str(a.get("item", "")) for a in state.acceptances}
+    accepted_raw = {str(a.get("item", "")).strip() for a in state.acceptances if str(a.get("item", "")).strip()}
+    accepted_ci = {item.lower() for item in accepted_raw}
     waived_gates = tuple(
         sorted(
             {
@@ -169,23 +170,31 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
 
     unaccepted: list[str] = []
     for nv_id in sorted(not_verified):
-        if nv_id not in accepted_set:
+        if nv_id.lower() not in accepted_ci:
             unaccepted.append(nv_id)
     for op_id in sorted(open_points):
-        if op_id not in accepted_set:
+        if op_id.lower() not in accepted_ci:
             unaccepted.append(op_id)
     for r in active_defects:
         if r.ac.injected:
             key = f"{r.ac.id} injected"
-            if key not in accepted_set:
+            if key.lower() not in accepted_ci:
                 unaccepted.append(key)
         if r.ac.unproven:
             key = f"{r.ac.id} unproven"
-            if key not in accepted_set:
+            if key.lower() not in accepted_ci:
+                unaccepted.append(key)
+        req_lvl = r.ac.effective_required_level()
+        if r.met and LEVEL_RANK.get(r.measured_level, 1) < LEVEL_RANK.get(req_lvl, 1):
+            key = f"{r.ac.id} proof_level"
+            if key.lower() not in accepted_ci:
                 unaccepted.append(key)
 
     unit_only_gap = any(
-        r.ac.level in ("ui", "api") and r.measured_level == "unit" and r.met for r in active_defects
+        LEVEL_RANK.get(r.measured_level, 1) < LEVEL_RANK.get(r.ac.effective_required_level(), 1)
+        and r.met
+        and f"{r.ac.id} proof_level".lower() not in accepted_ci
+        for r in active_defects
     )
     has_injected = any(bool(r.ac.injected) and r.met for r in active_defects)
     has_unproven = any(bool(r.ac.unproven) for r in active_defects)
@@ -211,7 +220,7 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
         ac_rows=tuple(rows),
         not_verified=not_verified,
         open_points=open_points,
-        accepted_items=tuple(sorted(accepted_set)),
+        accepted_items=tuple(sorted(accepted_raw)),
         unaccepted_blockers=tuple(unaccepted),
         waived_gates=waived_gates,
     )
