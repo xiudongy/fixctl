@@ -130,6 +130,8 @@ class TrackerConfig:
     provider: str = "github"  # "github" | "local" | "linear"
     repo: str = ""
     team: str = ""
+    close_issue_on_merge: bool = True
+    close_t0_issue: str = "off"  # "off" | "fixed_on_main" | "all"
 
 
 @dataclass(frozen=True)
@@ -137,6 +139,12 @@ class ForgeConfig:
     provider: str = "github"  # "github" | "local" | "gitlab"
     repo: str = ""
     draft_pr: bool = True
+    auto_merge: str = "off"  # "off" | "github-auto" | "merge"
+    merge_method: str = "squash"  # "squash" | "merge" | "rebase"
+    delete_branch_on_merge: bool = True
+    auto_merge_max_tier: str = "T1"  # "T1" | "T2" | "T3"
+    auto_merge_require_ci: bool = True
+    auto_merge_ci_timeout_seconds: int = 600
 
 
 @dataclass(frozen=True)
@@ -313,6 +321,23 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
     tracker_repo = str(tracker_raw.get("repo", ""))
     forge_repo = str(forge_raw.get("repo", "") or tracker_repo)
 
+    close_t0_issue = str(tracker_raw.get("close_t0_issue", "off")).strip().lower()
+    if close_t0_issue not in ("off", "fixed_on_main", "all"):
+        raise ValueError(
+            f"tracker.close_t0_issue must be one of off, fixed_on_main, all (got {close_t0_issue!r})"
+        )
+    auto_merge = str(forge_raw.get("auto_merge", "off")).strip().lower()
+    if auto_merge not in ("off", "github-auto", "merge"):
+        raise ValueError(f"forge.auto_merge must be one of off, github-auto, merge (got {auto_merge!r})")
+    merge_method = str(forge_raw.get("merge_method", "squash")).strip().lower()
+    if merge_method not in ("squash", "merge", "rebase"):
+        raise ValueError(f"forge.merge_method must be one of squash, merge, rebase (got {merge_method!r})")
+    auto_merge_max_tier = str(forge_raw.get("auto_merge_max_tier", "T1")).strip().upper()
+    if auto_merge_max_tier not in ("T1", "T2", "T3"):
+        raise ValueError(
+            f"forge.auto_merge_max_tier must be one of T1, T2, T3 (got {auto_merge_max_tier!r})"
+        )
+
     return FixctlConfig(
         repo_root=root,
         version=version,
@@ -327,11 +352,19 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             provider=str(tracker_raw.get("provider", "github")),
             repo=tracker_repo,
             team=str(tracker_raw.get("team", "")),
+            close_issue_on_merge=bool(tracker_raw.get("close_issue_on_merge", True)),
+            close_t0_issue=close_t0_issue,
         ),
         forge=ForgeConfig(
             provider=str(forge_raw.get("provider", "github")),
             repo=forge_repo,
             draft_pr=bool(forge_raw.get("draft_pr", True)),
+            auto_merge=auto_merge,
+            merge_method=merge_method,
+            delete_branch_on_merge=bool(forge_raw.get("delete_branch_on_merge", True)),
+            auto_merge_max_tier=auto_merge_max_tier,
+            auto_merge_require_ci=bool(forge_raw.get("auto_merge_require_ci", True)),
+            auto_merge_ci_timeout_seconds=int(forge_raw.get("auto_merge_ci_timeout_seconds", 600)),
         ),
         channel=ChannelConfig(
             provider=str(channel_raw.get("provider", "github-comments")),
@@ -416,10 +449,29 @@ def render_config_toml(cfg: FixctlConfig) -> str:
         "[tracker]",
         f"provider = {_toml_str(cfg.tracker.provider)}  # github | local | linear",
         f"repo = {_toml_str(cfg.tracker.repo)}",
+        *(["close_issue_on_merge = false"] if not cfg.tracker.close_issue_on_merge else []),
+        *(
+            [f"close_t0_issue = {_toml_str(cfg.tracker.close_t0_issue)}"]
+            if cfg.tracker.close_t0_issue != "off"
+            else []
+        ),
         "",
         "[forge]",
         f"provider = {_toml_str(cfg.forge.provider)}  # github | local",
         f"draft_pr = {'true' if cfg.forge.draft_pr else 'false'}",
+        f"auto_merge = {_toml_str(cfg.forge.auto_merge)}  # off | github-auto | merge",
+        *(
+            [f"merge_method = {_toml_str(cfg.forge.merge_method)}"]
+            if cfg.forge.merge_method != "squash"
+            else []
+        ),
+        *(["delete_branch_on_merge = false"] if not cfg.forge.delete_branch_on_merge else []),
+        *(
+            [f"auto_merge_max_tier = {_toml_str(cfg.forge.auto_merge_max_tier)}"]
+            if cfg.forge.auto_merge_max_tier != "T1"
+            else []
+        ),
+        *(["auto_merge_require_ci = false"] if not cfg.forge.auto_merge_require_ci else []),
         "",
         "[channel]",
         f"provider = {_toml_str(cfg.channel.provider)}",

@@ -41,6 +41,13 @@ class CiReport:
 
 
 @dataclass(frozen=True)
+class MergeResult:
+    action: str  # "merged" | "auto_merge_enabled" | "failed"
+    merged: bool = False
+    detail: str = ""
+
+
+@dataclass(frozen=True)
 class HumanCommand:
     kind: str  # "accept" | "decide" | "revise" | "redo"
     target: str
@@ -58,6 +65,7 @@ class HumanComment:
 class TrackerAdapter(Protocol):
     def fetch_issue(self, ticket_ref: str) -> IssueInfo: ...
     def post_comment(self, ticket_ref: str, body: str) -> CommentReceipt: ...
+    def close_issue(self, ticket_ref: str, *, reason: str = "completed") -> None: ...
 
 
 class ForgeAdapter(Protocol):
@@ -72,6 +80,15 @@ class ForgeAdapter(Protocol):
         *,
         draft: bool = True,
     ) -> PullRequestInfo: ...
+    def mark_pr_ready(self, pr_number: int) -> None: ...
+    def merge_pr(
+        self,
+        pr_number: int,
+        *,
+        method: str = "squash",
+        delete_branch: bool = True,
+        auto: bool = False,
+    ) -> MergeResult: ...
     def read_ci(self, head_sha: str) -> CiReport: ...
 
 

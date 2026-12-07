@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ from fixctl.core.config import FixctlConfig
 from fixctl.core.label import compute_label
 from fixctl.core.models import Tier
 from fixctl.core.privacy import load_local_secrets, scan_privacy
+from fixctl.core.publish import blocking_unaccepted_items
 from fixctl.core.state import TicketStore, utc_now
 
 
@@ -30,6 +32,19 @@ def _secret_dirs(cfg: FixctlConfig) -> list[Path]:
     return dirs
 
 
+def _extract_github_issue_num(issue_ref: str, ticket: str) -> str:
+    for candidate in (issue_ref, ticket):
+        if not candidate:
+            continue
+        m_url = re.search(r"/issues/(\d+)(?:[/?#]|$)", candidate)
+        if m_url:
+            return m_url.group(1)
+        m_gh = re.match(r"^(?:GH-|#)?(\d+)$", candidate.strip(), re.I)
+        if m_gh:
+            return m_gh.group(1)
+    return ""
+
+
 def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, Any]:
     """Render deterministic `render/pr_body.md`, `render/issue_comment.md`, and `render/manifest.json`."""
     state = store.read()
@@ -39,9 +54,22 @@ def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, An
     related = store.read_json("related.json")
     summary = store.read_json("summary.json")
 
+    closes_issue = ""
+    if (
+        state.tier != Tier.T0
+        and cfg.tracker.provider == "github"
+        and cfg.tracker.close_issue_on_merge
+        and report.label == "Fixed"
+        and not blocking_unaccepted_items(report, ignore_ci_pending=True)
+    ):
+        num = _extract_github_issue_num(state.issue_ref, state.ticket)
+        if num:
+            closes_issue = f"#{num}"
+
     lines: list[str] = [
         f"## {state.ticket}: {state.title or 'Bugfix'}",
         "",
+        *([f"Closes {closes_issue}", ""] if closes_issue else []),
         f"**Verdict:** `{report.label}` · **Verification Tier:** `{report.tier.value}`"
         + (f" · **Head:** `{state.head_sha[:10]}`" if state.tier != Tier.T0 and state.head_sha else ""),
         "",
@@ -173,6 +201,7 @@ def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, An
         "rendered_at": utc_now(),
         "label": report.label,
         "tier": report.tier.value,
+        "closes_issue": closes_issue,
         "files": ["render/pr_body.md", "render/issue_comment.md"],
         "privacy_checked": True,
     }

@@ -119,8 +119,8 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
     )
     c4_ci_green = (
         not ci
-        or ci.get("status") == "local_skipped"
-        or (ci.get("head_sha") == head and ci.get("status") == "pass")
+        or ci.get("head_sha") != head
+        or ci.get("status") in ("pass", "local_skipped")
     )
 
     review_skipped_by_rev = rev is not None and (
@@ -146,7 +146,7 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
     for line in related.get("preexisting_failures", []) or []:
         text = f"pre-existing failure on base and head: {line}"
         not_verified[item_hash_id("NV", text)] = text
-    if ci and ci.get("status") == "pending":
+    if ci and ci.get("head_sha") == head and ci.get("status") == "pending":
         text = "CI checks still pending on current head"
         not_verified[item_hash_id("NV", text)] = text
 

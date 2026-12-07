@@ -17,6 +17,7 @@ from fixctl.adapters.protocols import (
     HumanCommand,
     HumanComment,
     IssueInfo,
+    MergeResult,
     PullRequestInfo,
     TrackerAdapter,
 )
@@ -64,6 +65,12 @@ class LocalTracker:
         out.write_text(body, encoding="utf-8")
         return CommentReceipt(url=f"file://{out}", id="local-1")
 
+    def close_issue(self, ticket_ref: str, *, reason: str = "completed") -> None:
+        tid = normalize_ticket_id(ticket_ref)
+        out = self.cfg.tickets_root / tid / "render" / "closed-issue.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"ticket": tid, "reason": reason}, indent=2) + "\n", encoding="utf-8")
+
 
 class GitHubTracker:
     """First-class GitHub Issues adapter using `gh` CLI."""
@@ -104,6 +111,16 @@ class GitHubTracker:
             raise RuntimeError(f"gh issue comment #{num} failed: {proc.stderr.strip()}")
         return CommentReceipt(url=proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "")
 
+    def close_issue(self, ticket_ref: str, *, reason: str = "completed") -> None:
+        num = _gh_issue_number(ticket_ref)
+        gh_reason = "completed" if reason == "completed" else "not planned"
+        proc = _run_gh(
+            ["issue", "close", num, *self._repo_args(), "--reason", gh_reason],
+            self.cfg.repo_root,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"gh issue close #{num} failed: {proc.stderr.strip()}")
+
 
 class LinearTracker:
     """Extension stub reserving the exact TrackerAdapter contract for Linear."""
@@ -118,6 +135,9 @@ class LinearTracker:
         )
 
     def post_comment(self, ticket_ref: str, body: str) -> CommentReceipt:
+        raise NotImplementedError("Linear tracker plugin is not installed yet.")
+
+    def close_issue(self, ticket_ref: str, *, reason: str = "completed") -> None:
         raise NotImplementedError("Linear tracker plugin is not installed yet.")
 
 
@@ -143,6 +163,24 @@ class LocalForge:
         draft: bool = True,
     ) -> PullRequestInfo:
         return PullRequestInfo(number=1, url=f"local://pr/{branch}", branch=branch, draft=draft)
+
+    def mark_pr_ready(self, pr_number: int) -> None:
+        return None
+
+    def merge_pr(
+        self,
+        pr_number: int,
+        *,
+        method: str = "squash",
+        delete_branch: bool = True,
+        auto: bool = False,
+    ) -> MergeResult:
+        _ = (pr_number, method, delete_branch)
+        return MergeResult(
+            action="auto_merge_enabled" if auto else "merged",
+            merged=not auto,
+            detail="local forge simulation",
+        )
 
     def read_ci(self, head_sha: str) -> CiReport:
         return CiReport(head_sha=head_sha, status="local_skipped", checks=())
@@ -223,7 +261,47 @@ class GitHubForge:
         if created is not None:
             return created
         url = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
-        return PullRequestInfo(number=0, url=url, branch=branch, draft=draft)
+        m_pr = re.search(r"/pull/(\d+)(?:[/?#]|$)", url)
+        fallback_num = int(m_pr.group(1)) if m_pr else 0
+        return PullRequestInfo(number=fallback_num, url=url, branch=branch, draft=draft)
+
+    def mark_pr_ready(self, pr_number: int) -> None:
+        if pr_number <= 0:
+            return
+        proc = _run_gh(["pr", "ready", str(pr_number), *self._repo_args()], self.cfg.repo_root)
+        if proc.returncode != 0:
+            msg = (proc.stderr or proc.stdout).strip()
+            if "not a draft" not in msg.lower():
+                raise RuntimeError(f"gh pr ready #{pr_number} failed: {msg}")
+
+    def merge_pr(
+        self,
+        pr_number: int,
+        *,
+        method: str = "squash",
+        delete_branch: bool = True,
+        auto: bool = False,
+    ) -> MergeResult:
+        if pr_number <= 0:
+            return MergeResult(action="failed", merged=False, detail="missing PR number")
+        flag = {"squash": "--squash", "merge": "--merge", "rebase": "--rebase"}.get(method, "--squash")
+        args = ["pr", "merge", str(pr_number), *self._repo_args(), flag]
+        if delete_branch:
+            args.append("--delete-branch")
+        if auto:
+            args.append("--auto")
+        proc = _run_gh(args, self.cfg.repo_root, timeout=60.0)
+        if proc.returncode != 0:
+            return MergeResult(
+                action="failed",
+                merged=False,
+                detail=(proc.stderr or proc.stdout).strip()[:400],
+            )
+        return MergeResult(
+            action="auto_merge_enabled" if auto else "merged",
+            merged=not auto,
+            detail=proc.stdout.strip()[:400],
+        )
 
     def read_ci(self, head_sha: str) -> CiReport:
         if not self.repo:

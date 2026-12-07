@@ -42,6 +42,11 @@ from fixctl.core.harvest import aggregate_harvests, collect_harvest, promote_che
 from fixctl.core.hook import run_hook_from_stdin
 from fixctl.core.label import compute_label
 from fixctl.core.models import RevisionSource, RevisionTrack, Step, StopReason, Tier, Verdict
+from fixctl.core.publish import (
+    evaluate_auto_merge_eligibility,
+    evaluate_t0_issue_close,
+    wait_for_ci,
+)
 from fixctl.core.related import run_related_tests
 from fixctl.core.render import PrivacyBlockedError, render_ticket_outputs
 from fixctl.core.risk import analyze_risk
@@ -854,23 +859,126 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     pr_url = ""
     pr_number = 0
     ci_status = "local_skipped"
+    merge_status = "skipped_policy"
+    merge_detail = ""
+    merged = False
+    issue_closed = False
+    issue_close_reason = ""
+    no_auto_merge = bool(getattr(args, "no_auto_merge", False))
 
     if state.tier != Tier.T0:
+        report = compute_label(store, state)
+        eligible, eligibility_detail = evaluate_auto_merge_eligibility(
+            store,
+            state,
+            report,
+            cfg,
+            no_auto_merge=no_auto_merge,
+            allow_drift=bool(getattr(args, "allow_drift", False)),
+        )
+        merge_detail = eligibility_detail
+        pr_draft = False if eligible else cfg.forge.draft_pr
+
         forge.push_branch(Path(state.worktree), state.branch)
         pr = forge.create_or_update_pr(
             state.branch,
             cfg.default_branch,
             f"fix({state.ticket}): {state.title}",
             pr_body,
-            draft=cfg.forge.draft_pr,
+            draft=pr_draft,
         )
+        if eligible and pr.draft and pr.number > 0:
+            forge.mark_pr_ready(pr.number)
         pr_url = pr.url
         pr_number = pr.number
         ci = forge.read_ci(state.head_sha)
         ci_status = ci.status
         store.write_json("ci.json", {"head_sha": ci.head_sha, "status": ci.status, "checks": list(ci.checks)})
 
+        if eligible:
+            if cfg.forge.auto_merge == "github-auto":
+                if ci.status == "fail":
+                    merge_status = "blocked_ci"
+                    merge_detail = "CI checks failed on current head"
+                else:
+                    mres = forge.merge_pr(
+                        pr_number,
+                        method=cfg.forge.merge_method,
+                        delete_branch=cfg.forge.delete_branch_on_merge,
+                        auto=True,
+                    )
+                    merge_status = mres.action
+                    merge_detail = mres.detail
+                    merged = mres.merged
+            elif cfg.forge.auto_merge == "merge":
+                if cfg.forge.auto_merge_require_ci and cfg.forge.provider != "local":
+                    ci = wait_for_ci(
+                        forge,
+                        state.head_sha,
+                        initial=ci,
+                        timeout_seconds=cfg.forge.auto_merge_ci_timeout_seconds,
+                    )
+                    ci_status = ci.status
+                    store.write_json(
+                        "ci.json", {"head_sha": ci.head_sha, "status": ci.status, "checks": list(ci.checks)}
+                    )
+                    if ci.status != "pass":
+                        merge_status = "blocked_ci"
+                        merge_detail = f"CI status is {ci.status!r} (auto_merge_require_ci=true)"
+                    else:
+                        mres = forge.merge_pr(
+                            pr_number,
+                            method=cfg.forge.merge_method,
+                            delete_branch=cfg.forge.delete_branch_on_merge,
+                            auto=False,
+                        )
+                        merge_status = mres.action
+                        merge_detail = mres.detail
+                        merged = mres.merged
+                elif ci.status == "fail":
+                    merge_status = "blocked_ci"
+                    merge_detail = "CI checks failed on current head"
+                else:
+                    mres = forge.merge_pr(
+                        pr_number,
+                        method=cfg.forge.merge_method,
+                        delete_branch=cfg.forge.delete_branch_on_merge,
+                        auto=False,
+                    )
+                    merge_status = mres.action
+                    merge_detail = mres.detail
+                    merged = mres.merged
+
+            if merged and cfg.tracker.close_issue_on_merge:
+                issue_ref = state.issue_ref or state.ticket
+                if cfg.tracker.provider == "local":
+                    tracker.close_issue(issue_ref, reason="completed")
+                    issue_closed = True
+                    issue_close_reason = "completed"
+                else:
+                    # On GitHub, `Closes #<num>` normally closes the issue atomically on default-branch merge;
+                    # verify and close as fallback only if still open after a confirmed merge.
+                    try:
+                        info = tracker.fetch_issue(issue_ref)
+                        if info.state == "open":
+                            tracker.close_issue(issue_ref, reason="completed")
+                        issue_closed = True
+                        issue_close_reason = "completed"
+                    except Exception:
+                        pass
+
     receipt = tracker.post_comment(state.issue_ref or state.ticket, issue_comment)
+
+    if state.tier == Tier.T0:
+        should_close, t0_reason, t0_detail = evaluate_t0_issue_close(
+            state, cfg, no_auto_merge=no_auto_merge
+        )
+        merge_detail = t0_detail
+        if should_close:
+            tracker.close_issue(state.issue_ref or state.ticket, reason=t0_reason)
+            issue_closed = True
+            issue_close_reason = t0_reason
+
     published = {
         "ticket": state.ticket,
         "head_sha": state.head_sha,
@@ -879,6 +987,12 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         "pr_url": pr_url,
         "comment_url": receipt.url,
         "ci_status": ci_status,
+        "merge_status": merge_status,
+        "merge_detail": merge_detail,
+        "merged": merged,
+        "issue_closed": issue_closed,
+        "issue_close_reason": issue_close_reason,
+        "closes_issue": manifest.get("closes_issue", ""),
         "published_at": utc_now(),
     }
     store.write_json("published.json", published)
@@ -889,6 +1003,10 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         print(f"PUBLISHED: {state.ticket} ({manifest['label']})")
         if pr_url:
             print(f"  PR:      {pr_url}")
+        if merge_status != "skipped_policy":
+            print(f"  Merge:   {merge_status}" + (f" ({merge_detail})" if merge_detail else ""))
+        if issue_closed:
+            print(f"  Issue:   closed ({issue_close_reason})")
         print(f"  Comment: {receipt.url}")
         if outcome.passed:
             print(f"GATE PASS: {state.ticket} publish (DONE)")
@@ -987,6 +1105,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "docker_bin": has_docker,
         "tracker": cfg.tracker.provider,
         "forge": cfg.forge.provider,
+        "auto_merge": cfg.forge.auto_merge,
+        "auto_merge_max_tier": cfg.forge.auto_merge_max_tier,
+        "close_issue_on_merge": cfg.tracker.close_issue_on_merge,
+        "close_t0_issue": cfg.tracker.close_t0_issue,
         "verifier_mode": cfg.verifier.mode,
         "governance_profile": cfg.governance.profile.value,
         "seals_enforced": seals_enforced(cfg),
@@ -1205,6 +1327,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument("ticket")
     p_pub.add_argument("--dry-run", action="store_true")
     p_pub.add_argument("--allow-drift", action="store_true", help="Publish even if default branch drifted")
+    p_pub.add_argument(
+        "--no-auto-merge",
+        action="store_true",
+        help="Override forge.auto_merge / tracker.close_t0_issue for this publish",
+    )
     p_pub.add_argument("--json", action="store_true")
     p_pub.set_defaults(func=_cmd_publish)
 
