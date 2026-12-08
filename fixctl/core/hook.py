@@ -85,6 +85,35 @@ def _unwrap_cmd(segment: list[str]) -> tuple[list[str], str, list[str]]:
     return env_assigns, exe, segment[idx + 1 :]
 
 
+PROTECTED_REVIEW_RE = re.compile(r"\breview-[A-Za-z0-9._-]+\.json\b")
+REDIRECT_RE = re.compile(r"^\d*([<>&|]*>[<>&|]*)(.*)$", re.S)
+
+
+def _protected_redirect_target(segment: list[str]) -> str | None:
+    """Return the protected file kind an output redirection in `segment` writes to, if any.
+
+    `>`, `>>`, `&>`, `>|` and `>&file` write to their target; `2>&1` and `>&-` only
+    duplicate or close a file descriptor and write nothing. The target is the next token,
+    or the rest of the same token when the split fallback leaves it glued (`>state.json`).
+    """
+    for i, tok in enumerate(segment):
+        m = REDIRECT_RE.match(tok)
+        if not m:
+            continue
+        op, target = m.group(1), m.group(2)
+        if not target:
+            if i + 1 >= len(segment):
+                continue
+            target = segment[i + 1]
+        if op.endswith("&") and re.fullmatch(r"\d+-?|-", target):
+            continue
+        if "state.json" in target:
+            return "state.json"
+        if PROTECTED_REVIEW_RE.search(target):
+            return "review-*.json"
+    return None
+
+
 def _extract_fixctl_subcommand(args: list[str]) -> str:
     """Skip top-level options (e.g. `--repo <path>`) and return the fixctl subcommand."""
     i = 0
@@ -223,14 +252,18 @@ def _check_shell_command_impl(command: str, default_branch: str, depth: int) -> 
 
         # 3. Direct shell tampering with state.json or review-*.json
         writes_protected_state = "state.json" in joined
-        writes_protected_review = bool(re.search(r"\breview-[A-Za-z0-9._-]+\.json\b", joined))
+        writes_protected_review = bool(PROTECTED_REVIEW_RE.search(joined))
         if (writes_protected_state or writes_protected_review) and (
             exe in ("rm", "mv", "cp", "tee", "truncate", "dd", "python", "python3", "perl", "ruby", "node")
             or (exe == "sed" and "-i" in args)
-            or ">" in command
         ):
             target_kind = "state.json" if writes_protected_state else "review-*.json"
             return f"Refused shell modification of `{target_kind}`."
+        # Output redirection only counts when its target is a protected file, so read-only
+        # commands such as `cat state.json 2>/dev/null` or `jq . state.json 2>&1` stay allowed.
+        redirect_target = _protected_redirect_target(seg)
+        if redirect_target:
+            return f"Refused shell modification of `{redirect_target}`."
 
         # 4. Dangerous Git operations
         if exe == "git" and args:
