@@ -12,7 +12,7 @@ from fixctl.adapters.tracker import GitHubCommentChannel, _gh_issue_number
 from fixctl.cli import main
 from fixctl.core.config import FixctlConfig, GovernanceConfig, TrackerConfig, find_repo_root, load_config
 from fixctl.core.git_ops import current_head, is_production_file
-from fixctl.core.hook import check_shell_command, handle_hook_event
+from fixctl.core.hook import _extract_review_file, check_shell_command, handle_hook_event
 from fixctl.core.models import GovernanceProfile
 from fixctl.core.privacy import load_local_secrets, scan_privacy
 from fixctl.core.seals import seals_enforced
@@ -417,3 +417,193 @@ def test_deterministic_commands_auto_pass_their_gates(
     st = store.read()
     assert st.stopped is not None and st.stopped["reason"] == "done"
     assert store.path("scorecard.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat <<'EOF' | bash\ngit push --force origin main\nEOF",
+        "cat <<'EOF' | python3\nopen('.fixctl/tickets/GH-1/state.json','w').write('{}')\nEOF",
+        "node <<'EOF'\nrequire('fs').writeFileSync('.fixctl/tickets/GH-1/state.json','{}')\nEOF",
+        "env -u FOO git push --force origin main",
+        "env -u FIXCTL_AGENT_SEALS fixctl done GH-1 fix",
+        "env -S 'git push --force origin main'",
+        "sudo -u root git push --force origin main",
+        "nice -n 10 git push --force origin main",
+        "unset FIXCTL_AGENT_SEALS && fixctl done GH-1 fix",
+        "declare -x FIXCTL_AGENT_SEALS=0",
+        "bash -xc 'git push --force origin main'",
+        "bash -euo pipefail -c 'git push --force origin main'",
+        "uv run --no-sync fixctl waive GH-1 review --reason bypass",
+        "uv --directory . run --with pytest fixctl waive GH-1 review --reason bypass",
+        "python3.13 -c \"open('.fixctl/tickets/GH-1/state.json','w').write('{}')\"",
+        "python3 -mfixctl waive GH-1 review --reason bypass",
+        "python3 -m fixctl.cli waive GH-1 review --reason bypass",
+        "sed -i.bak 's/false/true/' .fixctl/tickets/GH-1/state.json",
+        "sed --in-place 's/false/true/' .fixctl/tickets/GH-1/state.json",
+        "git config core.hooksPath /dev/null",
+        "git config --local core.hooksPath /dev/null",
+        "git --config-env=core.hooksPath=X commit -m 'bypass'",
+        "git push --force-with-lease=refs/heads/fix/gh-1 origin fix/gh-1",
+        'echo "$(git push --force origin main)"',
+        "echo `git push --force origin main`",
+        "> .fixctl/tickets/GH-1/state.json",
+        "echo '{}' >> .fixctl/tickets/GH-1/state.json",
+        "echo '{}' &> .fixctl/tickets/GH-1/state.json",
+        "cd .fixctl/tickets/GH-1 && rm state.json",
+        "cd .fixctl/tickets/GH-1 && echo '{}' > state.json",
+        "cd .fixctl/tickets/GH-1 && python3 -c \"open('foo/bar'); open('state.json','w').write('{}')\"",
+        "gh -R org/repo pr merge 42",
+        "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+    ],
+)
+def test_pretooluse_blocks_advanced_shell_bypasses(cmd: str) -> None:
+    assert check_shell_command(cmd) is not None, f"Expected PreToolUse to block: {cmd}"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat .fixctl/tickets/GH-1/state.json 2>/dev/null",
+        "jq '.step' .fixctl/tickets/GH-1/state.json 2>&1",
+        "jq '.count > 0' .fixctl/tickets/GH-1/state.json",
+        "sed -n '1,20p' .fixctl/tickets/GH-1/state.json",
+        "git commit -m 'fix: arrow -> state.json'",
+        "git commit -m 'fix: arrow -> .fixctl/tickets/GH-1/state.json'",
+        "git commit -m 'fix: preserve $(git push --force) in single quotes'",
+        "cp fixtures/app_state.json /tmp/out.json",
+        "cp fixtures/state.json /tmp/out.json",
+        "python3 -c \"import json; print(json.load(open('fixtures/state.json')))\"",
+        "gh pr comment 42 --body 'ready for pr merge'",
+        "gh issue create --title 'do not gh pr merge' --body 'pr merge'",
+        "git config --get core.hooksPath",
+        "git config core.hooksPath",
+        "bash scripts/run.sh -c config.yaml",
+        'echo "$(git status -sb)"',
+    ],
+)
+def test_pretooluse_allows_read_only_state_and_non_ticket_files(cmd: str) -> None:
+    assert check_shell_command(cmd) is None, f"Unexpectedly refused safe command: {cmd}"
+
+
+def test_write_tool_guardrail_scoping_and_multi_runtime_reviewer(tmp_path: Path) -> None:
+    # Reviewer using Codex/Antigravity payload keys (`subagent_type` / `type_name`) is allowed to write review files
+    for key in ("agent_type", "subagent_type", "type_name", "role"):
+        code, msg = handle_hook_event(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Write",
+                key: "fixctl-reviewer",
+                "tool_input": {"file_path": str(tmp_path / ".fixctl/tickets/GH-1/review-R1-attack.json")},
+            },
+            repo_root=tmp_path,
+        )
+        assert code == 0, f"Expected reviewer via {key} to be allowed, got: {msg}"
+
+    # Editing an unrelated project fixture named review-*.json or state.json outside .fixctl is allowed
+    code_rev, _ = handle_hook_event(
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "agent_type": "main",
+            "tool_input": {"file_path": str(tmp_path / "tests/fixtures/review-sample.json")},
+        },
+        repo_root=tmp_path,
+    )
+    assert code_rev == 0
+
+    code_state, _ = handle_hook_event(
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "agent_type": "main",
+            "tool_input": {"file_path": str(tmp_path / "tests/fixtures/state.json")},
+        },
+        repo_root=tmp_path,
+    )
+    assert code_state == 0
+
+    # Sibling directory prefix collision (`.fixctl/tickets2/state.json` outside tickets_root, still under `.fixctl`)
+    # vs completely unrelated prefix collision (`tickets2/state.json` with custom ticket_dir)
+    (tmp_path / ".fixctl.toml").write_text('ticket_dir = "custom_tickets"\n', encoding="utf-8")
+    code_col, _ = handle_hook_event(
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "agent_type": "main",
+            "tool_input": {"file_path": str(tmp_path / "custom_tickets2/GH-1/state.json")},
+        },
+        repo_root=tmp_path,
+    )
+    assert code_col == 0
+
+
+def test_subagent_stop_only_seals_head_for_actual_fixer(python_bug_repo: Path) -> None:
+    repo = python_bug_repo
+    assert main(["--repo", str(repo), "init"]) == 0
+    assert main(["--repo", str(repo), "intake", "GH-505", "--offline", "--title", "Seal role isolation"]) == 0
+    cfg = load_config(repo)
+    store = TicketStore("GH-505", cfg.tickets_root)
+    wt = Path(store.read().worktree or "")
+    (wt / "src/calc.py").write_text("def apply_discount(p, d):\n    return p\n", encoding="utf-8")
+    git(wt, "add", "src/calc.py")
+    git(wt, "commit", "-m", "unauthorized commit")
+
+    # Non-fixer `fixctl-*` subagents MUST NOT seal commits even though their names contain `fix`
+    for non_fixer in ("fixctl-reproducer", "fixctl-diagnoser", "fixctl-scanner", "fixctl-harvester"):
+        code, _ = handle_hook_event(
+            {
+                "hook_event_name": "SubagentStop",
+                "type_name": non_fixer,
+                "conversation_id": f"conv-{non_fixer}",
+                "prompt": f"ticket GH-505; ticket dir {store.dir}; worktree {wt}",
+            },
+            repo_root=repo,
+        )
+        assert code == 0
+        assert not store.read().seals.get("heads"), f"{non_fixer} must not seal fixer HEAD!"
+
+    # Actual `fixctl-fixer` DOES seal HEAD
+    code_fix, _ = handle_hook_event(
+        {
+            "hook_event_name": "SubagentStop",
+            "type_name": "fixctl-fixer",
+            "conversation_id": "conv-fixer",
+            "prompt": f"ticket GH-505; ticket dir {store.dir}; worktree {wt}",
+        },
+        repo_root=repo,
+    )
+    assert code_fix == 0
+    assert len(store.read().seals.get("heads", [])) == 1
+
+
+def test_extract_review_file_ignores_non_review_json() -> None:
+    brief = "do not write state.json; write /tmp/tickets/GH-1/review-R1-attack.json"
+    assert _extract_review_file(brief) == "review-R1-attack.json"
+    assert _extract_review_file("write /tmp/tickets/GH-1/state.json") is None
+
+
+def test_hooks_handle_corrupt_config_and_state_gracefully(tmp_path: Path) -> None:
+    # Corrupt .fixctl.toml must not crash PreToolUse (still blocks dangerous commands with default_branch="main")
+    (tmp_path / ".fixctl.toml").write_text("not = [valid toml", encoding="utf-8")
+    code, msg = handle_hook_event(
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "git push --force origin main"},
+        },
+        repo_root=tmp_path,
+    )
+    assert code == 2
+    assert msg
+
+    # Corrupt legacy ticket state.json must not crash Stop hook
+    (tmp_path / ".fixctl.toml").write_text("", encoding="utf-8")
+    corrupt_dir = tmp_path / ".fixctl" / "tickets" / "GH-CORRUPT"
+    corrupt_dir.mkdir(parents=True, exist_ok=True)
+    (corrupt_dir / "state.json").write_text("{broken json", encoding="utf-8")
+    stop_code, _ = handle_hook_event(
+        {"hook_event_name": "Stop", "session_id": "sess-1"},
+        repo_root=tmp_path,
+    )
+    assert stop_code == 0
