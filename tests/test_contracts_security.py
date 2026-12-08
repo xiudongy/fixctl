@@ -31,6 +31,16 @@ from fixctl.core.state import TicketStore
         "gh pr merge 42 --squash",
         "rm -f .fixctl/tickets/GH-1/state.json",
         "echo foo && git push --force origin fix/gh-1",
+        # Output redirection into protected files, however it is spelled
+        "echo '{}' > .fixctl/tickets/GH-1/state.json",
+        "echo '{}' >.fixctl/tickets/GH-1/state.json",
+        "echo '{}' 2>/dev/null > .fixctl/tickets/GH-1/state.json",
+        "echo '{}' >> .fixctl/tickets/GH-1/state.json 2>&1",
+        "echo '{}' &> .fixctl/tickets/GH-1/state.json",
+        "echo '{}' >| .fixctl/tickets/GH-1/state.json",
+        "echo '{}' >& .fixctl/tickets/GH-1/state.json",
+        "jq . a.json > .fixctl/tickets/GH-1/review-R1-attack.json",
+        "echo '{}' >.fixctl/tickets/GH-1/state.json 'unbalanced",
     ],
 )
 def test_pretooluse_blocks_forbidden_commands(cmd: str) -> None:
@@ -54,6 +64,13 @@ def test_pretooluse_blocks_forbidden_commands(cmd: str) -> None:
         "fixctl done GH-1 fix",
         # Heredoc body mentioning forbidden command must NOT false-positive
         "cat <<'EOF' > notes.md\ngit push --force\nfixctl waive\nEOF",
+        # Reading protected files with harmless redirections must NOT false-positive
+        "cat .fixctl/tickets/GH-1/state.json 2>/dev/null",
+        "jq .phase .fixctl/tickets/GH-1/state.json 2>&1 | head",
+        "ls .fixctl/tickets/*/state.json >/dev/null && echo ok >&2",
+        "jq .verdict .fixctl/tickets/GH-1/review-R1-attack.json &>/dev/null",
+        "jq . < .fixctl/tickets/GH-1/state.json",
+        "cat .fixctl/tickets/GH-1/state.json; npm test > /tmp/test.log",
     ],
 )
 def test_pretooluse_allows_safe_commands_and_heredocs(cmd: str) -> None:

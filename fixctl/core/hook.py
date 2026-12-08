@@ -15,7 +15,8 @@ from fixctl.core.seals import record_file_seal, record_head_seal
 from fixctl.core.state import TicketStore
 
 SEPARATORS = frozenset({"&&", "||", ";", "|", "|&", "&", "(", ")", "\n"})
-REDIR_OUT_OPS = frozenset({">", ">>", ">|", "&>", "&>>", "<>"})
+REDIR_OUT_OPS = frozenset({">", ">>", ">|", ">>|", "&>", "&>>", "&>|", ">&", ">>&", "<>"})
+REDIR_OUT_GLUED_RE = re.compile(r"^(?:[0-9]+)?(&>>|&>\||>>\||>>&|>>|>\||&>|>&|<>|>)(\S+)$")
 HEREDOC_RE = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
 WRAPPER_EXES = frozenset({"env", "command", "sudo", "nohup", "exec", "nice", "time"})
 ENV_OPTS_WITH_ARG = frozenset({"-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string"})
@@ -441,15 +442,24 @@ def _redirected_protected_target(
     full_command: str,
     tickets_root: Path | None = None,
 ) -> str | None:
-    """Return `'state.json'` or `'review-*.json'` if `segment` redirects output into a protected ticket file."""
+    """Return `'state.json'` or `'review-*.json'` if `segment` redirects output into a protected ticket file.
+
+    `>`, `>>`, `>|`, `&>`, `&>>`, `>&file`, `>>&file`, and `<>` write to their target;
+    `2>&1`, `>&2`, and `>&-` only duplicate or close a file descriptor and write nothing.
+    """
     for i, tok in enumerate(segment):
+        op: str | None = None
         target: str | None = None
         if tok in REDIR_OUT_OPS and i + 1 < len(segment):
+            op = tok
             target = segment[i + 1]
-        elif re.match(r"^(?:[0-9]+)?(?:>>|>\||&>>|&>|>).+", tok):
-            # Fallback when unclosed quotes caused `shlex` to fall back to whitespace splitting
-            target = re.sub(r"^(?:[0-9]+)?(?:>>|>\||&>>|&>|>)", "", tok)
-        if not target:
+        else:
+            m = REDIR_OUT_GLUED_RE.match(tok)
+            if m:
+                op, target = m.group(1), m.group(2)
+        if not op or not target:
+            continue
+        if op.endswith("&") and re.fullmatch(r"\d+-?|-", target):
             continue
         if _is_protected_state_ref(target, full_command=full_command, tickets_root=tickets_root):
             return "state.json"
