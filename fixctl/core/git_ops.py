@@ -317,13 +317,25 @@ def check_branch_drift(
     *,
     fetch: bool = False,
     max_commits_behind: int = 0,
+    fetch_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Check whether `origin/<default_branch>` (or local `<default_branch>`) moved ahead of `base_sha`
     and whether any commits touched `watched_files`."""
     fetched = False
     fetch_error = ""
     if fetch:
-        fres = run_git(repo_root, "fetch", "origin", "--quiet", timeout=30.0)
+        if fetch_env is not None:
+            proc = subprocess.run(
+                ["git", "-c", "core.quotePath=false", "-C", str(repo_root), "fetch", "origin", "--quiet"],
+                env=fetch_env,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=30.0,
+            )
+            fres = CmdResult(proc.returncode, proc.stdout, proc.stderr)
+        else:
+            fres = run_git(repo_root, "fetch", "origin", "--quiet", timeout=30.0)
         if fres.code == 0:
             fetched = True
         else:

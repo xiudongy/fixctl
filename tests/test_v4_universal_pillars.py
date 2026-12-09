@@ -527,8 +527,14 @@ def test_antigravity_native_hook_and_unspoofable_role_leases(tmp_path: Path, mon
     )
     assert code_anon == 2
 
-    # 5) Antigravity Stop returns {"decision": "continue"} for active ticket owned by conv-main
-    agy_stop = {"hookEventName": "Stop", "conversationId": "conv-main", "cwd": str(repo)}
+    # 5) Antigravity Stop returns {"decision": "continue"} when fullyIdle=true,
+    #    and {"decision": ""} when fullyIdle=false (background subagents still running)
+    agy_stop_busy = {"hookEventName": "Stop", "conversationId": "conv-main", "cwd": str(repo), "fullyIdle": False}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(agy_stop_busy)))
+    assert run_hook_from_stdin() == 0
+    assert json.loads(capsys.readouterr().out) == {"decision": ""}
+
+    agy_stop = {"hookEventName": "Stop", "conversationId": "conv-main", "cwd": str(repo), "fullyIdle": True}
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(agy_stop)))
     assert run_hook_from_stdin() == 0
     stop_out = json.loads(capsys.readouterr().out)

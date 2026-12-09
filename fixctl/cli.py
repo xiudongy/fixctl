@@ -14,7 +14,7 @@ from typing import Any
 from fixctl import __version__
 from fixctl.adapters.runtime import setup_runtime
 from fixctl.adapters.stack import detect_repo_config
-from fixctl.adapters.tracker import get_channel, get_forge, get_tracker
+from fixctl.adapters.tracker import get_channel, get_forge, get_tracker, resolve_gh_env
 from fixctl.adapters.verifier import run_verification
 from fixctl.core.config import CONFIG_FILENAME, FixctlConfig, find_repo_root, load_config, render_config_toml
 from fixctl.core.context_pack import build_context_pack, build_ticket_summary
@@ -549,6 +549,7 @@ def _cmd_drift(args: argparse.Namespace) -> int:
         sorted(watched),
         fetch=bool(args.fetch),
         max_commits_behind=cfg.governance.drift_max_commits,
+        fetch_env=resolve_gh_env(cfg) if args.fetch else None,
     )
     store.write_json("drift.json", res)
     if args.json:
@@ -851,6 +852,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
                 watched,
                 fetch=cfg.forge.provider != "local",
                 max_commits_behind=cfg.governance.drift_max_commits,
+                fetch_env=resolve_gh_env(cfg) if cfg.forge.provider != "local" else None,
             )
             store.write_json("drift.json", drift)
             if drift["drifted"]:

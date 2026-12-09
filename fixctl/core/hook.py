@@ -1081,7 +1081,13 @@ def run_hook_from_stdin(repo_root: Path | None = None) -> int:
             print(json.dumps({"decision": "allow"}))
             return 0
         if ev_name == "Stop":
-            if fixctl_repo is None:
+            # Allow turn handoff when background subagents/tasks are still running (`fullyIdle: false`)
+            # or after a Stop continuation already fired (`continuationActive: true`), per Antigravity hooks spec.
+            if (
+                fixctl_repo is None
+                or payload.get("fullyIdle") is False
+                or payload.get("continuationActive") is True
+            ):
                 print(json.dumps({"decision": ""}))
                 return 0
             code, msg = handle_hook_event(payload, repo_root=fixctl_repo)
