@@ -398,6 +398,43 @@ def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
             if label == "same" and action == "fix_here":
                 sibling_sites += 1
 
+    # Validate optional parallel file-ownership shards (`shards: [{ id, files, contract?, tier? }]`)
+    shards = scope.get("shards")
+    if shards is not None:
+        if not isinstance(shards, list):
+            reasons.append("scope.json 'shards' must be a list of {id, files, ...} objects")
+        else:
+            seen_shard_ids: set[str] = set()
+            file_owner: dict[str, str] = {}
+            for idx, shard in enumerate(shards):
+                if not isinstance(shard, dict):
+                    reasons.append(f"scope.json shards[{idx}] must be an object")
+                    continue
+                sid = str(shard.get("id", "")).strip()
+                if not sid:
+                    reasons.append(f"scope.json shards[{idx}] missing non-empty 'id'")
+                    continue
+                if sid in seen_shard_ids:
+                    reasons.append(f"scope.json duplicate shard id {sid!r}")
+                    continue
+                seen_shard_ids.add(sid)
+                sfiles = shard.get("files")
+                if not isinstance(sfiles, list) or not [f for f in sfiles if str(f).strip()]:
+                    reasons.append(f"scope.json shard {sid!r} requires non-empty 'files' list")
+                    continue
+                for raw_sf in sfiles:
+                    sf = strip_dot_slash(str(raw_sf).strip())
+                    if not sf:
+                        continue
+                    prev_owner = file_owner.get(sf)
+                    if prev_owner and prev_owner != sid:
+                        reasons.append(
+                            f"scope.json shards overlap on file {sf!r} (owned by both {prev_owner!r} and {sid!r}); "
+                            "parallel shards must have strictly disjoint file ownership"
+                        )
+                    else:
+                        file_owner[sf] = sid
+
     if reasons:
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
@@ -480,6 +517,29 @@ def gate_fix(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateO
     elif not related.get("passed"):
         new_fails = related.get("new_failures") or []
         reasons.append(f"related regression tests failed on head: {', '.join(str(x) for x in new_fails[:5])}")
+
+    # Pre-review deterministic test-quality gate: catch tautologies, non-failing base tests,
+    # unhandled rejections, and hygiene failures BEFORE launching expensive LLM reviewers.
+    tq = store.read_json("test-quality.json")
+    require_tq = (
+        cfg.governance.require_verify_tests_before_review
+        or cfg.governance.profile == GovernanceProfile.STRICT
+    )
+    if require_tq and (not tq or tq.get("head_sha") != head):
+        reasons.append(
+            f"missing test-quality.json for head {head[:10]} (run `fixctl verify-tests {state.ticket}` before review)"
+        )
+    elif tq and tq.get("head_sha") == head and not tq.get("passed"):
+        blocking_tq = [
+            f
+            for f in (tq.get("findings") or [])
+            if isinstance(f, dict) and str(f.get("severity", "")).lower() in ("critical", "high")
+        ]
+        if blocking_tq:
+            summary = "; ".join(
+                f"{f.get('code', 'TQ')}: {str(f.get('detail', ''))[:120]}" for f in blocking_tq[:3]
+            )
+            reasons.append(f"pre-review test-quality gate failed ({len(blocking_tq)} blocking): {summary}")
 
     if reasons:
         return GateOutcome(passed=False, reasons=tuple(reasons))

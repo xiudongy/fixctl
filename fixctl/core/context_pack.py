@@ -111,17 +111,30 @@ def extract_diff_symbols(
     }
 
 
-def match_domain_checklists(checklists_root: Path, touched_files: list[str]) -> list[dict[str, str]]:
-    """Load compact domain checklists under `.fixctl/checklists/*.md` matching any file in `touched_files`.
+def match_domain_checklists(
+    checklists_root: Path,
+    touched_files: list[str],
+    *,
+    diff_text: str = "",
+    risk_triggers: list[str] | tuple[str, ...] = (),
+    max_total_chars: int = 4096,
+) -> list[dict[str, str]]:
+    """Load compact domain checklists under `.fixctl/checklists/*.md` matching `touched_files`, `diff_text`, or `risk_triggers`.
 
-    A checklist file may declare a leading HTML comment or frontmatter line `<!-- globs: a/**, b/*.js -->`
-    or `globs: ...`; if omitted, a checklist named `global.md` matches everything, and `<stem>.md`
-    matches any path containing `<stem>`.
+    Supported leading header directives (first 8 lines, plain or inside `<!-- ... -->`):
+    - `globs:` or `match_paths:` comma-separated file globs
+    - `match_regex:` regex matched against changed diff text / file content snippets
+    - `risk_triggers:` comma-separated risk trigger names (e.g. `sql_query_mutation, concurrency_lock`)
+    If no explicit directives exist, `global.md` matches everything, and `<stem>.md` matches any path containing `<stem>`.
     """
-    if not checklists_root.is_dir() or not touched_files:
+    if not checklists_root.is_dir():
+        return []
+    if not touched_files and not diff_text and not risk_triggers:
         return []
     norm_files = [strip_dot_slash(f) for f in touched_files]
+    trigger_set = {str(t).strip().lower() for t in risk_triggers if str(t).strip()}
     matched: list[dict[str, str]] = []
+    total_chars = 0
     for md in sorted(checklists_root.glob("*.md")):
         try:
             text = md.read_text(encoding="utf-8", errors="replace").strip()
@@ -130,28 +143,62 @@ def match_domain_checklists(checklists_root: Path, touched_files: list[str]) -> 
         if not text:
             continue
         globs: list[str] = []
-        first_lines = text.splitlines()[:5]
+        regexes: list[str] = []
+        triggers: set[str] = set()
+        first_lines = text.splitlines()[:8]
         for ln in first_lines:
-            m = re.search(r"globs:\s*([^\n>]+)", ln, re.I)
-            if m:
-                globs = [g.strip().rstrip("-").strip() for g in m.group(1).split(",") if g.strip()]
-                break
+            clean_ln = re.sub(r"<!--|-->", "", ln).strip()
+            mg = re.search(r"^(?:globs|match_paths):\s*(.+)$", clean_ln, re.I)
+            if mg:
+                globs.extend(g.strip() for g in mg.group(1).split(",") if g.strip())
+                continue
+            mr = re.search(r"^match_regex:\s*(.+)$", clean_ln, re.I)
+            if mr and mr.group(1).strip():
+                regexes.append(mr.group(1).strip())
+                continue
+            mt = re.search(r"^risk_triggers:\s*(.+)$", clean_ln, re.I)
+            if mt:
+                triggers.update(t.strip().lower() for t in mt.group(1).split(",") if t.strip())
+                continue
+
+        has_explicit = bool(globs or regexes or triggers)
         is_match = False
-        if globs:
+        match_reason = ""
+        if globs and norm_files:
             for g in globs:
                 if any(fnmatch.fnmatch(f, g) or fnmatch.fnmatch(Path(f).name, g) for f in norm_files):
                     is_match = True
+                    match_reason = f"glob:{g}"
                     break
-        elif md.stem.lower() == "global":
+        if not is_match and triggers and trigger_set and (triggers & trigger_set):
             is_match = True
-        else:
-            token = md.stem.lower()
-            is_match = any(token in f.lower() for f in norm_files)
+            match_reason = f"risk:{','.join(sorted(triggers & trigger_set))}"
+        if not is_match and regexes and diff_text:
+            for pat in regexes:
+                try:
+                    if re.search(pat, diff_text, re.I):
+                        is_match = True
+                        match_reason = f"regex:{pat[:40]}"
+                        break
+                except re.error:
+                    continue
+        if not is_match and not has_explicit:
+            if md.stem.lower() == "global":
+                is_match = True
+                match_reason = "global"
+            elif norm_files:
+                token = md.stem.lower()
+                if any(token in f.lower() for f in norm_files):
+                    is_match = True
+                    match_reason = f"stem:{token}"
 
         if is_match:
-            # Cap checklist length to keep context crisp (<= 20 lines)
+            # Cap checklist length to keep context crisp (<= 20 lines) and respect total byte budget
             body = "\n".join(text.splitlines()[:20])
-            matched.append({"file": md.name, "body": body})
+            if total_chars + len(body) > max_total_chars and matched:
+                break
+            total_chars += len(body)
+            matched.append({"file": md.name, "body": body, "matched_by": match_reason})
     return matched
 
 
@@ -182,14 +229,20 @@ def build_context_pack(
         else []
     )
     if not touched:
-        # Pre-fix mode: gather cited files from diagnosis.json and scope.json
+        # Pre-fix mode: gather cited files from diagnosis.json (first_wrong_decision + evidence) and scope.json
         cited: list[str] = []
         diag = store.read_json("diagnosis.json")
         fwd = diag.get("first_wrong_decision")
         if isinstance(fwd, dict) and fwd.get("file"):
-            cited.append(str(fwd["file"]))
+            cited.append(strip_dot_slash(str(fwd["file"])))
+        for ev in diag.get("evidence") or []:
+            if isinstance(ev, dict) and ev.get("file"):
+                cited.append(strip_dot_slash(str(ev["file"])))
+            elif isinstance(ev, str):
+                for m in re.finditer(r"([A-Za-z0-9_./-]+\.[A-Za-z0-9_]+):\d+@[0-9a-f]{7,40}", ev):
+                    cited.append(strip_dot_slash(m.group(1)))
         cited.extend(scope_plan_files(store.read_json("scope.json")))
-        touched = list(dict.fromkeys(cited))
+        touched = list(dict.fromkeys(f for f in cited if f))
 
     prod_touched = [f for f in touched if is_production_file(f, cfg.package_for_file(f).test_globs)]
 
@@ -264,7 +317,29 @@ def build_context_pack(
             "findings": tq.get("findings", []),
         }
 
-    checklists = match_domain_checklists(cfg.checklists_root, prod_touched or touched)
+    # Collect compact diff/risk signals for pattern-triggered checklists
+    diff_snippet_lines: list[str] = []
+    if diff_start and head_sha and diff_start != head_sha:
+        for rel in (prod_touched or touched)[:12]:
+            diff_snippet_lines.extend(diff_patch_lines(wt, diff_start, head_sha, rel)[:80])
+    else:
+        # Pre-fix: probe cited snippets/change descriptions from diagnosis & scope for regex checklist triggers
+        diag_pre = store.read_json("diagnosis.json")
+        scope_pre = store.read_json("scope.json")
+        fwd_pre = diag_pre.get("first_wrong_decision")
+        if isinstance(fwd_pre, dict) and fwd_pre.get("why"):
+            diff_snippet_lines.append(str(fwd_pre["why"]))
+        for site in scope_pre.get("fix_plan") or []:
+            if isinstance(site, dict) and site.get("change"):
+                diff_snippet_lines.append(str(site["change"]))
+    risk_data = store.read_json("risk.json")
+    risk_triggers = list(risk_data.get("triggers") or []) if isinstance(risk_data, dict) else []
+    checklists = match_domain_checklists(
+        cfg.checklists_root,
+        prod_touched or touched,
+        diff_text="\n".join(diff_snippet_lines),
+        risk_triggers=risk_triggers,
+    )
 
     # Render concise markdown navigation pack
     md_lines = [
@@ -336,6 +411,222 @@ def build_context_pack(
     return payload
 
 
+def _finding_summary_text(f: dict[str, Any]) -> str:
+    return str(f.get("title") or f.get("summary") or "").strip()
+
+
+def _finding_detail_text(f: dict[str, Any]) -> str:
+    return str(f.get("evidence") or f.get("detail") or f.get("description") or "").strip()
+
+
+def build_rework_pack(
+    store: TicketStore,
+    state: TicketState,
+    cfg: FixctlConfig,
+    *,
+    round_num: int,
+    out_md: str = "",
+    out_json: str = "",
+) -> dict[str, Any]:
+    """Build a compact, self-contained stateless rework pack for a fresh short-context `fixer` worker.
+
+    Includes ONLY open `action='fix'` findings from `dispositions-<round>.json`, their exact diff hunks,
+    matched domain checklists, and any failing deterministic `test-quality.json` items — avoiding 300K
+    multi-round context snowballing.
+    """
+    wt = Path(state.worktree) if state.worktree and Path(state.worktree).is_dir() else cfg.repo_root
+    out_md = out_md or f"rework-pack-R{round_num}.md"
+    out_json = out_json or f"rework-pack-R{round_num}.json"
+
+    disp = store.read_json(f"dispositions-{round_num}.json")
+    raw_disp_items = disp.get("items")
+    disp_items = raw_disp_items if isinstance(raw_disp_items, list) else []
+    fix_ids: dict[str, dict[str, Any]] = {}
+    for item in disp_items:
+        if isinstance(item, dict) and str(item.get("action", "")).lower() == "fix":
+            key = str(item.get("finding", "")).strip()
+            if key:
+                fix_ids[key] = item
+
+    # Resolve full finding details from review files in this round
+    resolved_findings: list[dict[str, Any]] = []
+    target_files: list[str] = []
+    seen_files: set[str] = set()
+    for rev in state.reviews:
+        if rev.round != round_num or rev.kind == "plan":
+            continue
+        rdata = store.read_json(rev.file)
+        for f in rdata.get("findings") or []:
+            if not isinstance(f, dict):
+                continue
+            fid = str(f.get("id", "")).strip()
+            qualified = f"{rev.id}:{fid}" if fid else ""
+            matched_disp = fix_ids.get(qualified) or fix_ids.get(fid)
+            if fix_ids and not matched_disp:
+                continue
+            if not fix_ids and str(f.get("severity", "")).lower() == "note":
+                continue
+            fpath = strip_dot_slash(str(f.get("file") or f.get("location") or "").split(":", 1)[0].strip())
+            if fpath and fpath not in seen_files:
+                seen_files.add(fpath)
+                target_files.append(fpath)
+            resolved_findings.append(
+                {
+                    "review_id": rev.id,
+                    "id": qualified or fid,
+                    "severity": str(f.get("severity", "")).lower(),
+                    "file": fpath,
+                    "line": f.get("line", ""),
+                    "summary": _finding_summary_text(f),
+                    "evidence": _finding_detail_text(f),
+                    "disposition_note": str((matched_disp or {}).get("evidence", "")).strip(),
+                }
+            )
+
+    # Extract compact diff hunks for ONLY the target files (base..head)
+    hunks: dict[str, str] = {}
+    diff_lines_all: list[str] = []
+    if state.base_sha and state.head_sha and state.base_sha != state.head_sha:
+        for rel in target_files[:10]:
+            dres = run_git(wt, "diff", "--no-color", "-U2", f"{state.base_sha}..{state.head_sha}", "--", rel)
+            if dres.code == 0 and dres.stdout.strip():
+                lines = dres.stdout.splitlines()[:120]
+                hunks[rel] = "\n".join(lines)
+                diff_lines_all.extend(lines)
+
+    risk_data = store.read_json("risk.json")
+    risk_triggers = list(risk_data.get("triggers") or []) if isinstance(risk_data, dict) else []
+    checklists = match_domain_checklists(
+        cfg.checklists_root,
+        target_files,
+        diff_text="\n".join(diff_lines_all),
+        risk_triggers=risk_triggers,
+    )
+
+    tq = store.read_json("test-quality.json")
+    tq_findings = [
+        f
+        for f in (tq.get("findings") or [])
+        if isinstance(f, dict) and str(f.get("severity", "")).lower() in ("critical", "high", "medium")
+    ] if (tq and tq.get("head_sha") == state.head_sha) else []
+
+    md_lines = [
+        f"# Stateless Rework Pack: {state.ticket} (Round R{round_num})",
+        "",
+        "> Start a FRESH short-context fixer session. Fix ONLY the open findings below, add/update focused tests, and create one clean commit.",
+        "",
+        f"- **Base**: `{state.base_sha[:12]}` | **Current Head**: `{state.head_sha[:12]}`",
+        f"- **Target Files ({len(target_files)})**: {', '.join(f'`{f}`' for f in target_files) or '(see findings)'}",
+        f"- **Open Findings ({len(resolved_findings)})**:",
+    ]
+    for rf in resolved_findings:
+        loc = f"{rf['file']}:{rf['line']}" if rf["file"] and rf["line"] else rf["file"] or "-"
+        md_lines.append(f"  - **[{rf['severity'].upper()}] `{rf['id']}`** (`{loc}`): {rf['summary']}")
+        if rf["evidence"]:
+            md_lines.append(f"    - Evidence: {rf['evidence'][:500]}")
+        if rf["disposition_note"]:
+            md_lines.append(f"    - Plan: {rf['disposition_note'][:300]}")
+    if tq_findings:
+        md_lines.extend(["", "## Deterministic Test Quality Findings"])
+        for tf in tq_findings:
+            md_lines.append(f"- [{tf.get('severity')}] `{tf.get('code')}`: {tf.get('detail')}")
+    if checklists:
+        md_lines.extend(["", "## Matched Domain Checklists"])
+        for cl in checklists:
+            md_lines.extend([f"### `{cl['file']}`", cl["body"], ""])
+    if hunks:
+        md_lines.extend(["", "## Current Diff Hunks on Target Files"])
+        for rel, patch in hunks.items():
+            md_lines.extend([f"### `{rel}`", "```diff", patch, "```"])
+
+    store.path(out_md).write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    payload: dict[str, Any] = {
+        "ticket": state.ticket,
+        "round": round_num,
+        "generated_at": utc_now(),
+        "head_sha": state.head_sha,
+        "target_files": target_files,
+        "findings": resolved_findings,
+        "checklists": [c["file"] for c in checklists],
+        "test_quality_findings": tq_findings,
+        "markdown_file": str(store.path(out_md)),
+    }
+    store.write_json(out_json, payload)
+    return payload
+
+
+def build_shard_context_pack(
+    store: TicketStore,
+    state: TicketState,
+    cfg: FixctlConfig,
+    shard: dict[str, Any],
+    all_shards: list[dict[str, Any]],
+    *,
+    out_md: str = "",
+    out_json: str = "",
+) -> dict[str, Any]:
+    """Build a focused context pack for one parallel `fix` shard owning a disjoint set of files."""
+    shard_id = str(shard.get("id", "shard")).strip()
+    owned_files = [strip_dot_slash(str(f).strip()) for f in (shard.get("files") or []) if str(f).strip()]
+    contract = str(shard.get("contract", "")).strip()
+    out_md = out_md or f"context-pack-fix-{shard_id}.md"
+    out_json = out_json or f"context-pack-fix-{shard_id}.json"
+
+    scope = store.read_json("scope.json")
+    plan_for_shard = [
+        site
+        for site in (scope.get("fix_plan") or [])
+        if isinstance(site, dict) and strip_dot_slash(str(site.get("file", ""))) in set(owned_files)
+    ]
+    change_text = "\n".join(str(s.get("change", "")) for s in plan_for_shard)
+    checklists = match_domain_checklists(cfg.checklists_root, owned_files, diff_text=change_text)
+
+    sibling_lines = [
+        f"- `{s.get('id')}` owns: {', '.join(f'`{strip_dot_slash(str(f))}`' for f in (s.get('files') or []))} — DO NOT edit these files"
+        for s in all_shards
+        if str(s.get("id", "")).strip() != shard_id
+    ]
+
+    md_lines = [
+        f"# Parallel Fix Shard Pack: {state.ticket} / `{shard_id}`",
+        "",
+        f"> You own ONLY shard `{shard_id}`. Edit ONLY your owned files below so parallel shards never collide.",
+        "",
+        f"- **Base**: `{state.base_sha[:12]}`",
+        f"- **Owned Files ({len(owned_files)})**: {', '.join(f'`{f}`' for f in owned_files)}",
+    ]
+    if contract:
+        md_lines.extend(["", "## Shared Interface Contract", contract])
+    if sibling_lines:
+        md_lines.extend(["", "## Sibling Shard Boundaries (Read-Only)", *sibling_lines])
+    if plan_for_shard:
+        md_lines.extend(["", "## Planned Changes for This Shard"])
+        for site in plan_for_shard:
+            loc = (
+                f"{site.get('file')} (new file)"
+                if site.get("new_file")
+                else f"{site.get('file')}:{site.get('line', '')}"
+            )
+            md_lines.append(f"- `{loc}`: {site.get('change', '')}")
+    if checklists:
+        md_lines.extend(["", "## Matched Domain Checklists"])
+        for cl in checklists:
+            md_lines.extend([f"### `{cl['file']}`", cl["body"], ""])
+
+    store.path(out_md).write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    payload: dict[str, Any] = {
+        "ticket": state.ticket,
+        "shard_id": shard_id,
+        "generated_at": utc_now(),
+        "owned_files": owned_files,
+        "contract": contract,
+        "checklists": [c["file"] for c in checklists],
+        "markdown_file": str(store.path(out_md)),
+    }
+    store.write_json(out_json, payload)
+    return payload
+
+
 def build_ticket_summary(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> dict[str, Any]:
     """Build a compact orchestrator digest (verdicts, finding IDs/severities, counts) without full prose."""
     passed_steps = list(dict.fromkeys(g.step for g in state.gates if g.passed))
@@ -350,7 +641,7 @@ def build_ticket_summary(store: TicketStore, state: TicketState, cfg: FixctlConf
                 "id": str(f.get("id", "")),
                 "severity": str(f.get("severity", "")),
                 "file": str(f.get("file") or f.get("location") or ""),
-                "title": str(f.get("title", ""))[:100],
+                "title": _finding_summary_text(f)[:100],
             }
             for f in (rdata.get("findings") or [])
             if isinstance(f, dict) and str(f.get("severity", "")).lower() != "note"

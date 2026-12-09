@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from collections.abc import Sequence
@@ -22,14 +23,59 @@ from fixctl.adapters.protocols import (
     TrackerAdapter,
 )
 from fixctl.core.config import FixctlConfig
-from fixctl.core.git_ops import run_git
+from fixctl.core.git_ops import detect_remote_user, run_git
 from fixctl.core.state import normalize_ticket_id
+
+
+def resolve_gh_env(cfg: FixctlConfig) -> dict[str, str] | None:
+    """Resolve `GH_TOKEN` for the configured or remote-matched `gh` user without logging secrets."""
+    if os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"):
+        return None
+    gh_user = (cfg.forge.gh_user or cfg.tracker.gh_user or detect_remote_user(cfg.repo_root)).strip()
+    if not gh_user:
+        return None
+    try:
+        proc = subprocess.run(
+            ["gh", "auth", "token", "--user", gh_user],
+            cwd=str(cfg.repo_root),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=10.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    token = proc.stdout.strip()
+    if proc.returncode != 0 or not token:
+        return None
+    return {
+        **os.environ,
+        "GH_TOKEN": token,
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "credential.helper",
+        "GIT_CONFIG_VALUE_0": "!gh auth git-credential",
+    }
 
 
 def _run_gh(args: list[str], cwd: Path, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["gh", *args],
         cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=timeout,
+    )
+
+
+def _run_gh_cfg(cfg: FixctlConfig, args: list[str], timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
+    env = resolve_gh_env(cfg)
+    if env is None:
+        return _run_gh(args, cfg.repo_root, timeout)
+    return subprocess.run(
+        ["gh", *args],
+        cwd=str(cfg.repo_root),
+        env=env,
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
@@ -84,9 +130,9 @@ class GitHubTracker:
 
     def fetch_issue(self, ticket_ref: str) -> IssueInfo:
         num = _gh_issue_number(ticket_ref)
-        proc = _run_gh(
+        proc = _run_gh_cfg(
+            self.cfg,
             ["issue", "view", num, *self._repo_args(), "--json", "number,title,body,url,labels,state"],
-            self.cfg.repo_root,
         )
         if proc.returncode != 0:
             raise RuntimeError(f"gh issue view #{num} failed: {proc.stderr.strip()}")
@@ -103,9 +149,9 @@ class GitHubTracker:
 
     def post_comment(self, ticket_ref: str, body: str) -> CommentReceipt:
         num = _gh_issue_number(ticket_ref)
-        proc = _run_gh(
+        proc = _run_gh_cfg(
+            self.cfg,
             ["issue", "comment", num, *self._repo_args(), "--body", body],
-            self.cfg.repo_root,
         )
         if proc.returncode != 0:
             raise RuntimeError(f"gh issue comment #{num} failed: {proc.stderr.strip()}")
@@ -114,9 +160,9 @@ class GitHubTracker:
     def close_issue(self, ticket_ref: str, *, reason: str = "completed") -> None:
         num = _gh_issue_number(ticket_ref)
         gh_reason = "completed" if reason == "completed" else "not planned"
-        proc = _run_gh(
+        proc = _run_gh_cfg(
+            self.cfg,
             ["issue", "close", num, *self._repo_args(), "--reason", gh_reason],
-            self.cfg.repo_root,
         )
         if proc.returncode != 0:
             raise RuntimeError(f"gh issue close #{num} failed: {proc.stderr.strip()}")
@@ -152,6 +198,10 @@ class LocalForge:
 
     def current_pr(self, branch: str) -> PullRequestInfo | None:
         return None
+
+    def find_duplicate_prs(self, ticket: str, branch: str) -> list[dict[str, Any]]:
+        _ = (ticket, branch)
+        return []
 
     def create_or_update_pr(
         self,
@@ -197,14 +247,61 @@ class GitHubForge:
         return ["-R", self.repo] if self.repo else []
 
     def push_branch(self, worktree: Path, branch: str) -> None:
+        env = resolve_gh_env(self.cfg)
+        if env is not None:
+            proc = subprocess.run(
+                ["git", "-c", "core.quotePath=false", "-C", str(worktree), "push", "-u", "origin", branch],
+                env=env,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=120.0,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"git push origin {branch} failed: {proc.stderr.strip()}")
+            return
         res = run_git(worktree, "push", "-u", "origin", branch, timeout=120)
         if res.code != 0:
             raise RuntimeError(f"git push origin {branch} failed: {res.stderr.strip()}")
 
+    def find_duplicate_prs(self, ticket: str, branch: str) -> list[dict[str, Any]]:
+        """Check for existing open PRs matching `branch` or referencing `ticket` (prevents multi-session collisions)."""
+        seen: dict[int, dict[str, Any]] = {}
+        queries: list[list[str]] = []
+        if branch:
+            queries.append(
+                ["pr", "list", *self._repo_args(), "--state", "open", "--head", branch, "--json", "number,url,title,headRefName"]
+            )
+        m_num = re.search(r"(\d+)$", ticket.strip())
+        if m_num:
+            num = m_num.group(1)
+            queries.append(
+                ["pr", "list", *self._repo_args(), "--state", "open", "--search", f"#{num}", "--limit", "5", "--json", "number,url,title,headRefName"]
+            )
+        for q in queries:
+            try:
+                proc = _run_gh_cfg(self.cfg, q, timeout=15.0)
+                if proc.returncode != 0:
+                    continue
+                for pr in json.loads(proc.stdout or "[]"):
+                    if not isinstance(pr, dict) or not pr.get("number"):
+                        continue
+                    num_id = int(pr["number"])
+                    if num_id not in seen:
+                        seen[num_id] = {
+                            "number": num_id,
+                            "url": str(pr.get("url", "")),
+                            "title": str(pr.get("title", "")),
+                            "branch": str(pr.get("headRefName", "")),
+                        }
+            except (OSError, subprocess.SubprocessError, ValueError):
+                continue
+        return list(seen.values())
+
     def current_pr(self, branch: str) -> PullRequestInfo | None:
-        proc = _run_gh(
+        proc = _run_gh_cfg(
+            self.cfg,
             ["pr", "list", *self._repo_args(), "--head", branch, "--json", "number,url,isDraft,state"],
-            self.cfg.repo_root,
         )
         if proc.returncode != 0:
             return None
@@ -231,9 +328,9 @@ class GitHubForge:
     ) -> PullRequestInfo:
         existing = self.current_pr(branch)
         if existing is not None:
-            proc = _run_gh(
+            proc = _run_gh_cfg(
+                self.cfg,
                 ["pr", "edit", str(existing.number), *self._repo_args(), "--title", title, "--body", body],
-                self.cfg.repo_root,
             )
             if proc.returncode != 0:
                 raise RuntimeError(f"gh pr edit #{existing.number} failed: {proc.stderr.strip()}")
@@ -254,7 +351,7 @@ class GitHubForge:
         ]
         if draft:
             args.append("--draft")
-        proc = _run_gh(args, self.cfg.repo_root)
+        proc = _run_gh_cfg(self.cfg, args)
         if proc.returncode != 0:
             raise RuntimeError(f"gh pr create failed: {proc.stderr.strip()}")
         created = self.current_pr(branch)
@@ -268,7 +365,7 @@ class GitHubForge:
     def mark_pr_ready(self, pr_number: int) -> None:
         if pr_number <= 0:
             return
-        proc = _run_gh(["pr", "ready", str(pr_number), *self._repo_args()], self.cfg.repo_root)
+        proc = _run_gh_cfg(self.cfg, ["pr", "ready", str(pr_number), *self._repo_args()])
         if proc.returncode != 0:
             msg = (proc.stderr or proc.stdout).strip()
             if "not a draft" not in msg.lower():
@@ -290,7 +387,7 @@ class GitHubForge:
             args.append("--delete-branch")
         if auto:
             args.append("--auto")
-        proc = _run_gh(args, self.cfg.repo_root, timeout=60.0)
+        proc = _run_gh_cfg(self.cfg, args, timeout=60.0)
         if proc.returncode != 0:
             return MergeResult(
                 action="failed",
@@ -306,17 +403,14 @@ class GitHubForge:
     def read_ci(self, head_sha: str) -> CiReport:
         if not self.repo:
             return CiReport(head_sha=head_sha, status="local_skipped", checks=())
-        proc = _run_gh(
-            ["api", f"repos/{self.repo}/commits/{head_sha}/check-runs"],
-            self.cfg.repo_root,
-        )
+        proc = _run_gh_cfg(self.cfg, ["api", f"repos/{self.repo}/commits/{head_sha}/check-runs"])
         if proc.returncode != 0:
             return CiReport(head_sha=head_sha, status="pending", checks=())
         data = json.loads(proc.stdout or "{}")
         runs = data.get("check_runs", []) if isinstance(data, dict) else []
 
         # Also query legacy Commit Statuses API for external CI systems
-        st_proc = _run_gh(["api", f"repos/{self.repo}/commits/{head_sha}/status"], self.cfg.repo_root)
+        st_proc = _run_gh_cfg(self.cfg, ["api", f"repos/{self.repo}/commits/{head_sha}/status"])
         st_data = json.loads(st_proc.stdout or "{}") if st_proc.returncode == 0 else {}
         statuses = st_data.get("statuses", []) if isinstance(st_data, dict) else []
 
