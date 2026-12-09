@@ -48,10 +48,20 @@ def _substitute(template: str, mapping: dict[str, str]) -> str:
 def _overlay_new_tests(
     fix_wt: Path, base_wt: Path, base_sha: str, head_sha: str, cfg: FixctlConfig
 ) -> list[str]:
-    """Copy test files changed/added on `head` (or untracked/modified in `fix_wt` during repro) onto `base_wt`."""
+    """Copy test files changed/added on `head` (or untracked/modified in `fix_wt` during repro) onto `base_wt`.
+
+    Skips overlaying when `base..head` is a pure test-only fix (zero non-test files changed),
+    because overwriting `base_wt`'s broken test with `head`'s fixed test would erase the defect on `base`.
+    """
     candidates: set[str] = set()
     if head_sha and head_sha != base_sha:
-        candidates.update(changed_files(fix_wt, base_sha, head_sha))
+        diff_files = changed_files(fix_wt, base_sha, head_sha)
+        has_non_test = any(
+            not is_test_file(rel, cfg.package_for_file(rel).test_globs) for rel in diff_files
+        )
+        if not has_non_test:
+            return []
+        candidates.update(diff_files)
     else:
         # During `repro`, new failing regression tests may live uncommitted in `fix_wt`
         status = run_git(fix_wt, "status", "--porcelain")

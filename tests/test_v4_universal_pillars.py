@@ -581,3 +581,31 @@ def test_detect_remote_user_and_intake_duplicate_pr_guard(tmp_path: Path) -> Non
         assert rc_warn == 0
         pf = json.loads((repo / ".fixctl" / "tickets" / "GH-436" / "preflight.json").read_text(encoding="utf-8"))
         assert pf["duplicate_prs"] == fake_dups
+
+
+def test_verifier_skips_test_overlay_on_test_only_fix(tmp_path: Path) -> None:
+    from fixctl.adapters.verifier import _overlay_new_tests
+
+    repo = _init_repo(tmp_path)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_clock.py").write_text("assert False\n", encoding="utf-8")
+    run_git(repo, "add", "tests/test_clock.py")
+    run_git(repo, "commit", "-m", "add flaky test")
+    base_sha = current_head(repo)
+
+    # Fix ONLY the test file (pure test-only fix)
+    (repo / "tests" / "test_clock.py").write_text("assert True\n", encoding="utf-8")
+    run_git(repo, "add", "tests/test_clock.py")
+    run_git(repo, "commit", "-m", "fix flaky test")
+    head_sha = current_head(repo)
+
+    base_wt = tmp_path / "base-wt"
+    run_git(repo, "worktree", "add", "--detach", str(base_wt), base_sha)
+    try:
+        cfg = FixctlConfig(repo_root=repo)
+        overlaid = _overlay_new_tests(repo, base_wt, base_sha, head_sha, cfg)
+        assert overlaid == []
+        assert (base_wt / "tests" / "test_clock.py").read_text(encoding="utf-8") == "assert False\n"
+    finally:
+        run_git(repo, "worktree", "remove", "--force", str(base_wt))
+
