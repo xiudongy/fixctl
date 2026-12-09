@@ -317,6 +317,25 @@ def build_context_pack(
             "findings": tq.get("findings", []),
         }
 
+    # Deterministic base-vs-fix verification summary (when pre-review verify already ran for this head)
+    verify_data = store.read_json("verify.json")
+    verify_summary: dict[str, Any] | None = None
+    if verify_data and verify_data.get("head_sha") == head_sha:
+        b_acs = (verify_data.get("base") or {}).get("acs") or {}
+        f_acs = (verify_data.get("fix") or {}).get("acs") or {}
+        ac_rows = {
+            ac_id: {
+                "base": (b_acs.get(ac_id) or {}).get("status", "missing"),
+                "fix": (f_acs.get(ac_id) or {}).get("status", "missing"),
+            }
+            for ac_id in sorted(set(b_acs) | set(f_acs))
+        }
+        verify_summary = {
+            "base_exit": (verify_data.get("base") or {}).get("exit_code"),
+            "fix_exit": (verify_data.get("fix") or {}).get("exit_code"),
+            "acs": ac_rows,
+        }
+
     # Collect compact diff/risk signals for pattern-triggered checklists
     diff_snippet_lines: list[str] = []
     if diff_start and head_sha and diff_start != head_sha:
@@ -382,6 +401,16 @@ def build_context_pack(
                 f"  - [advisory micro-mutant] `{sm.get('file')}:{sm.get('line')}` ({sm.get('kind')}): "
                 f"`{sm.get('original')}` -> `{sm.get('mutated')}` still passed all tests"
             )
+    if verify_summary is not None:
+        md_lines.extend(
+            [
+                "",
+                "## Deterministic Base-vs-Fix Verification (`verify.json`)",
+                f"- base exit={verify_summary['base_exit']} | fix exit={verify_summary['fix_exit']}",
+            ]
+        )
+        for ac_id, pair in verify_summary["acs"].items():
+            md_lines.append(f"  - `{ac_id}`: base={pair['base']} -> fix={pair['fix']}")
     if checklists and not include_blind_safe_only:
         md_lines.extend(["", "## Matched Domain Checklists"])
         for cl in checklists:
@@ -405,6 +434,7 @@ def build_context_pack(
         "two_hop_refs": two_hop_refs,
         "checklists": [c["file"] for c in checklists],
         "test_quality": tq_summary,
+        "verify": verify_summary,
         "markdown_file": str(store.path(out_md)),
     }
     store.write_json(out_json, payload)

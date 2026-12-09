@@ -208,7 +208,8 @@ def test_freeze_catches_guard_deletion_helper_mutation_and_unproven_without_huma
 
 def test_setup_claude_installs_agents_and_refuses_corrupt_settings(tmp_path: Path) -> None:
     res = setup_runtime("claude", tmp_path, scope="project")
-    assert len(res["agents"]) == 6
+    assert len(res["agents"]) == 7
+    assert (tmp_path / ".claude" / "agents" / "fixctl-builder.md").is_file()
     assert (tmp_path / ".claude" / "agents" / "fixctl-reviewer.md").is_file()
     assert (tmp_path / ".claude" / "agents" / "fixctl-fixer.md").is_file()
 

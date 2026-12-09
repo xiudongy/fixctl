@@ -17,6 +17,12 @@ You are the orchestrator for a governed production bugfix. **The user interacts 
 
 Read [rules.md](rules.md) before starting.
 
+## Session Hygiene & Thin Orchestration (Do First)
+
+- **Fresh or compacted main session**: Running a ticket inside a long, bloated conversation multiplies orchestrator cache reads on every step. Before starting a new ticket in an already-long session, remind the user to start a fresh session or run `/compact` first.
+- **Keep `main` thin**: `main` only orchestrates (`fixctl next`, `fixctl done`, `fixctl summary`, spawning subagents, reporting milestones). Do **not** read large source files, full diffs, or verbose JSON reports directly in `main` — delegate investigation and review to subagents and inspect digests via `fixctl summary <TICKET>`.
+- **Honor `AGENT` model/effort routing**: Every `fixctl next` output includes an `AGENT:` line (e.g. `fixctl-reproducer model=... effort=...`). Explicitly pass the matching model tier when invoking subagents instead of blindly inheriting the heaviest model for every role.
+
 ## Arguments (`$ARGUMENTS`)
 
 Parse `$ARGUMENTS` (or the user's message) to determine the entry action:
@@ -46,7 +52,10 @@ Drive the ticket autonomously by looping `fixctl next` until `STOP`:
      - **Stateless short-context rule**: whenever `SESSION: fresh` appears (such as `ACTION: rework_fix`, `ACTION: parallel_fix`, or `ACTION: review_code`), launch a **brand-new** subagent with ONLY the compact pack cited in `BRIEF` (`rework-pack-R<n>.md`, `context-pack-fix-<shard>.md`, or `context-pack-R<n>.md`). Do **not** resume a bloated prior subagent session.
      - If `PARALLEL TASKS` lists multiple ready subagent tasks (e.g., `R1-attack` + `R1-tests`, or disjoint `fix` shards), launch **all** listed subagents concurrently in the same turn using each task's exact `BRIEF` and `AGENT` profile.
      - If `ACTOR` is `main`: perform the step and write the exact `RESULT FILE`.
-     - If `ACTOR` names a subagent (`reproducer`, `diagnoser`, `scanner`, `fixer`, `reviewer`, `harvester`): launch that isolated role (`fixctl-<role>`) with the exact `BRIEF` from `fixctl next`. **Never inject your own reasoning or defense into a `reviewer` brief.**
+     - If `ACTOR` names a subagent (`reproducer`, `diagnoser`, `scanner`, `builder`, `fixer`, `reviewer`, `harvester`): launch that isolated role (`fixctl-<role>`) with the exact `BRIEF` and `AGENT` model profile from `fixctl next`.
+       - `reproducer` always stays strictly independent (Oracle-only, Issue-driven) so the author never defines its own acceptance test.
+       - When `ACTOR: builder` (`ACTION: build_pipeline`), the single warm `builder` subagent runs `diagnose -> scope` and continues directly into `fix` if `done scope` passes with `<2` shards, or pauses and returns to `main` if `P1-plan` or parallel shards are triggered.
+       - **Never inject your own reasoning or defense into a `reviewer` brief.**
      - If `ACTOR` is `script`: run the exact command specified in `BRIEF` (`fixctl verify` and `fixctl publish` automatically run and pass their own gates on success).
    - **`STOP`**: Honor the stop reason (`done`, `architecture_choice`, `stale_base`, `product_question`, `gate_stuck`, `not_reproduced`, `blocked`).
      - On `done`: if a harvest `BRIEF` is present, run `fixctl harvest <TICKET> --promote-checklists` (or delegate to `harvester`), then present the concise PR URL, honest verdict label, and evidence summary to the user.

@@ -59,6 +59,17 @@ CODE_STEPS: tuple[Step, ...] = (
     Step.PUBLISH,
 )
 
+CODE_STEPS_VERIFY_FIRST: tuple[Step, ...] = (
+    Step.INTAKE,
+    Step.REPRO,
+    Step.DIAGNOSE,
+    Step.SCOPE,
+    Step.FIX,
+    Step.VERIFY,
+    Step.REVIEW,
+    Step.PUBLISH,
+)
+
 RESULT_FILES: dict[Step, str] = {
     Step.INTAKE: "preflight.json",
     Step.REPRO: "ac.json",
@@ -75,6 +86,7 @@ ROLE_PROFILES: dict[str, str] = {
     "reproducer": "fixctl-reproducer model=inherit effort=medium",
     "diagnoser": "fixctl-diagnoser model=inherit effort=high",
     "scanner": "fixctl-scanner model=inherit effort=medium",
+    "builder": "fixctl-builder model=inherit effort=high",
     "fixer": "fixctl-fixer model=inherit effort=high",
     "reviewer": "fixctl-reviewer model=inherit effort=high",
     "script": "script",
@@ -82,28 +94,39 @@ ROLE_PROFILES: dict[str, str] = {
 }
 
 
-def steps_for_state(state: TicketState) -> tuple[Step, ...]:
+def steps_for_state(state: TicketState, cfg: FixctlConfig | None = None) -> tuple[Step, ...]:
     if state.tier == Tier.T0:
         if state.conclusion in (Verdict.DUPLICATE, Verdict.WONTFIX):
             return (Step.INTAKE, Step.PUBLISH)
         return T0_STEPS
+    verify_first = bool(cfg is not None and cfg.effective_verify_before_review)
     if state.active_revision:
         track = RevisionTrack(str(state.active_revision.get("effective_track", "proof")))
         if track == RevisionTrack.FULL:
-            return (Step.SCOPE, Step.FIX, Step.REVIEW, Step.VERIFY, Step.PUBLISH)
+            return (
+                (Step.SCOPE, Step.FIX, Step.VERIFY, Step.REVIEW, Step.PUBLISH)
+                if verify_first
+                else (Step.SCOPE, Step.FIX, Step.REVIEW, Step.VERIFY, Step.PUBLISH)
+            )
         if track == RevisionTrack.LITE:
             return (Step.FIX, Step.PUBLISH)
         if track == RevisionTrack.UNIT:
             if state.active_revision.get("no_ai_review"):
                 return (Step.FIX, Step.PUBLISH)
             return (Step.FIX, Step.REVIEW, Step.PUBLISH)
-        return (Step.FIX, Step.REVIEW, Step.VERIFY, Step.PUBLISH)
-    return CODE_STEPS
+        return (
+            (Step.FIX, Step.VERIFY, Step.REVIEW, Step.PUBLISH)
+            if verify_first
+            else (Step.FIX, Step.REVIEW, Step.VERIFY, Step.PUBLISH)
+        )
+    return CODE_STEPS_VERIFY_FIRST if verify_first else CODE_STEPS
 
 
-def missing_prerequisites(state: TicketState, target: Step) -> list[str]:
-    """Return any steps preceding `target` in `steps_for_state(state)` that have not passed."""
-    steps = steps_for_state(state)
+def missing_prerequisites(
+    state: TicketState, target: Step, cfg: FixctlConfig | None = None
+) -> list[str]:
+    """Return any steps preceding `target` in `steps_for_state(state, cfg)` that have not passed."""
+    steps = steps_for_state(state, cfg)
     if target not in steps:
         return [f"step `{target.value}` is not part of active pipeline {[s.value for s in steps]}"]
     missing: list[str] = []
@@ -419,7 +442,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 if g.step not in (Step.DIAGNOSE.value, Step.SCOPE.value, Step.FIX.value)
             ]
 
-        for step in steps_for_state(state):
+        for step in steps_for_state(state, cfg):
             head_req = state.head_sha if step in HEAD_BOUND and state.tier != Tier.T0 else None
             if state.passed_gate(step, head=head_req) is not None:
                 continue
@@ -441,20 +464,43 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 + f"read facts.md first if present; write {result_file}"
             )
 
-            # Warm combined diagnose+scope option (100% backwards-compatible: keeps both gates)
-            if step == Step.DIAGNOSE and cfg.governance.combine_diagnose_scope:
+            # 3-Role Adaptive Warm Builder: independent Reproducer already froze ac.json;
+            # one warm Builder runs diagnose -> scope -> (direct fix if low-risk & unsharded,
+            # or pause for P1-plan / parallel shards when risk escalates).
+            if step == Step.DIAGNOSE and cfg.effective_builder_mode:
+                actor = "builder"
+                action = "build_pipeline"
+                brief = (
+                    f"ticket {state.ticket}; ticket dir {store.dir}; "
+                    f"worktree {state.worktree}; base {state.base_sha}; "
+                    f"read facts.md, preflight.json, and frozen ac.json (never edit ac.json); "
+                    f"1) trace root cause on locked base, write {store.path('diagnosis.json')}, "
+                    f"and run `fixctl done {state.ticket} diagnose` (stop immediately if architecture_choice); "
+                    f"2) in this same warm session, run `fixctl scan {state.ticket}` for sibling sites, "
+                    f"write concise {store.path('scope.json')} (<= {cfg.governance.scope_max_bytes} bytes), "
+                    f"and run `fixctl done {state.ticket} scope`; "
+                    f"3) if `done scope` returns GATE PASS and scope.json has <2 parallel shards, "
+                    f"continue immediately in this session to edit worktree, commit cleanly by file name, "
+                    f"and run `fixctl risk {state.ticket}`, `fixctl related {state.ticket}`, "
+                    f"and `fixctl verify-tests {state.ticket}`; "
+                    f"if `done scope` requests `review_plan` or defines >=2 shards, STOP and return to main."
+                )
+            elif step == Step.DIAGNOSE and cfg.effective_combine_diagnose_scope:
                 brief += (
                     f"; combined warm mode: after root cause and `fixctl scan {state.ticket}`, "
                     f"also write concise {store.path('scope.json')} (<= {cfg.governance.scope_max_bytes} bytes)"
                 )
 
-            # Pre-scope deterministic 2-hop pack so scanner starts with callers + matched checklists
+            # Pre-scope deterministic 2-hop pack so scanner/builder starts with callers + matched checklists
             if (
                 step == Step.SCOPE
                 and not store.path("scope.json").is_file()
                 and state.worktree
                 and Path(state.worktree).is_dir()
             ):
+                if cfg.effective_builder_mode:
+                    actor = "builder"
+                    action = "build_pipeline"
                 try:
                     spack = build_context_pack(
                         store,
@@ -467,6 +513,11 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     brief += f"; read context pack {spack['markdown_file']}"
                 except Exception:
                     pass
+                if cfg.effective_builder_mode:
+                    brief += (
+                        f"; after `fixctl done {state.ticket} scope` returns GATE PASS (and <2 shards), "
+                        f"continue directly to fix, commit, and run risk/related/verify-tests"
+                    )
 
             # Enrich fixer brief: stateless short-context rework pack OR parallel shards OR full context pack
             if step == Step.FIX and state.worktree and Path(state.worktree).is_dir():
@@ -474,22 +525,34 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     is_rework = True
                     action = "rework_fix"
                     session = "fresh"
-                    last_round = max(
-                        (r.round for r in state.reviews if r.kind != ReviewKind.PLAN.value),
-                        default=1,
-                    )
-                    try:
-                        rw_pack = build_rework_pack(store, state, cfg, round_num=last_round)
+                    verify_fails = state.facts.get("verify_failed_reasons") or []
+                    if verify_fails:
+                        vf_summary = "; ".join(str(x) for x in verify_fails[:4])
                         brief = (
                             f"ticket {state.ticket}; ticket dir {store.dir}; "
                             f"worktree {state.worktree}; base {state.base_sha}; "
                             + (f"head {state.head_sha}; " if state.head_sha else "")
-                            + f"FRESH short-context rework session (do not resume bloated prior fixer context); "
-                            f"read rework pack {rw_pack['markdown_file']}; "
-                            f"fix ONLY open findings, commit cleanly, and update {result_file}"
+                            + f"FRESH short-context rework session for pre-review verify failure: {vf_summary}; "
+                            f"read {store.path('verify.json')} and {store.path('ac.json')}; "
+                            f"fix failing ACs, commit cleanly, and run risk/related/verify-tests"
                         )
-                    except Exception:
-                        brief += "; FRESH short-context rework session for open review findings"
+                    else:
+                        last_round = max(
+                            (r.round for r in state.reviews if r.kind != ReviewKind.PLAN.value),
+                            default=1,
+                        )
+                        try:
+                            rw_pack = build_rework_pack(store, state, cfg, round_num=last_round)
+                            brief = (
+                                f"ticket {state.ticket}; ticket dir {store.dir}; "
+                                f"worktree {state.worktree}; base {state.base_sha}; "
+                                + (f"head {state.head_sha}; " if state.head_sha else "")
+                                + f"FRESH short-context rework session (do not resume bloated prior fixer context); "
+                                f"read rework pack {rw_pack['markdown_file']}; "
+                                f"fix ONLY open findings, commit cleanly, and update {result_file}"
+                            )
+                        except Exception:
+                            brief += "; FRESH short-context rework session for open review findings"
                 else:
                     shards = (
                         _valid_scope_shards(store.read_json("scope.json"))
@@ -780,7 +843,7 @@ def run_lint_gate(store: TicketStore, step: Step, cfg: FixctlConfig) -> GateOutc
     """Read-only dry-run gate precheck (zero `state.json` mutation, zero failure counter increment)."""
     state = store.read()
     _sync_worktree_head(state)
-    missing = missing_prerequisites(state, step)
+    missing = missing_prerequisites(state, step, cfg)
     if missing:
         return GateOutcome(
             passed=False,
@@ -811,7 +874,7 @@ def run_done_gate(
             return GateOutcome(passed=True, details={"already_passed": True})
 
         # Enforce strict pipeline ordering: cannot skip prerequisite steps
-        missing = missing_prerequisites(state, step)
+        missing = missing_prerequisites(state, step, cfg)
         if missing:
             return GateOutcome(
                 passed=False,
@@ -857,6 +920,7 @@ def run_done_gate(
                     state.tier = merge_tier(state.tier, Tier.T2)
             elif step == Step.FIX:
                 state.facts.pop("rework_required_from_head", None)
+                state.facts.pop("verify_failed_reasons", None)
                 if outcome.details.get("head_sha"):
                     state.head_sha = str(outcome.details["head_sha"])
                 if outcome.details.get("recommended_tier"):
@@ -900,8 +964,10 @@ def run_done_gate(
             if outcome.next_action == "correct_plan":
                 state.facts["plan_rejected_digest"] = _file_sha(store.path("scope.json"))
             elif outcome.next_action == "rework_fix":
-                # Explicitly reopen Step.FIX for a new head commit and track fix attempt budget
+                # Explicitly reopen Step.FIX for a new head commit and track fix attempt budget.
+                # Also mark review_escalated so adaptive T1 splits into attack + tests on subsequent rounds.
                 state.facts["rework_required_from_head"] = state.head_sha
+                state.facts["review_escalated"] = True
                 state.gates = [
                     g for g in state.gates if not (g.step == Step.FIX.value and g.head == state.head_sha)
                 ]
@@ -922,6 +988,26 @@ def run_done_gate(
                     for g in state.gates
                     if g.step not in (Step.SCOPE.value, Step.FIX.value, Step.REVIEW.value, Step.VERIFY.value)
                 ]
+            elif (
+                step == Step.VERIFY
+                and cfg.effective_verify_before_review
+                and (store.read_json("verify.json").get("head_sha") == state.head_sha)
+            ):
+                # Pre-review deterministic verification failed on current head -> reopen FIX cleanly
+                # so a fresh rework fixer repairs the failing ACs before spending LLM review tokens.
+                state.facts["rework_required_from_head"] = state.head_sha
+                state.facts["verify_failed_reasons"] = list(outcome.reasons)
+                state.gates = [
+                    g for g in state.gates if not (g.step == Step.FIX.value and g.head == state.head_sha)
+                ]
+                fix_reworks = int(state.facts.get("fix_reworks", 0)) + 1
+                state.facts["fix_reworks"] = fix_reworks
+                if fix_reworks > cfg.governance.max_fix_attempts:
+                    state.stop(
+                        StopReason.SECOND_FIX_FAILED,
+                        f"Exceeded max_fix_attempts ({cfg.governance.max_fix_attempts}) during pre-review verify rework.",
+                    )
+                    build_scorecard(store)
             elif outcome.next_action not in ("review_plan", "wait_review", "start_review"):
                 fails = state.increment_failure(step)
                 if fails >= cfg.governance.max_gate_failures:
@@ -1003,6 +1089,7 @@ def resume_ticket(
     *,
     reply_ref: str = "",
     redo_steps: list[Step] | None = None,
+    cfg: FixctlConfig | None = None,
 ) -> dict[str, Any]:
     with store.transaction() as state:
         prev = state.stopped
@@ -1013,7 +1100,7 @@ def resume_ticket(
         reopened: list[str] = []
         if redo_steps:
             targets = {s.value for s in redo_steps}
-            order = [s.value for s in CODE_STEPS]
+            order = [s.value for s in steps_for_state(state, cfg)]
             earliest = min((order.index(t) for t in targets if t in order), default=len(order))
             cascade = set(order[earliest:])
             state.gates = [g for g in state.gates if g.step not in cascade]

@@ -10,8 +10,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fixctl.core.config import load_config
-from fixctl.core.git_ops import current_head
+from fixctl.core.config import FixctlConfig, load_config, strip_dot_slash
+from fixctl.core.engine import missing_prerequisites
+from fixctl.core.git_ops import current_head, is_production_file
+from fixctl.core.models import Step, Tier
 from fixctl.core.seals import record_file_seal, record_head_seal
 from fixctl.core.state import TicketStore, utc_now
 
@@ -730,9 +732,9 @@ def _is_reviewer_agent(agent_type: str) -> bool:
 
 
 def _is_fixer_agent(agent_type: str) -> bool:
-    if agent_type == "fix":
+    if agent_type in ("fix", "builder"):
         return True
-    return bool(re.search(r"(?:^|[^a-z0-9])fixer(?:$|[^a-z0-9])", agent_type))
+    return bool(re.search(r"(?:^|[^a-z0-9])(?:fixer|builder)(?:$|[^a-z0-9])", agent_type))
 
 
 def _is_in_tickets_root(raw_path: str, tickets_root: Path | None) -> bool:
@@ -748,12 +750,63 @@ def _is_in_tickets_root(raw_path: str, tickets_root: Path | None) -> bool:
     return ".fixctl" in p.parts
 
 
-def _safe_load_config(repo_root: Path | None) -> tuple[str, Path | None]:
+def _safe_load_full_config(repo_root: Path | None) -> FixctlConfig | None:
     try:
-        cfg = load_config(repo_root)
-        return cfg.default_branch, cfg.tickets_root
+        return load_config(repo_root)
     except Exception:
+        return None
+
+
+def _check_worktree_write_gate(target_path: Path, cfg: FixctlConfig | None) -> str | None:
+    """Enforce state-gated worktree edit permissions so Builder/Diagnoser/Scanner cannot edit code early.
+
+    - Before `repro` passes: block production-file edits in the ticket worktree (test/repro edits allowed).
+    - After `repro` passes and before `FIX` prerequisites (`diagnose`, `scope`, and any required `P1-plan`)
+      pass: block ALL edits inside the ticket worktree until `fixctl done <T> scope` unlocks `FIX`.
+    """
+    if cfg is None:
+        return None
+    wt_root = cfg.worktrees_root.resolve()
+    try:
+        rel_from_wt_root = target_path.relative_to(wt_root)
+    except ValueError:
+        return None
+    if len(rel_from_wt_root.parts) < 2:
+        return None
+    ticket = rel_from_wt_root.parts[0]
+    rel_file = strip_dot_slash("/".join(rel_from_wt_root.parts[1:]))
+    store = TicketStore(ticket, cfg.tickets_root)
+    if not store.exists():
+        return None
+    try:
+        state = store.read()
+    except Exception:
+        return None
+    if state.tier == Tier.T0:
+        return f"Refused editing worktree file `{rel_file}`: ticket {ticket} is classified as T0 (no code fix)."
+
+    missing = missing_prerequisites(state, Step.FIX, cfg)
+    if not missing:
+        return None
+    if Step.REPRO.value in missing:
+        pkg = cfg.package_for_file(rel_file)
+        if is_production_file(rel_file, pkg.test_globs):
+            return (
+                f"Refused editing production file `{rel_file}` before `repro` passes "
+                f"(missing prerequisites: {', '.join(missing)})."
+            )
+        return None
+    return (
+        f"Refused editing worktree file `{rel_file}` before prerequisite gate(s) pass: "
+        f"{', '.join(missing)}. Run `fixctl done {ticket} <step>` to unlock worktree edits."
+    )
+
+
+def _safe_load_config(repo_root: Path | None) -> tuple[str, Path | None]:
+    cfg = _safe_load_full_config(repo_root)
+    if cfg is None:
         return "main", None
+    return cfg.default_branch, cfg.tickets_root
 
 
 def _extract_brief_ticket(brief: str, tickets_root: Path) -> TicketStore | None:
@@ -938,6 +991,9 @@ def handle_hook_event(event: dict[str, Any], repo_root: Path | None = None) -> t
                         2,
                         "Refused editing `review-*.json`: only an independent reviewer subagent may write review files.",
                     )
+                wt_err = _check_worktree_write_gate(p, _safe_load_full_config(repo_root))
+                if wt_err:
+                    return 2, wt_err
         return 0, ""
 
     # 2. SubagentStop -> record Agent Seals (supports Claude Code, Codex, and Antigravity payloads)
