@@ -1,6 +1,6 @@
 # Universal Rules for `fixctl` Agents
 
-These rules apply to the orchestrator (`main`) and every subagent (`reproducer`, `diagnoser`, `scanner`, `fixer`, `reviewer`, `harvester`).
+These rules apply to the orchestrator (`main`) and every subagent (`reproducer`, `diagnoser`, `scanner`, `builder`, `fixer`, `reviewer`, `harvester`).
 
 ## 1. Evidence & Honesty
 - Cite code facts on locked `base` using `file:line@sha`. Every citation is verified against Git by `fixctl done diagnose` and `fixctl done scope`.
