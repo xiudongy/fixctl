@@ -42,14 +42,16 @@ Drive the ticket autonomously by looping `fixctl next` until `STOP`:
    fixctl next <TICKET>
    ```
 2. Inspect the output:
-   - **`STEP` / `ACTOR` / `TIER` / `BRIEF`** (and optional **`PARALLEL TASKS`**): Execute or delegate the step.
-     - If `PARALLEL TASKS` lists multiple ready subagent tasks (e.g., `R1-attack` + `R1-tests`), launch **all** listed subagents concurrently in the same turn using each task's exact `BRIEF`.
+   - **`STEP` / `ACTOR` / `TIER` / `SESSION` / `BRIEF`** (and optional **`PARALLEL TASKS`**): Execute or delegate the step.
+     - **Stateless short-context rule**: whenever `SESSION: fresh` appears (such as `ACTION: rework_fix`, `ACTION: parallel_fix`, or `ACTION: review_code`), launch a **brand-new** subagent with ONLY the compact pack cited in `BRIEF` (`rework-pack-R<n>.md`, `context-pack-fix-<shard>.md`, or `context-pack-R<n>.md`). Do **not** resume a bloated prior subagent session.
+     - If `PARALLEL TASKS` lists multiple ready subagent tasks (e.g., `R1-attack` + `R1-tests`, or disjoint `fix` shards), launch **all** listed subagents concurrently in the same turn using each task's exact `BRIEF` and `AGENT` profile.
      - If `ACTOR` is `main`: perform the step and write the exact `RESULT FILE`.
      - If `ACTOR` names a subagent (`reproducer`, `diagnoser`, `scanner`, `fixer`, `reviewer`, `harvester`): launch that isolated role (`fixctl-<role>`) with the exact `BRIEF` from `fixctl next`. **Never inject your own reasoning or defense into a `reviewer` brief.**
      - If `ACTOR` is `script`: run the exact command specified in `BRIEF` (`fixctl verify` and `fixctl publish` automatically run and pass their own gates on success).
    - **`STOP`**: Honor the stop reason (`done`, `architecture_choice`, `stale_base`, `product_question`, `gate_stuck`, `not_reproduced`, `blocked`).
      - On `done`: if a harvest `BRIEF` is present, run `fixctl harvest <TICKET> --promote-checklists` (or delegate to `harvester`), then present the concise PR URL, honest verdict label, and evidence summary to the user.
-     - On `architecture_choice` / `stale_base` / other human-decision stops: present the clear options (Option A vs Option B, or drifted commits) and exact reply command (`/fixctl accept ...`, `/fixctl decide ...`, or `/fixctl revise ...`), then stop cleanly.
+     - On `stale_base`: offer `fixctl rebase <TICKET>` (re-anchors `base_sha` cleanly without upstream diff bloat) or `--allow-drift` to the user and wait for their choice.
+     - On `architecture_choice` / other human-decision stops: present the clear options (Option A vs Option B) and exact reply command (`/fixctl accept ...`, `/fixctl decide ...`, or `/fixctl revise ...`), then stop cleanly.
    - **`ERROR`**: Do not guess or bypass the error. Report it and stop cleanly.
 3. For agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`), pre-check format with `fixctl lint <TICKET> <STEP>` (dry-run, zero failure penalty) if needed, then validate via the deterministic gate:
    ```sh
@@ -60,7 +62,7 @@ Drive the ticket autonomously by looping `fixctl next` until `STOP`:
 4. If `GATE PASS`, return to step 1 (`fixctl next <TICKET>`).
 5. If `GATE FAIL`, read every failure reason:
    - Fix the underlying defect or artifact (never edit `state.json` or tamper with `review-*.json` / frozen `ac.json`).
-   - If `GATE NEXT` says `rework_fix`, delegate to `fixer` for a new commit on the ticket worktree.
+   - If `GATE NEXT` says `rework_fix`, call `fixctl next <TICKET>` to generate `rework-pack-R<n>.md` and launch a **fresh** short-context `fixer` subagent for a new commit on the ticket worktree.
    - Repeat step 3 until `GATE PASS` or a `STOP` is issued.
 
 ## Human Authority Boundaries & Feature Triage

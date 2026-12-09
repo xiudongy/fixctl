@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from fixctl.core.privacy import scan_privacy
 from fixctl.core.state import TicketStore, utc_now
 
 VALID_KINDS = frozenset({"fact", "shape", "gap"})
@@ -67,16 +68,19 @@ def collect_harvest(store: TicketStore) -> dict[str, Any]:
             if sev not in ("critical", "high", "medium"):
                 continue
             fpath = str(f.get("file") or f.get("location") or "").split(":", 1)[0].strip()
-            title = str(f.get("title", "")).strip()
+            title = str(f.get("title") or f.get("summary") or "").strip()
             if not title:
                 continue
             summary = f"[{fpath}] {title}" if fpath else title
+            if scan_privacy(summary):
+                continue
             if summary in seen_patterns:
                 continue
             seen_patterns.add(summary)
             candidates.append(
                 {
                     "kind": "shape",
+                    "severity": sev,
                     "summary": summary[:200],
                     "file": fpath,
                     "source": rev.file,
@@ -109,6 +113,11 @@ def promote_checklists(store: TicketStore, checklists_root: Path, *, max_lines: 
         stem = re.sub(r"[^a-z0-9_-]+", "-", Path(fpath).stem.lower()).strip("-") or "general"
         by_domain.setdefault(stem, []).append((fpath, summary))
 
+    risk_data = store.read_json("risk.json")
+    risk_triggers = sorted(
+        {str(t).strip().lower() for t in (risk_data.get("triggers") or []) if str(t).strip()}
+    ) if isinstance(risk_data, dict) else []
+
     written: list[str] = []
     if not by_domain:
         return written
@@ -118,12 +127,14 @@ def promote_checklists(store: TicketStore, checklists_root: Path, *, max_lines: 
         existing_lines = md.read_text(encoding="utf-8", errors="replace").splitlines() if md.is_file() else []
         if not existing_lines:
             globs = sorted({f"**/{Path(fp).name}" for fp, _ in entries})
-            existing_lines = [
-                f"<!-- globs: {', '.join(globs)} -->",
-                f"# Checklist: {stem}",
-            ]
+            existing_lines = [f"<!-- globs: {', '.join(globs)} -->"]
+            if risk_triggers:
+                existing_lines.append(f"<!-- risk_triggers: {', '.join(risk_triggers[:6])} -->")
+            existing_lines.append(f"# Checklist: {stem}")
         existing_set = {ln.strip() for ln in existing_lines}
         for _, summary in entries:
+            if scan_privacy(summary):
+                continue
             bullet = f"- {summary}"
             if bullet not in existing_set and len(existing_lines) < max_lines:
                 existing_lines.append(bullet)

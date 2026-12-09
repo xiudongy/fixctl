@@ -130,6 +130,7 @@ class NextInstruction:
     detail: str = ""
     review_id: str = ""
     action: str = ""
+    session: str = ""  # "" | "fresh" (instructs orchestrator to spawn a fresh short-context worker)
     parallel_tasks: tuple[dict[str, Any], ...] = ()
 
     def format_text(self) -> str:
@@ -153,6 +154,8 @@ class NextInstruction:
         ]
         if self.action:
             lines.append(f"ACTION: {self.action}")
+        if self.session:
+            lines.append(f"SESSION: {self.session}")
         if self.review_id:
             lines.append(f"REVIEW ID: {self.review_id}")
         if self.step_file:
@@ -168,8 +171,9 @@ class NextInstruction:
             lines.append(f"PARALLEL TASKS ({len(self.parallel_tasks)}):")
             for idx, task in enumerate(self.parallel_tasks, 1):
                 rid = task.get("review_id") or task.get("id") or f"task-{idx}"
+                sess = f" | SESSION={task['session']}" if task.get("session") else ""
                 lines.append(
-                    f"  [{idx}] {rid} | ACTOR={task.get('actor', '')} | RESULT={task.get('result_file', '')} | AGENT={task.get('agent_line', '')}"
+                    f"  [{idx}] {rid} | ACTOR={task.get('actor', '')} | RESULT={task.get('result_file', '')} | AGENT={task.get('agent_line', '')}{sess}"
                 )
                 lines.append(f"      BRIEF: {task.get('brief', '')}")
         return "\n".join(lines) + "\n"

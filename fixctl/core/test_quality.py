@@ -586,13 +586,18 @@ def run_test_quality(
                 }
             )
 
-        # 2. Base fast-fail / deadlock / tautology check
+        # 2. Base fast-fail / deadlock / tautology check (only meaningful when production code changed;
+        # a test-only fix overlaid onto unchanged base production code is identical to head!)
         base_deadlocked = False
         base_tautology = False
         base_failed_fast = False
         base_wt = tmp / "base-wt"
-        added_base = run_git(cfg.repo_root, "worktree", "add", "--detach", str(base_wt), base_sha)
-        if added_base.code == 0:
+        added_base = (
+            run_git(cfg.repo_root, "worktree", "add", "--detach", str(base_wt), base_sha)
+            if prod_files
+            else None
+        )
+        if added_base is not None and added_base.code == 0:
             try:
                 if cfg.worktree_setup_cmd:
                     run_worktree_setup(base_wt, cfg.repo_root, cfg.worktree_setup_cmd)

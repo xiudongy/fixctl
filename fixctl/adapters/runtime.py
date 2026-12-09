@@ -134,6 +134,35 @@ def _merge_hooks_config(settings_path: Path, *, matcher: str, include_env: bool 
     return settings_path
 
 
+def _merge_agy_hooks_config(hooks_path: Path, *, matcher: str) -> Path:
+    """Write Antigravity's named-hook `hooks.json` schema (`{"fixctl": {"PreToolUse": [...], "Stop": [...]}}`)."""
+    hooks_path.parent.mkdir(parents=True, exist_ok=True)
+    data = _load_json_strict(hooks_path)
+    data["fixctl"] = {
+        "PreToolUse": [
+            {
+                "matcher": matcher,
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "fixctl hook",
+                        "timeout": 10,
+                    }
+                ],
+            }
+        ],
+        "Stop": [
+            {
+                "type": "command",
+                "command": "fixctl hook",
+                "timeout": 10,
+            }
+        ],
+    }
+    hooks_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return hooks_path
+
+
 def _install_slash_command(dest: Path, *, skill_dir: Path, runtime_name: str) -> Path:
     """Install a `/` slash-command / workflow shim that invokes the installed `fixctl` skill."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -210,10 +239,9 @@ def setup_runtime(runtime: str, repo_root: Path, *, scope: str = "project") -> d
                 skill_dir=skill_dest,
                 runtime_name="Antigravity",
             )
-            hooks_path = _merge_hooks_config(
+            hooks_path = _merge_agy_hooks_config(
                 Path.home() / ".gemini" / "config" / "hooks.json",
                 matcher=agy_matcher,
-                include_env=False,
             )
         else:
             skill_dest = _copy_skill_tree(repo_root.resolve() / ".agents" / "skills" / "fixctl")
@@ -222,10 +250,9 @@ def setup_runtime(runtime: str, repo_root: Path, *, scope: str = "project") -> d
                 skill_dir=skill_dest,
                 runtime_name="Antigravity",
             )
-            hooks_path = _merge_hooks_config(
+            hooks_path = _merge_agy_hooks_config(
                 repo_root.resolve() / ".agents" / "hooks.json",
                 matcher=agy_matcher,
-                include_env=False,
             )
         result["skill_dir"] = str(skill_dest)
         result["slash_command"] = str(slash_cmd)

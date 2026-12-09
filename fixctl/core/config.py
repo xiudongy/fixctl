@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from fixctl.core.models import GovernanceProfile
+from fixctl.core.models import GovernanceProfile, Tier
 
 CONFIG_FILENAME = ".fixctl.toml"
 
@@ -85,9 +85,11 @@ class GovernanceConfig:
     drift_check: bool = True
     drift_max_commits: int = 0
     parallel_reviews: bool = True
+    parallel_fix_shards: bool = True
     combine_diagnose_scope: bool = False
     risk_gated_plan_review: bool = False
     auto_harvest_on_publish: bool = True
+    require_verify_tests_before_review: bool = False
     verify_tests_timeout_seconds: int = 15
     verify_tests_mutation: bool = True
     micro_mutation_max: int = 8
@@ -99,27 +101,56 @@ class GovernanceConfig:
 class ModelsConfig:
     main: str = "main model=inherit effort=medium"
     reproducer: str = "fixctl-reproducer model=inherit effort=medium"
+    reproducer_high: str = "fixctl-reproducer model=inherit effort=high"
     diagnoser: str = "fixctl-diagnoser model=inherit effort=high"
     scanner: str = "fixctl-scanner model=inherit effort=medium"
     fixer: str = "fixctl-fixer model=inherit effort=high"
+    rework_fixer: str = "fixctl-fixer model=inherit effort=high"
+    fast_fixer: str = "fixctl-fixer model=inherit effort=medium"
     reviewer: str = "fixctl-reviewer model=inherit effort=high"
     tests_reviewer: str = "fixctl-reviewer model=inherit effort=medium"
     delta_reviewer: str = "fixctl-reviewer model=inherit effort=medium"
     harvester: str = "fixctl-harvester model=inherit effort=low"
 
-    def for_role(self, actor: str, *, delta: bool = False, review_kind: str = "") -> str:
+    def for_role(
+        self,
+        actor: str,
+        *,
+        tier: Tier = Tier.T1,
+        delta: bool = False,
+        review_kind: str = "",
+        high_risk: bool = False,
+        failed_attempts: int = 0,
+        rework: bool = False,
+        shard_tier: str = "",
+    ) -> str:
+        """Select model/effort profile by role, ticket risk tier, and failure escalation.
+
+        Quality-critical judgment nodes (`diagnoser`, T2+/retried `reproducer`, core/rework `fixer`,
+        full `attack` review, and high-risk/T3 `delta` reviews) stay on high reasoning profiles.
+        """
         if actor == "reviewer":
-            if delta:
-                return self.delta_reviewer
             if review_kind == "tests":
-                return self.tests_reviewer
+                return self.reviewer if failed_attempts > 0 else self.tests_reviewer
+            if delta:
+                if high_risk or tier == Tier.T3 or failed_attempts > 0:
+                    return self.reviewer
+                return self.delta_reviewer
             return self.reviewer
+        if actor == "reproducer":
+            if tier in (Tier.T2, Tier.T3) or high_risk or failed_attempts > 0:
+                return self.reproducer_high
+            return self.reproducer
+        if actor == "fixer":
+            if rework:
+                return self.rework_fixer
+            if shard_tier.strip().lower() in ("medium", "fast", "low") and not high_risk and failed_attempts == 0:
+                return self.fast_fixer
+            return self.fixer
         return {
             "main": self.main,
-            "reproducer": self.reproducer,
             "diagnoser": self.diagnoser,
             "scanner": self.scanner,
-            "fixer": self.fixer,
             "harvester": self.harvester,
             "script": "script",
         }.get(actor, actor)
@@ -130,6 +161,7 @@ class TrackerConfig:
     provider: str = "github"  # "github" | "local" | "linear"
     repo: str = ""
     team: str = ""
+    gh_user: str = ""
     close_issue_on_merge: bool = True
     close_t0_issue: str = "off"  # "off" | "fixed_on_main" | "all"
 
@@ -138,6 +170,7 @@ class TrackerConfig:
 class ForgeConfig:
     provider: str = "github"  # "github" | "local" | "gitlab"
     repo: str = ""
+    gh_user: str = ""
     draft_pr: bool = True
     auto_merge: str = "off"  # "off" | "github-auto" | "merge"
     merge_method: str = "squash"  # "squash" | "merge" | "rebase"
@@ -352,12 +385,14 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             provider=str(tracker_raw.get("provider", "github")),
             repo=tracker_repo,
             team=str(tracker_raw.get("team", "")),
+            gh_user=str(tracker_raw.get("gh_user", "") or forge_raw.get("gh_user", "")),
             close_issue_on_merge=bool(tracker_raw.get("close_issue_on_merge", True)),
             close_t0_issue=close_t0_issue,
         ),
         forge=ForgeConfig(
             provider=str(forge_raw.get("provider", "github")),
             repo=forge_repo,
+            gh_user=str(forge_raw.get("gh_user", "") or tracker_raw.get("gh_user", "")),
             draft_pr=bool(forge_raw.get("draft_pr", True)),
             auto_merge=auto_merge,
             merge_method=merge_method,
@@ -390,9 +425,11 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             drift_check=bool(gov_raw.get("drift_check", True)),
             drift_max_commits=int(gov_raw.get("drift_max_commits", 0)),
             parallel_reviews=bool(gov_raw.get("parallel_reviews", True)),
+            parallel_fix_shards=bool(gov_raw.get("parallel_fix_shards", True)),
             combine_diagnose_scope=bool(gov_raw.get("combine_diagnose_scope", False)),
             risk_gated_plan_review=bool(gov_raw.get("risk_gated_plan_review", False)),
             auto_harvest_on_publish=bool(gov_raw.get("auto_harvest_on_publish", True)),
+            require_verify_tests_before_review=bool(gov_raw.get("require_verify_tests_before_review", False)),
             verify_tests_timeout_seconds=int(gov_raw.get("verify_tests_timeout_seconds", 15)),
             verify_tests_mutation=bool(gov_raw.get("verify_tests_mutation", True)),
             micro_mutation_max=int(gov_raw.get("micro_mutation_max", 8)),
@@ -402,9 +439,12 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
         models=ModelsConfig(
             main=str(models_raw.get("main", ModelsConfig.main)),
             reproducer=str(models_raw.get("reproducer", ModelsConfig.reproducer)),
+            reproducer_high=str(models_raw.get("reproducer_high", ModelsConfig.reproducer_high)),
             diagnoser=str(models_raw.get("diagnoser", ModelsConfig.diagnoser)),
             scanner=str(models_raw.get("scanner", ModelsConfig.scanner)),
             fixer=str(models_raw.get("fixer", ModelsConfig.fixer)),
+            rework_fixer=str(models_raw.get("rework_fixer", ModelsConfig.rework_fixer)),
+            fast_fixer=str(models_raw.get("fast_fixer", ModelsConfig.fast_fixer)),
             reviewer=str(models_raw.get("reviewer", ModelsConfig.reviewer)),
             tests_reviewer=str(models_raw.get("tests_reviewer", ModelsConfig.tests_reviewer)),
             delta_reviewer=str(models_raw.get("delta_reviewer", ModelsConfig.delta_reviewer)),

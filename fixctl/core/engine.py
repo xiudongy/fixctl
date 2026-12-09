@@ -5,11 +5,19 @@ from __future__ import annotations
 import difflib
 import hashlib
 import os
+import subprocess
+import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from fixctl.adapters.tracker import resolve_gh_env
 from fixctl.core.config import FixctlConfig, strip_dot_slash
-from fixctl.core.context_pack import build_context_pack
+from fixctl.core.context_pack import (
+    build_context_pack,
+    build_rework_pack,
+    build_shard_context_pack,
+)
 from fixctl.core.gates import GATES, merge_tier, plan_review_required, required_review_kinds
 from fixctl.core.git_ops import (
     changed_files,
@@ -17,6 +25,7 @@ from fixctl.core.git_ops import (
     file_exists_at_sha,
     is_dirty,
     lines_touched_near,
+    rebase_worktree,
     resolve_ref,
     run_git,
 )
@@ -323,6 +332,46 @@ def _ensure_code_review_issues(
     return issued
 
 
+def _is_high_risk_ticket(store: TicketStore, state: TicketState) -> bool:
+    """Return True if the ticket is T3, has risk triggers in `risk.json`, or had high/critical findings."""
+    if state.tier == Tier.T3:
+        return True
+    risk = store.read_json("risk.json")
+    if isinstance(risk, dict) and risk.get("triggers"):
+        return True
+    for rev in state.reviews:
+        if rev.kind == ReviewKind.PLAN.value:
+            continue
+        rdata = store.read_json(rev.file)
+        for f in rdata.get("findings") or []:
+            if isinstance(f, dict) and str(f.get("severity", "")).lower() in ("critical", "high"):
+                return True
+    return False
+
+
+def _valid_scope_shards(scope: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return disjoint parallel fix shards declared in `scope.json` (empty unless >= 2 valid shards)."""
+    raw = scope.get("shards")
+    if not isinstance(raw, list) or len(raw) < 2:
+        return []
+    seen_ids: set[str] = set()
+    seen_files: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return []
+        sid = str(item.get("id", "")).strip()
+        sfiles = [strip_dot_slash(str(f).strip()) for f in (item.get("files") or []) if str(f).strip()]
+        if not sid or sid in seen_ids or not sfiles:
+            return []
+        if any(f in seen_files for f in sfiles):
+            return []
+        seen_ids.add(sid)
+        seen_files.update(sfiles)
+        out.append(item)
+    return out
+
+
 def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
     """Determine the exact next step, actor, brief, or STOP instruction."""
     if not store.exists():
@@ -377,10 +426,13 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
 
             actor = STEP_ACTORS[step]
             action = ""
+            session = ""
             review_id = ""
             parallel_tasks: tuple[dict[str, Any], ...] = ()
             use_delta_model = False
             primary_review_kind = ""
+            is_rework = False
+            step_high_risk = _is_high_risk_ticket(store, state)
             result_file = str(store.path(RESULT_FILES[step]))
             brief = (
                 f"ticket {state.ticket}; ticket dir {store.dir}; "
@@ -396,20 +448,115 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     f"also write concise {store.path('scope.json')} (<= {cfg.governance.scope_max_bytes} bytes)"
                 )
 
-            # Enrich fixer brief with deterministic 2-hop context pack + matched domain checklists
-            if step == Step.FIX and state.worktree and Path(state.worktree).is_dir():
+            # Pre-scope deterministic 2-hop pack so scanner starts with callers + matched checklists
+            if (
+                step == Step.SCOPE
+                and not store.path("scope.json").is_file()
+                and state.worktree
+                and Path(state.worktree).is_dir()
+            ):
                 try:
-                    pack_info = build_context_pack(
+                    spack = build_context_pack(
                         store,
                         state,
                         cfg,
-                        out_md="context-pack-fix.md",
-                        out_json="context-pack-fix.json",
+                        out_md="context-pack-scope.md",
+                        out_json="context-pack-scope.json",
                         include_blind_safe_only=False,
                     )
-                    brief += f"; read context pack {pack_info['markdown_file']}"
+                    brief += f"; read context pack {spack['markdown_file']}"
                 except Exception:
                     pass
+
+            # Enrich fixer brief: stateless short-context rework pack OR parallel shards OR full context pack
+            if step == Step.FIX and state.worktree and Path(state.worktree).is_dir():
+                if state.facts.get("rework_required_from_head"):
+                    is_rework = True
+                    action = "rework_fix"
+                    session = "fresh"
+                    last_round = max(
+                        (r.round for r in state.reviews if r.kind != ReviewKind.PLAN.value),
+                        default=1,
+                    )
+                    try:
+                        rw_pack = build_rework_pack(store, state, cfg, round_num=last_round)
+                        brief = (
+                            f"ticket {state.ticket}; ticket dir {store.dir}; "
+                            f"worktree {state.worktree}; base {state.base_sha}; "
+                            + (f"head {state.head_sha}; " if state.head_sha else "")
+                            + f"FRESH short-context rework session (do not resume bloated prior fixer context); "
+                            f"read rework pack {rw_pack['markdown_file']}; "
+                            f"fix ONLY open findings, commit cleanly, and update {result_file}"
+                        )
+                    except Exception:
+                        brief += "; FRESH short-context rework session for open review findings"
+                else:
+                    shards = (
+                        _valid_scope_shards(store.read_json("scope.json"))
+                        if cfg.governance.parallel_fix_shards
+                        else []
+                    )
+                    if len(shards) >= 2:
+                        action = "parallel_fix"
+                        session = "fresh"
+                        shard_tasks: list[dict[str, Any]] = []
+                        for shard in shards:
+                            sid = str(shard.get("id", "shard")).strip()
+                            stier = str(shard.get("tier", "")).strip()
+                            try:
+                                sh_pack = build_shard_context_pack(store, state, cfg, shard, shards)
+                                sh_note = f"; read shard pack {sh_pack['markdown_file']}"
+                            except Exception:
+                                sh_note = ""
+                            owned_str = ", ".join(
+                                strip_dot_slash(str(f)) for f in (shard.get("files") or []) if str(f).strip()
+                            )
+                            sh_brief = (
+                                f"ticket {state.ticket}; shard {sid}; ticket dir {store.dir}; "
+                                f"worktree {state.worktree}; base {state.base_sha}; "
+                                f"edit ONLY owned files [{owned_str}]{sh_note}; "
+                                f"do not touch sibling shard files"
+                            )
+                            shard_tasks.append(
+                                {
+                                    "id": f"fix-{sid}",
+                                    "shard_id": sid,
+                                    "files": [
+                                        strip_dot_slash(str(f))
+                                        for f in (shard.get("files") or [])
+                                        if str(f).strip()
+                                    ],
+                                    "actor": "fixer",
+                                    "session": "fresh",
+                                    "result_file": result_file,
+                                    "brief": sh_brief,
+                                    "agent_line": cfg.models.for_role(
+                                        "fixer",
+                                        tier=state.tier,
+                                        high_risk=step_high_risk,
+                                        failed_attempts=state.failed_attempts(step),
+                                        shard_tier=stier,
+                                    ),
+                                }
+                            )
+                        parallel_tasks = tuple(shard_tasks)
+                        brief = (
+                            f"ticket {state.ticket}; launch {len(shard_tasks)} parallel disjoint fixer shards "
+                            f"(see PARALLEL TASKS), then stage/commit and write {result_file}"
+                        )
+                    else:
+                        try:
+                            pack_info = build_context_pack(
+                                store,
+                                state,
+                                cfg,
+                                out_md="context-pack-fix.md",
+                                out_json="context-pack-fix.json",
+                                include_blind_safe_only=False,
+                            )
+                            brief += f"; read context pack {pack_info['markdown_file']}"
+                        except Exception:
+                            pass
 
             # Scope plan review sub-phase
             if step == Step.SCOPE and store.path("scope.json").is_file() and plan_review_required(cfg, state, store):
@@ -527,6 +674,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                             pass
 
                     use_delta_model = delta_mode == "delta"
+                    review_high_risk = step_high_risk or delta_mode == "expanded_delta"
 
                     def _review_brief(item: ReviewIssue, note: str = pack_note) -> str:
                         return (
@@ -538,20 +686,28 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     target = pending[0]
                     actor = "reviewer"
                     action = "review_code"
+                    session = "fresh"
                     review_id = target.id
                     result_file = str(store.path(target.file))
                     brief = _review_brief(target)
                     primary_review_kind = target.kind
+                    step_high_risk = review_high_risk
                     if cfg.governance.parallel_reviews and len(pending) > 1:
                         parallel_tasks = tuple(
                             {
                                 "review_id": item.id,
                                 "kind": item.kind,
                                 "actor": "reviewer",
+                                "session": "fresh",
                                 "result_file": str(store.path(item.file)),
                                 "brief": _review_brief(item),
                                 "agent_line": cfg.models.for_role(
-                                    "reviewer", delta=use_delta_model, review_kind=item.kind
+                                    "reviewer",
+                                    tier=state.tier,
+                                    delta=use_delta_model,
+                                    review_kind=item.kind,
+                                    high_risk=review_high_risk,
+                                    failed_attempts=state.failed_attempts(step),
                                 ),
                             }
                             for item in pending
@@ -587,11 +743,16 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 brief=brief,
                 agent_line=cfg.models.for_role(
                     actor,
+                    tier=state.tier,
                     delta=use_delta_model,
                     review_kind=primary_review_kind,
+                    high_risk=step_high_risk,
+                    failed_attempts=state.failed_attempts(step),
+                    rework=is_rework,
                 ),
                 review_id=review_id,
                 action=action,
+                session=session,
                 parallel_tasks=parallel_tasks,
             )
 
@@ -862,3 +1023,180 @@ def resume_ticket(
                 state.facts.pop("ac_freeze", None)
             reopened = sorted(cascade)
         return {"ticket": state.ticket, "resumed": True, "reopened_steps": reopened}
+
+
+def rebase_ticket(
+    store: TicketStore,
+    cfg: FixctlConfig,
+    *,
+    onto_ref: str = "",
+    fetch: bool = True,
+) -> dict[str, Any]:
+    """Safely rebase a ticket worktree onto the latest default branch and re-anchor `base_sha`.
+
+    Preserves `original_base_sha` and `rebase_history` in `state.facts` for full auditability,
+    so `risk`, `related`, and `review` inspect ONLY the ticket's own diff rather than upstream drift.
+    Aborts cleanly on conflicts without mutating `state.json`.
+    """
+    state = store.read()
+    wt = Path(state.worktree) if state.worktree else None
+    if wt is None or not wt.is_dir():
+        return {"ok": False, "error": f"worktree missing: {state.worktree!r}", "conflicts": []}
+
+    fetched = False
+    fetch_error = ""
+    if fetch:
+        gh_env = resolve_gh_env(cfg)
+        if gh_env is not None:
+            proc = subprocess.run(
+                ["git", "-c", "core.quotePath=false", "-C", str(cfg.repo_root), "fetch", "origin", "--quiet"],
+                env=gh_env,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=30.0,
+            )
+            fetched = proc.returncode == 0
+            if not fetched:
+                fetch_error = proc.stderr.strip()
+        else:
+            fres = run_git(cfg.repo_root, "fetch", "origin", "--quiet", timeout=30.0)
+            fetched = fres.code == 0
+            if not fetched:
+                fetch_error = fres.stderr.strip()
+
+    ref = onto_ref.strip() or f"origin/{cfg.default_branch}"
+    target_sha = resolve_ref(cfg.repo_root, ref) or resolve_ref(cfg.repo_root, cfg.default_branch)
+    if not target_sha:
+        return {"ok": False, "error": f"cannot resolve rebase target ref {ref!r}", "conflicts": []}
+
+    old_base = state.base_sha
+    old_head = current_head(wt)
+    if target_sha == old_base:
+        return {
+            "ok": True,
+            "rebased": False,
+            "base_sha": old_base,
+            "head_sha": old_head,
+            "target_ref": ref,
+            "fetched": fetched,
+            "fetch_error": fetch_error,
+            "conflicts": [],
+        }
+
+    ok, head_or_err, conflicts = rebase_worktree(wt, target_sha)
+    if not ok:
+        return {
+            "ok": False,
+            "rebased": False,
+            "error": head_or_err,
+            "target_ref": ref,
+            "target_sha": target_sha,
+            "fetched": fetched,
+            "fetch_error": fetch_error,
+            "conflicts": conflicts,
+        }
+
+    new_head = head_or_err
+    with store.transaction() as st:
+        st.facts.setdefault("original_base_sha", old_base)
+        history = st.facts.setdefault("rebase_history", [])
+        if isinstance(history, list):
+            history.append(
+                {
+                    "from_base": old_base,
+                    "to_base": target_sha,
+                    "from_head": old_head,
+                    "to_head": new_head,
+                    "target_ref": ref,
+                    "at": utc_now(),
+                }
+            )
+        st.base_sha = target_sha
+        st.head_sha = new_head
+        if st.stopped and str(st.stopped.get("reason", "")) == StopReason.STALE_BASE.value:
+            st.clear_stop()
+
+    return {
+        "ok": True,
+        "rebased": True,
+        "from_base": old_base,
+        "base_sha": target_sha,
+        "from_head": old_head,
+        "head_sha": new_head,
+        "target_ref": ref,
+        "fetched": fetched,
+        "fetch_error": fetch_error,
+        "conflicts": [],
+    }
+
+
+def _parse_iso_utc(raw: str) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def issue_role_lease(
+    store: TicketStore,
+    role: str,
+    *,
+    session_id: str = "",
+    target_file: str = "",
+    ttl_seconds: int = 1800,
+) -> dict[str, Any]:
+    """Issue a time-bounded runtime-agnostic role lease (e.g., `reviewer` for Antigravity/Codex)."""
+    clean_role = role.strip().lower()
+    if clean_role not in ("reviewer", "fixer", "reproducer", "diagnoser", "scanner", "harvester"):
+        raise ValueError(f"Unsupported lease role: {role!r}")
+    now = datetime.now(UTC).replace(microsecond=0)
+    expires = (now + timedelta(seconds=max(60, int(ttl_seconds)))).isoformat().replace("+00:00", "Z")
+    lease = {
+        "id": f"lease-{uuid.uuid4().hex[:10]}",
+        "role": clean_role,
+        "session_id": session_id.strip(),
+        "file": Path(target_file.strip()).name if target_file.strip() else "",
+        "issued_at": now.isoformat().replace("+00:00", "Z"),
+        "expires_at": expires,
+    }
+    with store.transaction() as st:
+        raw_leases = st.facts.get("role_leases")
+        leases = [x for x in raw_leases if isinstance(x, dict)] if isinstance(raw_leases, list) else []
+        active = [
+            x
+            for x in leases
+            if (_parse_iso_utc(str(x.get("expires_at", ""))) or now) > now
+        ]
+        active.append(lease)
+        st.facts["role_leases"] = active
+    return lease
+
+
+def revoke_role_lease(store: TicketStore, lease_id: str) -> bool:
+    """Revoke an active role lease by ID (or `'all'` to clear all leases)."""
+    with store.transaction() as st:
+        raw_leases = st.facts.get("role_leases")
+        leases = [x for x in raw_leases if isinstance(x, dict)] if isinstance(raw_leases, list) else []
+        if lease_id == "all":
+            had = bool(leases)
+            st.facts["role_leases"] = []
+            return had
+        remaining = [x for x in leases if str(x.get("id", "")) != lease_id]
+        st.facts["role_leases"] = remaining
+        return len(remaining) < len(leases)
+
+
+def list_role_leases(store: TicketStore) -> list[dict[str, Any]]:
+    state = store.read()
+    now = datetime.now(UTC)
+    raw_leases = state.facts.get("role_leases")
+    if not isinstance(raw_leases, list):
+        return []
+    return [
+        x
+        for x in raw_leases
+        if isinstance(x, dict) and (_parse_iso_utc(str(x.get("expires_at", ""))) or now) > now
+    ]

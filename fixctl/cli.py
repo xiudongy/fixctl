@@ -14,15 +14,19 @@ from typing import Any
 from fixctl import __version__
 from fixctl.adapters.runtime import setup_runtime
 from fixctl.adapters.stack import detect_repo_config
-from fixctl.adapters.tracker import get_channel, get_forge, get_tracker
+from fixctl.adapters.tracker import get_channel, get_forge, get_tracker, resolve_gh_env
 from fixctl.adapters.verifier import run_verification
 from fixctl.core.config import CONFIG_FILENAME, FixctlConfig, find_repo_root, load_config, render_config_toml
 from fixctl.core.context_pack import build_context_pack, build_ticket_summary
 from fixctl.core.engine import (
     compute_next,
     escalate_revision,
+    issue_role_lease,
+    list_role_leases,
     missing_prerequisites,
+    rebase_ticket,
     resume_ticket,
+    revoke_role_lease,
     run_done_gate,
     run_lint_gate,
     start_revision,
@@ -151,8 +155,24 @@ def _cmd_intake(args: argparse.Namespace) -> int:
     wt_str = ""
     head_sha = ""
     setup_ran = False
+    duplicate_prs: list[dict[str, Any]] = []
     if not args.t0:
         branch = args.branch or f"fix/{tid.lower()}"
+        if not args.offline and cfg.forge.provider != "local":
+            forge = get_forge(cfg)
+            finder = getattr(forge, "find_duplicate_prs", None)
+            if callable(finder):
+                raw_dups = finder(tid, branch)
+                if isinstance(raw_dups, list):
+                    duplicate_prs = raw_dups
+            if duplicate_prs and getattr(args, "fail_on_duplicate_pr", False):
+                urls = ", ".join(f"#{p['number']} ({p.get('url', '')})" for p in duplicate_prs[:3])
+                print(
+                    f"error: existing open PR(s) found for {tid}: {urls} "
+                    "(reuse/coordinate with existing PR or omit --fail-on-duplicate-pr)",
+                    file=sys.stderr,
+                )
+                return 1
         wt_path = ensure_worktree(
             cfg.repo_root, cfg.worktrees_root / tid, branch, base_sha, force_reset=bool(args.force)
         )
@@ -190,6 +210,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         "branch": branch,
         "worktree": wt_str,
         "worktree_setup_ran": setup_ran,
+        "duplicate_prs": duplicate_prs,
         "packages": [p.name for p in cfg.packages],
         "captured_at": utc_now(),
     }
@@ -206,6 +227,11 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         else:
             print(f"  tier:     T0 ({args.t0})")
         print(f"  dir:      {store.dir}")
+        for pr in duplicate_prs[:5]:
+            print(
+                f"  WARNING: existing open PR #{pr['number']} ({pr.get('branch', '')}): "
+                f"{pr.get('url', '')} — {pr.get('title', '')}"
+            )
         for r in outcome.reasons:
             print(f"  - {r}")
     return 0 if outcome.passed else 1
@@ -235,6 +261,7 @@ def _cmd_next(args: argparse.Namespace) -> int:
                 "actor": instr.actor,
                 "tier": instr.tier.value,
                 "action": instr.action,
+                "session": instr.session,
                 "review_id": instr.review_id,
                 "step_file": instr.step_file,
                 "result_file": instr.result_file,
@@ -522,6 +549,7 @@ def _cmd_drift(args: argparse.Namespace) -> int:
         sorted(watched),
         fetch=bool(args.fetch),
         max_commits_behind=cfg.governance.drift_max_commits,
+        fetch_env=resolve_gh_env(cfg) if args.fetch else None,
     )
     store.write_json("drift.json", res)
     if args.json:
@@ -824,6 +852,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
                 watched,
                 fetch=cfg.forge.provider != "local",
                 max_commits_behind=cfg.governance.drift_max_commits,
+                fetch_env=resolve_gh_env(cfg) if cfg.forge.provider != "local" else None,
             )
             store.write_json("drift.json", drift)
             if drift["drifted"]:
@@ -1136,6 +1165,68 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if not problems else 1
 
 
+def _cmd_rebase(args: argparse.Namespace) -> int:
+    cfg = _load_ctx(args.repo)
+    store = _store(cfg, args.ticket)
+    res = rebase_ticket(store, cfg, onto_ref=args.onto or "", fetch=not args.no_fetch)
+    if args.json:
+        _out_json(res)
+    elif res.get("ok"):
+        if res.get("rebased"):
+            print(
+                f"REBASE OK: {store.ticket} base {str(res.get('from_base', ''))[:10]} -> "
+                f"{str(res.get('base_sha', ''))[:10]} | head -> {str(res.get('head_sha', ''))[:10]}"
+            )
+        else:
+            print(f"REBASE NO-OP: {store.ticket} already at {str(res.get('base_sha', ''))[:10]}")
+    else:
+        print(f"REBASE FAILED: {store.ticket}: {res.get('error', '')}", file=sys.stderr)
+        for cf in res.get("conflicts") or []:
+            print(f"  conflict: {cf}", file=sys.stderr)
+    return 0 if res.get("ok") else 1
+
+
+def _cmd_lease(args: argparse.Namespace) -> int:
+    cfg = _load_ctx(args.repo)
+    store = _store(cfg, args.ticket)
+    if args.list:
+        leases = list_role_leases(store)
+        if args.json:
+            _out_json({"ticket": store.ticket, "leases": leases})
+        else:
+            for item in leases:
+                print(
+                    f"{item.get('id')} role={item.get('role')} file={item.get('file') or '*'} "
+                    f"session={item.get('session_id') or '*'} expires={item.get('expires_at')}"
+                )
+        return 0
+    if args.revoke:
+        removed = revoke_role_lease(store, args.revoke)
+        if args.json:
+            _out_json({"ticket": store.ticket, "revoked": removed, "target": args.revoke})
+        else:
+            print(f"LEASE {'REVOKED' if removed else 'NOT FOUND'}: {args.revoke}")
+        return 0
+    if not args.role:
+        print("error: specify a role (e.g. reviewer), --list, or --revoke <id>", file=sys.stderr)
+        return 2
+    lease = issue_role_lease(
+        store,
+        args.role,
+        session_id=args.session or "",
+        target_file=args.file or "",
+        ttl_seconds=args.ttl,
+    )
+    if args.json:
+        _out_json(lease)
+    else:
+        print(
+            f"LEASE ISSUED: {lease['id']} role={lease['role']} file={lease['file'] or '*'} "
+            f"expires={lease['expires_at']}"
+        )
+    return 0
+
+
 def _cmd_hook(args: argparse.Namespace) -> int:
     root = Path(args.repo).resolve() if args.repo else None
     return run_hook_from_stdin(repo_root=root)
@@ -1163,6 +1254,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_in.add_argument("--branch", default="", help="Explicit fix branch name")
     p_in.add_argument("--offline", action="store_true", help="Skip remote tracker fetch")
     p_in.add_argument("--force", action="store_true", help="Re-initialize an existing ticket or reset branch")
+    p_in.add_argument(
+        "--fail-on-duplicate-pr",
+        action="store_true",
+        help="Fail intake if an open PR already exists for this issue or branch",
+    )
     p_in.add_argument(
         "--t0", choices=[v.value for v in Verdict], default=None, help="Classify as T0 non-code conclusion"
     )
@@ -1240,6 +1336,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_drift.add_argument("--fetch", action="store_true", help="Run `git fetch origin` before checking drift")
     p_drift.add_argument("--json", action="store_true")
     p_drift.set_defaults(func=_cmd_drift)
+
+    p_reb = sub.add_parser(
+        "rebase",
+        help="Safely rebase ticket worktree onto latest default branch and re-anchor base_sha",
+    )
+    p_reb.add_argument("ticket")
+    p_reb.add_argument("--onto", default="", help="Explicit target ref/SHA (default: origin/<default_branch>)")
+    p_reb.add_argument("--no-fetch", action="store_true", help="Skip `git fetch origin` before rebasing")
+    p_reb.add_argument("--json", action="store_true")
+    p_reb.set_defaults(func=_cmd_rebase)
+
+    p_lease = sub.add_parser(
+        "lease",
+        help="Issue, list, or revoke runtime-agnostic subagent role leases (for Antigravity/Codex hooks)",
+    )
+    p_lease.add_argument("ticket")
+    p_lease.add_argument("role", nargs="?", default="", help="Subagent role (reviewer, fixer, ...)")
+    p_lease.add_argument("--session", default="", help="Bind lease to a specific subagent session/conversation ID")
+    p_lease.add_argument("--file", default="", help="Restrict lease to a specific review filename")
+    p_lease.add_argument("--ttl", type=int, default=1800, help="Lease TTL in seconds (default: 1800)")
+    p_lease.add_argument("--list", action="store_true", help="List active leases")
+    p_lease.add_argument("--revoke", default="", help="Revoke a lease ID or 'all'")
+    p_lease.add_argument("--json", action="store_true")
+    p_lease.set_defaults(func=_cmd_lease)
 
     p_vt = sub.add_parser(
         "verify-tests",

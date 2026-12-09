@@ -90,6 +90,39 @@ def detect_github_repo(path: Path) -> str:
     return match.group(1) if match else ""
 
 
+def detect_remote_user(path: Path, remote: str = "origin") -> str:
+    """Extract embedded HTTPS username (e.g. `https://<user>@github.com/...`) if present."""
+    res = run_git(path, "remote", "get-url", remote)
+    if res.code != 0:
+        return ""
+    url = res.stdout.strip()
+    match = re.match(r"^https?://([A-Za-z0-9_.-]+)@[^/\s]+/", url)
+    if not match:
+        return ""
+    user = match.group(1)
+    # Ignore placeholder token usernames
+    if user.lower() in ("git", "x-access-token", "oauth2"):
+        return ""
+    return user
+
+
+def rebase_worktree(worktree: Path, target_sha: str, *, timeout: float = 120.0) -> tuple[bool, str, list[str]]:
+    """Safely rebase `worktree` onto `target_sha`, aborting cleanly on any conflict.
+
+    Returns `(ok, head_or_error, conflicted_files)`.
+    """
+    if is_dirty(worktree):
+        return False, "worktree has uncommitted changes; commit or clean before rebasing", []
+    res = run_git(worktree, "rebase", target_sha, timeout=timeout)
+    if res.code == 0:
+        return True, current_head(worktree), []
+    conf = run_git(worktree, "diff", "--name-only", "--diff-filter=U")
+    conflicts = [ln.strip() for ln in conf.stdout.splitlines() if ln.strip()] if conf.code == 0 else []
+    run_git(worktree, "rebase", "--abort")
+    detail = (res.stderr or res.stdout or "git rebase failed").strip()
+    return False, detail, conflicts
+
+
 EPHEMERAL_CACHE_PREFIXES = (
     ".pytest_cache/",
     ".mypy_cache/",
@@ -284,13 +317,25 @@ def check_branch_drift(
     *,
     fetch: bool = False,
     max_commits_behind: int = 0,
+    fetch_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Check whether `origin/<default_branch>` (or local `<default_branch>`) moved ahead of `base_sha`
     and whether any commits touched `watched_files`."""
     fetched = False
     fetch_error = ""
     if fetch:
-        fres = run_git(repo_root, "fetch", "origin", "--quiet", timeout=30.0)
+        if fetch_env is not None:
+            proc = subprocess.run(
+                ["git", "-c", "core.quotePath=false", "-C", str(repo_root), "fetch", "origin", "--quiet"],
+                env=fetch_env,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=30.0,
+            )
+            fres = CmdResult(proc.returncode, proc.stdout, proc.stderr)
+        else:
+            fres = run_git(repo_root, "fetch", "origin", "--quiet", timeout=30.0)
         if fres.code == 0:
             fetched = True
         else:

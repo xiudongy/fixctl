@@ -6,13 +6,14 @@ import json
 import re
 import shlex
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from fixctl.core.config import load_config
 from fixctl.core.git_ops import current_head
 from fixctl.core.seals import record_file_seal, record_head_seal
-from fixctl.core.state import TicketStore
+from fixctl.core.state import TicketStore, utc_now
 
 SEPARATORS = frozenset({"&&", "||", ";", "|", "|&", "&", "(", ")", "\n"})
 REDIR_OUT_OPS = frozenset({">", ">>", ">|", ">>|", "&>", "&>>", "&>|", ">&", ">>&", "<>"})
@@ -775,15 +776,138 @@ def _extract_review_file(brief: str) -> str | None:
     return Path(m.group(1).strip()).name if m else None
 
 
+def _is_antigravity_payload(payload: dict[str, Any]) -> bool:
+    return "hookEventName" in payload or "toolCall" in payload
+
+
+def _find_fixctl_repo_dir(start: Path | None) -> Path | None:
+    if start is None or not start.exists():
+        return None
+    cur = start.resolve()
+    if cur.is_file():
+        cur = cur.parent
+    for candidate in (cur, *cur.parents):
+        if (candidate / ".fixctl.toml").is_file() or (candidate / ".fixctl").is_dir():
+            return candidate
+        if (candidate / ".git").exists():
+            return None
+    return None
+
+
+def _normalize_hook_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], Path | None]:
+    """Translate Antigravity camelCase protojson payloads into canonical hook fields."""
+    if not _is_antigravity_payload(payload):
+        return payload, None
+    out = dict(payload)
+    out.setdefault("hook_event_name", str(payload.get("hookEventName") or ""))
+    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    if tool_call:
+        out.setdefault("tool_name", str(tool_call.get("name") or ""))
+        if isinstance(tool_call.get("args"), dict):
+            out.setdefault("tool_input", tool_call["args"])
+    if payload.get("conversationId"):
+        out.setdefault("session_id", str(payload["conversationId"]))
+    cwd_raw = payload.get("cwd")
+    if not cwd_raw:
+        ws = payload.get("workspacePaths")
+        if isinstance(ws, list) and ws and isinstance(ws[0], str):
+            cwd_raw = ws[0]
+    cwd_path = Path(cwd_raw) if isinstance(cwd_raw, str) and cwd_raw else None
+    return out, cwd_path
+
+
+def _record_main_session_from_cmd(cmd: str, session_id: str, tickets_root: Path | None) -> None:
+    """Bind the orchestrator's session ID to `state.run` on `fixctl next|done|resume|revise` calls."""
+    if not session_id or tickets_root is None or not tickets_root.is_dir():
+        return
+    m = re.search(r"\bfixctl\b[^\n;|&]*?\b(?:next|done|resume|revise|rebase)\s+([A-Za-z0-9._-]+)", cmd)
+    if not m:
+        return
+    try:
+        store = TicketStore(m.group(1), tickets_root)
+        if not store.exists():
+            return
+        with store.transaction() as st:
+            if st.run is None:
+                st.run = {"id": session_id, "claimed_at": utc_now()}
+    except Exception:
+        return
+
+
+def _session_authorized_for_review_file(
+    review_path: Path, session_id: str, tickets_root: Path | None
+) -> bool:
+    """Runtime-agnostic reviewer authorization for runtimes that omit `agent_type` (e.g. Antigravity).
+
+    Fail-closed: requires a non-empty `session_id` strictly distinct from `state.run.id` (main),
+    plus either an active unexpired `reviewer` lease or an issued, unsealed `ReviewIssue` for `review_path.name`.
+    """
+    if not session_id:
+        return False
+    tdir = review_path.parent
+    if not (tdir / "state.json").is_file():
+        return False
+    if tickets_root is not None:
+        try:
+            if not review_path.resolve().is_relative_to(tickets_root.resolve()):
+                return False
+        except ValueError:
+            return False
+    try:
+        state = TicketStore(tdir.name, tdir.parent).read()
+    except Exception:
+        return False
+
+    main_id = str((state.run or {}).get("id", "")).strip()
+    if main_id and session_id == main_id:
+        return False
+
+    now = datetime.now(UTC)
+    raw_leases = state.facts.get("role_leases")
+    if isinstance(raw_leases, list):
+        for lease in raw_leases:
+            if not isinstance(lease, dict) or str(lease.get("role", "")).lower() != "reviewer":
+                continue
+            exp_raw = str(lease.get("expires_at", ""))
+            try:
+                exp = datetime.fromisoformat(exp_raw.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if exp <= now:
+                continue
+            lease_file = str(lease.get("file", "")).strip()
+            if lease_file and lease_file != review_path.name:
+                continue
+            lease_sid = str(lease.get("session_id", "")).strip()
+            if lease_sid and lease_sid == session_id:
+                return True
+            if not lease_sid and main_id and session_id != main_id:
+                return True
+
+    # Auto-recognize an independent subagent session (`session_id != main_id`) writing its issued, unsealed review
+    if main_id and session_id != main_id:
+        sealed_files = state.seals.get("files") if isinstance(state.seals, dict) else {}
+        if isinstance(sealed_files, dict) and review_path.name in sealed_files:
+            return False
+        if any(r.file == review_path.name for r in state.reviews):
+            return True
+    return False
+
+
 def handle_hook_event(event: dict[str, Any], repo_root: Path | None = None) -> tuple[int, str]:
     """Process a hook JSON payload from Claude Code / Codex / Antigravity.
 
     Returns `(exit_code, stderr_message)`. Exit 2 blocks a tool call or stop; exit 0 allows.
     """
+    event, agy_cwd = _normalize_hook_payload(event)
+    if repo_root is None and agy_cwd is not None:
+        repo_root = _find_fixctl_repo_dir(agy_cwd) or agy_cwd
+
     hook_name = str(event.get("hook_event_name") or event.get("event") or "")
     tool_name = str(event.get("tool_name") or "")
     raw_tool_input = event.get("tool_input")
     tool_input: dict[str, Any] = raw_tool_input if isinstance(raw_tool_input, dict) else {}
+    session_id = str(event.get("session_id") or event.get("conversationId") or event.get("run_id") or "")
 
     # 1. PreToolUse
     if hook_name == "PreToolUse" or (not hook_name and tool_name):
@@ -793,6 +917,7 @@ def handle_hook_event(event: dict[str, Any], repo_root: Path | None = None) -> t
             refusal = check_shell_command(cmd, default_branch=default_branch, tickets_root=tickets_root)
             if refusal:
                 return 2, refusal
+            _record_main_session_from_cmd(cmd, session_id, tickets_root)
         if tool_name in WRITE_TOOLS:
             raw_path = str(
                 tool_input.get("file_path") or tool_input.get("Path") or tool_input.get("TargetFile") or ""
@@ -803,7 +928,12 @@ def handle_hook_event(event: dict[str, Any], repo_root: Path | None = None) -> t
                 if p.name == "state.json" and in_tickets:
                     return 2, "Refused editing `state.json`: only `fixctl` may modify ticket state."
                 agent_type = _extract_agent_type(event, default="main")
-                if re.match(r"^review-.*\.json$", p.name) and in_tickets and not _is_reviewer_agent(agent_type):
+                if (
+                    re.match(r"^review-.*\.json$", p.name)
+                    and in_tickets
+                    and not _is_reviewer_agent(agent_type)
+                    and not _session_authorized_for_review_file(p, session_id, tickets_root)
+                ):
                     return (
                         2,
                         "Refused editing `review-*.json`: only an independent reviewer subagent may write review files.",
@@ -906,6 +1036,16 @@ def handle_hook_event(event: dict[str, Any], repo_root: Path | None = None) -> t
     return 0, ""
 
 
+def _touches_fixctl_payload(tool_name: str, tool_input: dict[str, Any]) -> bool:
+    if tool_name in ("run_command", "Bash", "shell", "exec"):
+        cmd = str(tool_input.get("CommandLine") or tool_input.get("command") or "")
+        return "fixctl" in cmd or ".fixctl" in cmd
+    raw_path = str(
+        tool_input.get("Path") or tool_input.get("file_path") or tool_input.get("TargetFile") or ""
+    )
+    return ".fixctl" in raw_path
+
+
 def run_hook_from_stdin(repo_root: Path | None = None) -> int:
     raw = sys.stdin.read().strip()
     if not raw:
@@ -916,6 +1056,57 @@ def run_hook_from_stdin(repo_root: Path | None = None) -> int:
         return 0
     if not isinstance(payload, dict):
         return 0
+
+    is_agy = _is_antigravity_payload(payload)
+    if is_agy:
+        norm, agy_cwd = _normalize_hook_payload(payload)
+        ev_name = str(norm.get("hook_event_name") or "")
+        fixctl_repo = _find_fixctl_repo_dir(repo_root or agy_cwd)
+        if ev_name == "PreToolUse":
+            tname = str(norm.get("tool_name") or "")
+            raw_targs = norm.get("tool_input")
+            targs: dict[str, Any] = raw_targs if isinstance(raw_targs, dict) else {}
+            if fixctl_repo is None and not _touches_fixctl_payload(tname, targs):
+                print(json.dumps({"decision": "allow"}))
+                return 0
+            code, msg = handle_hook_event(payload, repo_root=fixctl_repo or repo_root or agy_cwd)
+            if code == 2:
+                print(
+                    json.dumps(
+                        {"decision": "deny", "reason": msg or "Blocked by fixctl guardrail."},
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
+            print(json.dumps({"decision": "allow"}))
+            return 0
+        if ev_name == "Stop":
+            # Allow turn handoff when background subagents/tasks are still running (`fullyIdle: false`)
+            # or after a Stop continuation already fired (`continuationActive: true`), per Antigravity hooks spec.
+            if (
+                fixctl_repo is None
+                or payload.get("fullyIdle") is False
+                or payload.get("continuationActive") is True
+            ):
+                print(json.dumps({"decision": ""}))
+                return 0
+            code, msg = handle_hook_event(payload, repo_root=fixctl_repo)
+            if code == 2:
+                print(
+                    json.dumps(
+                        {
+                            "decision": "continue",
+                            "reason": msg or "Active fixctl ticket requires STOP record.",
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
+            print(json.dumps({"decision": ""}))
+            return 0
+        print(json.dumps({"decision": "allow"}))
+        return 0
+
     code, msg = handle_hook_event(payload, repo_root=repo_root)
     if msg:
         print(msg, file=sys.stderr)
