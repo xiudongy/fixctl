@@ -417,7 +417,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             state = store.read()
     rec = run_verification(store, state, cfg, side=args.side)
     gate_outcome = None
-    if args.side == "both" and not missing_prerequisites(state, Step.VERIFY):
+    if args.side == "both" and not missing_prerequisites(state, Step.VERIFY, cfg):
         gate_outcome = run_done_gate(store, Step.VERIFY, cfg, idempotent=False)
 
     if args.json:
@@ -694,7 +694,7 @@ def _cmd_resume(args: argparse.Namespace) -> int:
                 )
                 applied_cmds.append(f"revise:{cmd.target}")
 
-    res = resume_ticket(store, reply_ref=args.reply or "", redo_steps=redo_steps)
+    res = resume_ticket(store, reply_ref=args.reply or "", redo_steps=redo_steps, cfg=cfg)
     res["applied_commands"] = applied_cmds
     if args.json:
         _out_json(res)
@@ -827,7 +827,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     state = store.read()
 
     if not args.dry_run:
-        missing = missing_prerequisites(state, Step.PUBLISH)
+        missing = missing_prerequisites(state, Step.PUBLISH, cfg)
         if missing:
             print(
                 f"error: cannot publish {state.ticket}; prerequisite gate(s) not passed: {', '.join(missing)}",
