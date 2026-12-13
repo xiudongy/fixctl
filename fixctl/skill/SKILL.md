@@ -3,7 +3,7 @@ name: fixctl
 description: >-
   Fix a production bug or handle post-PR review/CI/QA feedback under deterministic
   `fixctl` control-plane gates (intake -> frozen repro -> diagnose -> scope -> fix ->
-  blind review -> base-vs-fix verify -> honest PR publish, plus 4-track revise).
+  independent review and base-vs-fix verification in the scheduled order -> PR publish, plus 4-track revise).
   Invoke via `/fixctl <issue-url | #123 | revise ...>` or whenever the user asks to
   fix a GitHub issue, patch a production defect, or address PR review/QA feedback in
   a repo configured with `.fixctl.toml`.
@@ -19,7 +19,7 @@ Read [rules.md](rules.md) before starting.
 
 ## Session Hygiene & Thin Orchestration (Do First)
 
-- **Fresh or compacted main session**: Running a ticket inside a long, bloated conversation multiplies orchestrator cache reads on every step. Before starting a new ticket in an already-long session, remind the user to start a fresh session or run `/compact` first.
+- **Fresh or compacted main session**: Running a ticket inside a long, bloated conversation multiplies orchestrator cache reads on every step. Use a compact ticket summary and fresh role sessions as needed. Do not interrupt the user for routine context management.
 - **Keep `main` thin**: `main` only orchestrates (`fixctl next`, `fixctl done`, `fixctl summary`, spawning subagents, reporting milestones). Do **not** read large source files, full diffs, or verbose JSON reports directly in `main` — delegate investigation and review to subagents and inspect digests via `fixctl summary <TICKET>`.
 - **Honor `AGENT` model/effort routing**: Every `fixctl next` output includes an `AGENT:` line (e.g. `fixctl-reproducer model=... effort=...`). Explicitly pass the matching model tier when invoking subagents instead of blindly inheriting the heaviest model for every role.
 
@@ -62,7 +62,9 @@ Drive the ticket autonomously by looping `fixctl next` until `STOP`:
      - On `stale_base`: offer `fixctl rebase <TICKET>` (re-anchors `base_sha` cleanly without upstream diff bloat) or `--allow-drift` to the user and wait for their choice.
      - On `architecture_choice` / other human-decision stops: present the clear options (Option A vs Option B) and exact reply command (`/fixctl accept ...`, `/fixctl decide ...`, or `/fixctl revise ...`), then stop cleanly.
    - **`ERROR`**: Do not guess or bypass the error. Report it and stop cleanly.
-3. For agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`), pre-check format with `fixctl lint <TICKET> <STEP>` (dry-run, zero failure penalty) if needed, then validate via the deterministic gate:
+   - While the Reproducer waits for setup, independently map entry points and existing tests read-only. Keep hypotheses out of the Oracle. Wait for frozen ACs before confirming the cause.
+   - During Review, prepare only disposable, isolated resources. Invalidate preparation on input changes. Respect the order from `fixctl next` for formal verification.
+3. For agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`, `evidence`), pre-check format with `fixctl lint <TICKET> <STEP>` (dry-run, zero failure penalty) if needed, then validate via the deterministic gate:
    ```sh
    fixctl done <TICKET> <STEP>
    ```
@@ -72,7 +74,9 @@ Drive the ticket autonomously by looping `fixctl next` until `STOP`:
 5. If `GATE FAIL`, read every failure reason:
    - Fix the underlying defect or artifact (never edit `state.json` or tamper with `review-*.json` / frozen `ac.json`).
    - If `GATE NEXT` says `rework_fix`, call `fixctl next <TICKET>` to generate `rework-pack-R<n>.md` and launch a **fresh** short-context `fixer` subagent for a new commit on the ticket worktree.
-   - Repeat step 3 until `GATE PASS` or a `STOP` is issued.
+   - Retry after correcting an input or observing a real state change. If the same failure repeats, change the diagnostic method. Respect the retry budget.
+   - Use `fixctl summary <TICKET> --failed` or `fixctl summary <TICKET> --ac AC-1` before opening raw logs. Read originals whenever the excerpt is inconclusive.
+   - Report the PR link, outcome, evidence and remaining risk in the user's language. Keep raw logs local.
 
 ## Human Authority Boundaries & Feature Triage
 

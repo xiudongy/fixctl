@@ -8,6 +8,7 @@ from typing import Any
 
 from fixctl.core.acceptance import evaluate_rows, freeze_snapshot, load_acs, verify_freeze
 from fixctl.core.config import FixctlConfig, strip_dot_slash
+from fixctl.core.evidence import evidence_digest, gate_evidence, pilot, proof_error, publication_error
 from fixctl.core.git_ops import (
     current_head,
     file_exists_at_sha,
@@ -156,20 +157,6 @@ def _has_human_acceptance(state: TicketState, item: str) -> bool:
     return False
 
 
-def _check_facts_limits(store: TicketStore, cfg: FixctlConfig) -> list[str]:
-    p = store.path("facts.md")
-    if not p.is_file():
-        return []
-    raw = p.read_bytes()
-    lines = raw.decode("utf-8", errors="replace").splitlines()
-    errs: list[str] = []
-    if len(lines) > cfg.governance.facts_max_lines:
-        errs.append(f"facts.md has {len(lines)} lines (limit {cfg.governance.facts_max_lines})")
-    if len(raw) > cfg.governance.facts_max_bytes:
-        errs.append(f"facts.md is {len(raw)} bytes (limit {cfg.governance.facts_max_bytes})")
-    return errs
-
-
 def _has_human_unproven_decision(state: TicketState, ac_id: str) -> bool:
     for d in reversed(state.decisions):
         if str(d.get("ac", "")).upper() == ac_id.upper() and d.get("limit") == "unproven":
@@ -191,7 +178,6 @@ def gate_intake(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
 
 def gate_repro(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateOutcome:
     reasons: list[str] = []
-    reasons.extend(_check_facts_limits(store, cfg))
 
     if state.tier == Tier.T0:
         if state.conclusion is None:
@@ -585,7 +571,13 @@ def gate_review(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
         return GateOutcome(passed=True, details={"skipped_by_track": True})
 
     head = None if state.tier == Tier.T0 else state.head_sha
-    matching = [r for r in state.reviews if r.head == head and r.kind in {k.value for k in kinds}]
+    matching = [
+        r
+        for r in state.reviews
+        if r.head == head
+        and r.kind in {k.value for k in kinds}
+        and r.round > state.facts.get("superseded_round", 0)
+    ]
     if not matching:
         return GateOutcome(
             passed=False,
@@ -776,6 +768,14 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
             ),
         )
 
+    if any((verify.get(k) or {}).get("ran") is False for k in ("base", "fix")):
+        return GateOutcome(
+            False,
+            ("Verification unavailable. Inspect lifecycle logs before retrying.",),
+            next_action="refresh_proof",
+        )
+    if pilot(state, cfg) and (error := proof_error(store, state, cfg)):
+        return GateOutcome(False, (error,), next_action="refresh_proof")
     base_acs = (verify.get("base") or {}).get("acs") or {}
     fix_acs = (verify.get("fix") or {}).get("acs") or {}
     rows = evaluate_rows(items, base_acs, fix_acs)
@@ -801,6 +801,10 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
                 f"{row.ac.id} ({row.ac.kind}) not met: base={row.base_status}, fix={row.fix_status}"
             )
 
+    if pilot(state, cfg) and not reasons and (verify.get("fix") or {}).get("exit_code") != 0:
+        return GateOutcome(
+            False, ("Fix command exited unsuccessfully despite AC statuses",), next_action="refresh_proof"
+        )
     ci = store.read_json("ci.json")
     if ci and ci.get("head_sha") == state.head_sha and ci.get("status") == "fail":
         reasons.append("CI checks failed on current head")
@@ -808,12 +812,14 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
     return GateOutcome(
         passed=not reasons,
         reasons=tuple(reasons),
-        details={"guard_broken": guard_broken},
+        details={"guard_broken": guard_broken, "evidence_digest": evidence_digest(store)},
     )
 
 
 def gate_publish(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateOutcome:
     reasons: list[str] = []
+    if error := publication_error(store, state, cfg):
+        reasons.append(error)
     extra_dirs = [
         p.resolve_path(cfg.repo_root) for p in cfg.packages if p.resolve_path(cfg.repo_root) != cfg.repo_root
     ]
@@ -847,6 +853,7 @@ GATES = {
     Step.FIX: gate_fix,
     Step.REVIEW: gate_review,
     Step.VERIFY: gate_verify,
+    Step.EVIDENCE: gate_evidence,
     Step.PUBLISH: gate_publish,
 }
 

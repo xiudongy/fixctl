@@ -195,6 +195,11 @@ def test_full_e2e_python_bugfix_and_incremental_revise(
     assert main(["--repo", str(repo), "publish", "GH-418"]) == 0
     assert main(["--repo", str(repo), "done", "GH-418", "publish"]) == 0
 
+    snapshot = store.read_json("scorecard.json")
+    assert snapshot["stopped_reason"] == "done"
+    assert snapshot["first_round_pass"]
+    assert snapshot["engineering_seconds"] is not None
+    assert main(["--repo", str(repo), "scorecard", "--all", "--last", "1", "--timeline"]) == 0
     # 10. Harvest + Scorecard
     assert main(["--repo", str(repo), "harvest", "GH-418"]) == 0
     assert main(["--repo", str(repo), "scorecard", "GH-418"]) == 0

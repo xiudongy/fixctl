@@ -10,6 +10,6 @@
    }
    ```
 2. Author a minimal reproduction (`repro/run.sh` emitting `ac.jsonl` lines, or a failing regression test run via configured `test_cmd`).
-3. Record environment/setup quirks in `facts.md` (<= 60 lines, <= 6 KB).
+3. Record environment/setup quirks in `facts.md` (aim for 60 lines or 6 KB, retain essential details).
 4. Run `fixctl verify <TICKET> --side base` and confirm every active defect AC **FAILS (RED)** on locked `base`.
 5. Run `fixctl done <TICKET> repro` to freeze `ac.json` and check digests.

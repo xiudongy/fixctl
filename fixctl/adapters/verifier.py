@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import os
 import re
 import shlex
+import signal
 import socket
 import subprocess
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +25,9 @@ from fixctl.core.acceptance import (
     parse_ac_jsonl,
 )
 from fixctl.core.config import FixctlConfig
+from fixctl.core.evidence import input_digest, valid_log
 from fixctl.core.git_ops import changed_files, is_test_file, run_git, run_worktree_setup
+from fixctl.core.performance import measure
 from fixctl.core.revise import can_reuse_base_proof
 from fixctl.core.state import TicketState, TicketStore, utc_now
 from fixctl.core.test_parser import parse_test_output
@@ -56,9 +62,7 @@ def _overlay_new_tests(
     candidates: set[str] = set()
     if head_sha and head_sha != base_sha:
         diff_files = changed_files(fix_wt, base_sha, head_sha)
-        has_non_test = any(
-            not is_test_file(rel, cfg.package_for_file(rel).test_globs) for rel in diff_files
-        )
+        has_non_test = any(not is_test_file(rel, cfg.package_for_file(rel).test_globs) for rel in diff_files)
         if not has_non_test:
             return []
         candidates.update(diff_files)
@@ -88,20 +92,29 @@ def _overlay_new_tests(
 
 
 def _run_shell(cmd: str, cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str]:
-    try:
-        proc = subprocess.run(
-            cmd,
-            shell=True,
-            cwd=str(cwd),
-            env=env,
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=timeout,
-        )
-        return proc.returncode, (proc.stdout + ("\n" + proc.stderr if proc.stderr else "")).strip()
-    except subprocess.TimeoutExpired:
-        return 124, f"command timed out after {timeout}s"
+    # On POSIX terminate the command group before cleanup can start a new environment.
+    with subprocess.Popen(
+        cmd,
+        shell=True,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        start_new_session=os.name == "posix",
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            if os.name == "posix":
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+            proc.wait()
+            output = (exc.stdout or b"") + (exc.stderr or b"")
+            return 124, output.decode(errors="replace") + f"\ncommand timed out after {timeout}s"
+        return proc.returncode, (stdout + (b"\n" + stderr if stderr else b"")).decode(errors="replace")
 
 
 def _run_ephemeral_side(
@@ -140,13 +153,35 @@ def _run_ephemeral_side(
         "port": port,
         "torn_down": False,
     }
+    log = store.path(f"logs/{run_id}.log")
+    log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    log.open("x").close()
+    log.chmod(0o600)
+    lifecycle["log"] = log.relative_to(store.dir).as_posix()
+    broken = False
+
+    def logged(stage: str, cmd: str, cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str]:
+        nonlocal broken
+        with measure(store, state, f"{side}.{stage}") as span:
+            code, text = _run_shell(cmd, cwd, env, timeout)
+            span["status"] = f"exit_{code}"
+        if stage in {"test", "guards", "suite"} and (code < 0 or code >= 124):
+            broken = True
+        with log.open("a", encoding="utf-8") as output:
+            output.write(f"--- {stage} exit={code} ---\n{text}\n")
+        return code, text
+
     up_attempted = False
     try:
         if cfg.verifier.mode == "ephemeral" and cfg.verifier.up:
             # Mark attempted BEFORE running `up` so partial failures/timeouts still run `down`!
             up_attempted = True
-            code_up, out_up = _run_shell(
-                _substitute(cfg.verifier.up, placeholders), wt, env, timeout=cfg.verifier.timeout_seconds
+            code_up, out_up = logged(
+                "up",
+                _substitute(cfg.verifier.up, placeholders),
+                wt,
+                env,
+                timeout=cfg.verifier.timeout_seconds,
             )
             lifecycle["up_exit"] = code_up
             if code_up != 0:
@@ -155,14 +190,15 @@ def _run_ephemeral_side(
 
             if cfg.verifier.health:
                 healthy = False
-                for _ in range(max(1, cfg.verifier.health_retries)):
-                    code_h, _ = _run_shell(
-                        _substitute(cfg.verifier.health, placeholders), wt, env, timeout=15
+                for attempt in range(max(1, cfg.verifier.health_retries)):
+                    code_h, _ = logged(
+                        "health", _substitute(cfg.verifier.health, placeholders), wt, env, timeout=15
                     )
                     if code_h == 0:
                         healthy = True
                         break
-                    time.sleep(cfg.verifier.health_interval_seconds)
+                    if attempt + 1 < cfg.verifier.health_retries:
+                        time.sleep(cfg.verifier.health_interval_seconds)
                 lifecycle["healthy"] = healthy
                 if not healthy:
                     return {"ran": False, "lifecycle": lifecycle, "acs": {}, "suite": None}
@@ -174,14 +210,16 @@ def _run_ephemeral_side(
         script_output = ""
 
         if run_script.is_file():
-            script_exit, script_output = _run_shell(
+            script_exit, script_output = logged(
+                "test",
                 f"bash {shlex.quote(str(run_script))}",
                 wt,
                 env,
                 timeout=cfg.verifier.timeout_seconds,
             )
             if guards_script.is_file():
-                g_exit, g_out = _run_shell(
+                g_exit, g_out = logged(
+                    "guards",
                     f"bash {shlex.quote(str(guards_script))}",
                     wt,
                     env,
@@ -208,7 +246,7 @@ def _run_ephemeral_side(
                             "{files}": "",
                         },
                     )
-                    code, out = _run_shell(cmd, pkg_cwd, env, timeout=cfg.verifier.timeout_seconds)
+                    code, out = logged("suite", cmd, pkg_cwd, env, timeout=cfg.verifier.timeout_seconds)
                     junit_target = (
                         (pkg_cwd / pkg.junit_path)
                         if pkg.junit_path and not junit_file.is_file()
@@ -221,7 +259,18 @@ def _run_ephemeral_side(
                 suite_summary = {"packages": pkg_suites, "passed": overall_ok}
                 script_exit = 0 if overall_ok else 1
 
+        if broken:
+            return {
+                "ran": False,
+                "lifecycle": lifecycle,
+                "acs": {},
+                "suite": suite_summary,
+                "error": "verification command unavailable, interrupted or timed out",
+            }
         measured = parse_ac_jsonl(ac_log)
+        if ac_log.is_file():
+            with log.open("ab") as output:
+                output.write(b"\n--- AC observations ---\n" + ac_log.read_bytes())
         if not measured and store.path("ac.json").is_file():
             items, _ = load_acs(store)
             for ac in items:
@@ -252,13 +301,39 @@ def _run_ephemeral_side(
         }
     finally:
         if up_attempted and cfg.verifier.mode == "ephemeral" and cfg.verifier.down:
-            code_down, out_down = _run_shell(
-                _substitute(cfg.verifier.down, placeholders), wt, env, timeout=120
+            code_down, out_down = logged(
+                "down", _substitute(cfg.verifier.down, placeholders), wt, env, timeout=120
             )
             lifecycle["down_exit"] = code_down
             lifecycle["torn_down"] = code_down == 0
             if code_down != 0:
                 lifecycle["down_error"] = out_down[-400:]
+
+
+def _run_side(
+    cfg: FixctlConfig, store: TicketStore, state: TicketState, wt: Path, side: str, ac_log: Path
+) -> dict[str, Any]:
+    with measure(store, state, f"{side}.verify") as span:
+        result = _run_ephemeral_side(cfg, store, state, wt, side, ac_log)
+        lifecycle = result["lifecycle"]
+        if (
+            cfg.verifier.isolated
+            and cfg.verifier.recover_once
+            and os.name == "posix"
+            and lifecycle.get("torn_down")
+            and (lifecycle.get("up_exit") != 0 or lifecycle.get("healthy") is False)
+        ):
+            # Retry startup once, only after our own previous environment has gone away.
+            ac_log.unlink(missing_ok=True)
+            result = _run_ephemeral_side(cfg, store, state, wt, side, ac_log)
+            result["previous_log"] = lifecycle["log"]
+        log = result["lifecycle"]["log"]
+        result["log"] = log
+        with store.path(log).open("rb") as data:
+            result["log_sha256"] = hashlib.file_digest(data, "sha256").hexdigest()
+        if not result["ran"]:
+            span["status"] = "unavailable"
+        return result
 
 
 def run_verification(
@@ -275,12 +350,18 @@ def run_verification(
     s_digest = check_scripts_digest(store)
     prior = store.read_json("verify.json")
 
+    inputs = input_digest(cfg, state)
     can_reuse = can_reuse_base_proof(
         prior,
         base_sha=state.base_sha,
         scripts_digest=s_digest,
         defect_digest=d_digest,
-    ) and (not prior.get("ac_digest") or prior.get("ac_digest") == a_digest)
+    ) and (
+        prior.get("ac_digest") == a_digest
+        and prior.get("input_digest") == inputs
+        and valid_log(store, prior["base"])
+        and (cfg.verifier.mode == "worktree" or bool(cfg.verifier.environment_id))
+    )
 
     fix_wt = Path(state.worktree)
     record: dict[str, Any] = {
@@ -288,6 +369,7 @@ def run_verification(
         "base_sha": state.base_sha,
         "head_sha": state.head_sha,
         "mode": cfg.verifier.mode,
+        "input_digest": inputs,
         "ac_digest": a_digest,
         "defect_digest": d_digest,
         "scripts_digest": s_digest,
@@ -318,15 +400,23 @@ def run_verification(
                             )
                     overlaid = _overlay_new_tests(fix_wt, base_wt, state.base_sha, state.head_sha, cfg)
                     base_log = tmp / "base-ac.jsonl"
-                    base_res = _run_ephemeral_side(cfg, store, state, base_wt, "base", base_log)
+                    if side == "both" and cfg.verifier.isolated and cfg.verifier.parallel_sides:
+                        with ThreadPoolExecutor(max_workers=2) as pool:
+                            pending = pool.submit(
+                                _run_side, cfg, store, state, fix_wt, "fix", tmp / "fix-ac.jsonl"
+                            )
+                            base_res = _run_side(cfg, store, state, base_wt, "base", base_log)
+                            record["fix"] = pending.result()
+                    else:
+                        base_res = _run_side(cfg, store, state, base_wt, "base", base_log)
                     base_res["overlaid_tests"] = overlaid
                     record["base"] = base_res
                 finally:
                     run_git(cfg.repo_root, "worktree", "remove", "--force", str(base_wt))
 
-        if side in ("fix", "both"):
+        if side in ("fix", "both") and record["fix"] is None:
             fix_log = tmp / "fix-ac.jsonl"
-            record["fix"] = _run_ephemeral_side(cfg, store, state, fix_wt, "fix", fix_log)
+            record["fix"] = _run_side(cfg, store, state, fix_wt, "fix", fix_log)
 
     store.write_json("verify.json", record)
     return record

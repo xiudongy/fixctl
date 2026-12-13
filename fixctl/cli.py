@@ -17,7 +17,7 @@ from fixctl.adapters.stack import detect_repo_config
 from fixctl.adapters.tracker import get_channel, get_forge, get_tracker, resolve_gh_env
 from fixctl.adapters.verifier import run_verification
 from fixctl.core.config import CONFIG_FILENAME, FixctlConfig, find_repo_root, load_config, render_config_toml
-from fixctl.core.context_pack import build_context_pack, build_ticket_summary
+from fixctl.core.context_pack import build_context_pack, build_ticket_summary, proof_summary
 from fixctl.core.engine import (
     compute_next,
     escalate_revision,
@@ -31,6 +31,7 @@ from fixctl.core.engine import (
     run_lint_gate,
     start_revision,
 )
+from fixctl.core.evidence import pilot, publication_error
 from fixctl.core.gates import scope_plan_files
 from fixctl.core.git_ops import (
     changed_files,
@@ -42,10 +43,11 @@ from fixctl.core.git_ops import (
     run_git,
     run_worktree_setup,
 )
-from fixctl.core.harvest import aggregate_harvests, collect_harvest, promote_checklists
+from fixctl.core.harvest import aggregate_harvests, collect_harvest, method_hints, promote_checklists
 from fixctl.core.hook import run_hook_from_stdin
 from fixctl.core.label import compute_label
 from fixctl.core.models import RevisionSource, RevisionTrack, Step, StopReason, Tier, Verdict
+from fixctl.core.performance import measure
 from fixctl.core.publish import (
     evaluate_auto_merge_eligibility,
     evaluate_t0_issue_close,
@@ -55,7 +57,7 @@ from fixctl.core.related import run_related_tests
 from fixctl.core.render import PrivacyBlockedError, render_ticket_outputs
 from fixctl.core.risk import analyze_risk
 from fixctl.core.scan import run_pattern_scan
-from fixctl.core.scorecard import aggregate_scorecards, build_scorecard
+from fixctl.core.scorecard import aggregate_scorecards, build_scorecard, cohorts, save_scorecard
 from fixctl.core.seals import seals_enforced
 from fixctl.core.state import TicketStore, normalize_ticket_id, utc_now
 from fixctl.core.test_quality import run_test_quality
@@ -113,6 +115,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         print(f"error: {cfg.repo_root} is not a git repository", file=sys.stderr)
         return 2
 
+    started = utc_now()
     tid = normalize_ticket_id(args.ticket)
     store = _store(cfg, tid)
     if store.exists() and not args.force:
@@ -189,6 +192,16 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         head_sha = current_head(wt_path)
 
     with store.transaction() as state:
+        if not store.exists():
+            state.created_at = started
+        if pilot(state, cfg):
+            state.facts["evidence_required"] = True
+        state.facts.update(
+            profile=cfg.governance.profile.value,
+            verifier=cfg.verifier.mode,
+            cost=cfg.verifier.cost,
+            environment_id=cfg.verifier.environment_id,
+        )
         state.title = title or f"Bugfix {tid}"
         state.issue_ref = args.ticket
         state.base_sha = base_sha
@@ -214,6 +227,13 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         "packages": [p.name for p in cfg.packages],
         "captured_at": utc_now(),
     }
+    if pilot(store.read(), cfg):
+        try:
+            hints = method_hints(store, cfg)
+            if hints:
+                preflight["historical_setup_hints"] = hints
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # Knowledge is optional. Malformed older tickets must not block intake.
     store.write_json("preflight.json", preflight)
     outcome = run_done_gate(store, Step.INTAKE, cfg)
     if args.json:
@@ -306,6 +326,11 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     store = _store(cfg, args.ticket)
     state = store.read()
     digest = build_ticket_summary(store, state, cfg)
+    if args.ac or args.failed:
+        rec = store.read_json("verify.json")
+        digest["proof_head"] = rec.get("head_sha")
+        digest["proof_base"] = rec.get("base_sha")
+        digest["observations"] = proof_summary(store, ac=args.ac, failed=args.failed)
     if args.json:
         _out_json(digest)
     else:
@@ -316,6 +341,11 @@ def _cmd_summary(args: argparse.Namespace) -> int:
             f"  passed={','.join(digest['passed_steps']) or '-'} | "
             f"scope={digest['scope_bytes']}/{digest['scope_limit_bytes']}B"
         )
+        if "observations" in digest:
+            print(f"  verify.json base={digest['proof_base']} head={digest['proof_head']}")
+            for row in digest["observations"]:
+                print(f"  {row['ac']} {row['kind']} base={row['base']} fix={row['fix']} {row['detail']}")
+                print(f"    logs: {', '.join(row['logs']) or 'see verify.json'}")
         if digest["test_quality"]:
             tq = digest["test_quality"]
             print(
@@ -359,6 +389,8 @@ def _cmd_done(args: argparse.Namespace) -> int:
             print(f"  - {r}")
         if outcome.next_action:
             print(f"GATE NEXT: {outcome.next_action}")
+    if not args.json and outcome.details.get("facts_entry"):
+        print("  Long facts preserved. Start with facts-index.md.")
     return 0 if outcome.passed else 1
 
 
@@ -415,6 +447,12 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             with store.transaction() as st:
                 st.head_sha = head
             state = store.read()
+    if (
+        pilot(state, cfg)
+        and args.side != "base"
+        and (missing := missing_prerequisites(state, Step.VERIFY, cfg))
+    ):
+        raise ValueError(f"Verification prerequisites pending: {', '.join(missing)}")
     rec = run_verification(store, state, cfg, side=args.side)
     gate_outcome = None
     if args.side == "both" and not missing_prerequisites(state, Step.VERIFY, cfg):
@@ -432,7 +470,9 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             if isinstance(entry, dict):
                 acs = entry.get("acs") or {}
                 summary = ", ".join(f"{k}={v.get('status')}" for k, v in sorted(acs.items()))
-                print(f"  {s:4s}: exit={entry.get('exit_code')} acs=[{summary}]")
+                print(
+                    f"  {s:4s}: exit={entry.get('exit_code')} acs=[{summary[:240]}] log={entry.get('log', '-')}"
+                )
         if rec.get("reused_base"):
             print("  note: reused verified base-side proof from prior run")
         if gate_outcome is not None:
@@ -442,6 +482,10 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                 print(f"GATE FAIL: {store.ticket} verify")
                 for r in gate_outcome.reasons:
                     print(f"  - {r}")
+    # A single-side lifecycle probe records its outcome, even if startup failed.
+    unavailable = [entry for side in ("base", "fix") if (entry := rec.get(side)) and not entry.get("ran")]
+    if unavailable and (args.side == "both" or any(entry.get("error") for entry in unavailable)):
+        return 1
     return 0 if (gate_outcome is None or gate_outcome.passed) else 1
 
 
@@ -499,7 +543,10 @@ def _cmd_related(args: argparse.Namespace) -> int:
             )
         return 0 if prior.get("passed") else 1
 
-    res = run_related_tests(cfg.repo_root, wt, state.base_sha, head, cfg)
+    state.head_sha = head
+    with measure(store, state, "related") as span:
+        res = run_related_tests(cfg.repo_root, wt, state.base_sha, head, cfg)
+        span["status"] = "ok" if res["passed"] else "failed"
     store.write_json("related.json", res)
     if args.json:
         _out_json(res)
@@ -581,13 +628,15 @@ def _cmd_verify_tests(args: argparse.Namespace) -> int:
             with store.transaction() as st:
                 st.head_sha = head
             state = store.read()
-    res = run_test_quality(
-        store,
-        state,
-        cfg,
-        run_mutation=False if args.no_mutation else None,
-        timeout_seconds=args.timeout if args.timeout else None,
-    )
+    with measure(store, state, "verify-tests") as span:
+        res = run_test_quality(
+            store,
+            state,
+            cfg,
+            run_mutation=False if args.no_mutation else None,
+            timeout_seconds=args.timeout if args.timeout else None,
+        )
+        span["status"] = "ok" if res["passed"] else "failed"
     if args.json:
         _out_json(res)
     else:
@@ -635,7 +684,7 @@ def _cmd_stop(args: argparse.Namespace) -> int:
     reason = StopReason(args.reason.strip().lower())
     with store.transaction() as state:
         state.stop(reason, args.detail or "")
-    build_scorecard(store)
+    save_scorecard(store)
     print(f"STOPPED {store.ticket}: {reason.value}")
     return 0
 
@@ -834,6 +883,9 @@ def _cmd_publish(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+        if error := publication_error(store, state, cfg):
+            print(f"error: {error}. Run fixctl next {state.ticket}", file=sys.stderr)
+            return 1
         if state.tier != Tier.T0 and (not state.head_sha or state.head_sha == state.base_sha):
             print("error: cannot publish code fix with no commit beyond base_sha", file=sys.stderr)
             return 1
@@ -864,7 +916,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
                 with store.transaction() as st:
                     st.facts["publish_drift_blocked_at"] = utc_now()
                     st.stop(StopReason.STALE_BASE, detail)
-                build_scorecard(store)
+                save_scorecard(store)
                 print(f"STOPPED ({StopReason.STALE_BASE.value}): {detail}", file=sys.stderr)
                 for c in drift.get("recent_commits", [])[:5]:
                     print(f"  - {c}", file=sys.stderr)
@@ -920,7 +972,9 @@ def _cmd_publish(args: argparse.Namespace) -> int:
             forge.mark_pr_ready(pr.number)
         pr_url = pr.url
         pr_number = pr.number
-        ci = forge.read_ci(state.head_sha)
+        with measure(store, state, "ci.read") as span:
+            ci = forge.read_ci(state.head_sha)
+            span["status"] = ci.status
         ci_status = ci.status
         store.write_json("ci.json", {"head_sha": ci.head_sha, "status": ci.status, "checks": list(ci.checks)})
 
@@ -941,12 +995,14 @@ def _cmd_publish(args: argparse.Namespace) -> int:
                     merged = mres.merged
             elif cfg.forge.auto_merge == "merge":
                 if cfg.forge.auto_merge_require_ci and cfg.forge.provider != "local":
-                    ci = wait_for_ci(
-                        forge,
-                        state.head_sha,
-                        initial=ci,
-                        timeout_seconds=cfg.forge.auto_merge_ci_timeout_seconds,
-                    )
+                    with measure(store, state, "ci.wait") as span:
+                        ci = wait_for_ci(
+                            forge,
+                            state.head_sha,
+                            initial=ci,
+                            timeout_seconds=cfg.forge.auto_merge_ci_timeout_seconds,
+                        )
+                        span["status"] = ci.status
                     ci_status = ci.status
                     store.write_json(
                         "ci.json", {"head_sha": ci.head_sha, "status": ci.status, "checks": list(ci.checks)}
@@ -1066,8 +1122,10 @@ def _cmd_harvest(args: argparse.Namespace) -> int:
 def _cmd_scorecard(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     if args.all:
-        rows = aggregate_scorecards(cfg.tickets_root)
-        if args.json:
+        rows = aggregate_scorecards(cfg.tickets_root, last=args.last, timeline=args.timeline)
+        if args.cohorts:
+            _out_json(cohorts(rows))
+        elif args.json or args.timeline:
             _out_json(rows)
         else:
             for r in rows:
@@ -1079,7 +1137,9 @@ def _cmd_scorecard(args: argparse.Namespace) -> int:
     if not args.ticket:
         print("error: provide <ticket> or --all", file=sys.stderr)
         return 2
-    card = build_scorecard(_store(cfg, args.ticket))
+    if args.last is not None or args.cohorts:
+        raise ValueError("--last and --cohorts require --all")
+    card = build_scorecard(_store(cfg, args.ticket), timeline=args.timeline)
     _out_json(card)
     return 0
 
@@ -1296,6 +1356,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sum.add_argument("ticket")
     p_sum.add_argument("--json", action="store_true")
+    p_sum.add_argument("--ac", help="Inspect an AC with local evidence paths")
+    p_sum.add_argument("--failed", action="store_true", help="Show unmet ACs only")
     p_sum.set_defaults(func=_cmd_summary)
 
     p_st = sub.add_parser("status", help="Inspect ticket classification, gates, and verdict preview")
@@ -1469,6 +1531,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument("ticket", nargs="?")
     p_sc.add_argument("--all", action="store_true")
     p_sc.add_argument("--json", action="store_true")
+    p_sc.add_argument("--last", type=int, help="Most recently opened tickets with --all")
+    p_sc.add_argument("--timeline", action="store_true", help="Include observed spans and gate history")
+    p_sc.add_argument(
+        "--cohorts",
+        action="store_true",
+        help="Compare completed and unfinished tickets by tier, profile, verifier and cost",
+    )
     p_sc.set_defaults(func=_cmd_scorecard)
 
     p_set = sub.add_parser("setup", help="Install bundled skill pack, subagent roles & guardrail hooks")

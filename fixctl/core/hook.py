@@ -942,6 +942,9 @@ def _session_authorized_for_review_file(
         sealed_files = state.seals.get("files") if isinstance(state.seals, dict) else {}
         if isinstance(sealed_files, dict) and review_path.name in sealed_files:
             return False
+        issued = state.facts.get("issued_evidence", {})
+        if issued.get("head") == state.head_sha and issued.get("file") == review_path.name:
+            return True
         if any(r.file == review_path.name for r in state.reviews):
             return True
     return False
@@ -1058,6 +1061,15 @@ def handle_hook_event(event: dict[str, Any], repo_root: Path | None = None) -> t
                 # Fallback: seal any issued review file present on disk that has no seal yet
                 state = store.read()
                 sealed_files = state.seals.get("files") or {}
+                issued = state.facts.get("issued_evidence", {})
+                name = issued.get("file")
+                if (
+                    name
+                    and issued.get("head") == state.head_sha
+                    and name not in sealed_files
+                    and store.path(name).is_file()
+                ):
+                    record_file_seal(store, name, agent=agent_id)
                 for rev in state.reviews:
                     if rev.file not in sealed_files and store.path(rev.file).is_file():
                         record_file_seal(store, rev.file, agent=agent_id)

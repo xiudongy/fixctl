@@ -1,10 +1,16 @@
 # `fixctl` Production Playbook (12 Real-World Scenarios)
 
-> **Let AI fix production bugs safely: controllable, auditable, trustworthy, tamper-proof, clear human–AI authority, and 10x engineering velocity.**
+> **Let AI fix production bugs safely: controllable, auditable, trustworthy, tamper-proof, clear human–AI authority, and measurable delivery time.**
 >
 > This playbook is the end-to-end operational manual for engineering teams adopting `fixctl` — from a 5-minute solo pilot to regulated core repositories, polyglot monorepos, and full-stack container E2E verification.
 >
 > **Navigation**: [English Playbook (current)](USER-GUIDE.en.md) · [中文实战指南](USER-GUIDE.md) · [English README](../README.md) · [中文 README](../README.zh-CN.md)
+
+
+
+## Adaptive delivery pilot
+
+Keep your existing Issue command. The default stays `standard`. With `profile = "adaptive"`, set verifier cost to `fast` or `expensive` to pilot independent review of actual proof. Risk determines review depth and cost determines order. See [configuration, timing, usage and rollback](ADAPTIVE-DELIVERY.md).
 
 ---
 
@@ -393,7 +399,7 @@ Each `scorecard.json` tracks `first_round_pass`, `rework_count`, `failed_gate_co
 | `state.json` | **`fixctl` only** | Authoritative state, locked SHAs, gate log, AC freeze digests, Agent Seals, waivers/acceptances (write-blocked by hook) |
 | `preflight.json` | `intake` | Issue metadata, locked base ref, worktree path, package list |
 | `ac.json` + `repro/` | `reproducer` | Acceptance criteria & repro scripts (SHA-256 frozen after `repro` gate) |
-| `facts.md` | `reproducer` / `diagnoser` | Crisp operational notes (`<= 60` lines, `<= 6 KB`) |
+| `facts.md` | `reproducer` / `diagnoser` | Operational notes (60 lines or 6 KB suggested, indexed when longer) |
 | `diagnosis.json` | `diagnoser` | Git-verified `file:line@sha` root cause + optional L0 `premise_check` |
 | `scan.json` + `scope.json` | `scanner` | Sibling site scan hits & minimal `fix_plan` |
 | `context-pack-*.md/.json` | `fixctl pack` | 2-hop callers, shared state map, delta expansion & checklists |

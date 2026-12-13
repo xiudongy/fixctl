@@ -15,6 +15,12 @@
 
 </div>
 
+## Adaptive delivery pilot
+
+Keep your existing Issue command. The default stays `standard`. With `profile = "adaptive"`, set verifier cost to `fast` or `expensive` to pilot independent review of actual proof. Risk determines review depth and cost determines order. See [configuration, timing, usage and rollback](docs/ADAPTIVE-DELIVERY.md).
+
+
+
 ---
 
 ## Why `fixctl`?
@@ -33,7 +39,7 @@ Left ungoverned, a coding agent fixing a production bug will happily weaken a fa
 | **Trustworthy** | Blind independent reviewers (`attack` + `tests`) that never read the fixer's rationalization, deterministic test quality & hunk-level mutation auditing (`verify-tests`), pre-publish `STALE_BASE` drift guard, and zero-false-positive secret scanning. |
 | **Tamper-Proof** | SHA-256 frozen acceptance criteria & repro scripts, same-script `base` (RED) vs `fix` (GREEN) proof, cryptographic **Agent Seals** on review files & fixer commits, `PreToolUse` AST shell guardrails, and code-computed verdict labels. |
 | **Clear Human–AI Authority** | AI investigates, patches, and proves in an isolated worktree. Humans exclusively hold red-line authority: `waive`, `accept`, `decide`, `architecture_choice`, and PR merge. Agents literally cannot invoke them. |
-| **10x Velocity** | Zero-friction `/fixctl #418` chat UX, zero interruption to your working tree, parallel blind reviews, deterministic 2-hop & Smart Delta Context Packs, base-proof reuse on `revise`, role-aware model routing, and compounding `.fixctl/checklists/`. |
+| **Delivery efficiency** | Zero-friction `/fixctl #418` chat UX, zero interruption to your working tree, parallel blind reviews, deterministic 2-hop & Smart Delta Context Packs, base-proof reuse on `revise`, role-aware model routing, and compounding `.fixctl/checklists/`. |
 
 ---
 
@@ -197,7 +203,7 @@ Developers **never hand-type control-plane CLI steps**. Invoke `/fixctl` — or 
 
 ---
 
-## Built for 10x Production Velocity
+## Measuring delivery efficiency
 
 Governance shouldn't slow teams down — `fixctl` eliminates the token waste, context thrash, and merge-conflict pain of ungoverned AI runs:
 
