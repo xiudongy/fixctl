@@ -46,6 +46,7 @@ from fixctl.core.harvest import aggregate_harvests, collect_harvest, promote_che
 from fixctl.core.hook import run_hook_from_stdin
 from fixctl.core.label import compute_label
 from fixctl.core.models import RevisionSource, RevisionTrack, Step, StopReason, Tier, Verdict
+from fixctl.core.performance import measure
 from fixctl.core.publish import (
     evaluate_auto_merge_eligibility,
     evaluate_t0_issue_close,
@@ -55,7 +56,7 @@ from fixctl.core.related import run_related_tests
 from fixctl.core.render import PrivacyBlockedError, render_ticket_outputs
 from fixctl.core.risk import analyze_risk
 from fixctl.core.scan import run_pattern_scan
-from fixctl.core.scorecard import aggregate_scorecards, build_scorecard
+from fixctl.core.scorecard import aggregate_scorecards, build_scorecard, save_scorecard
 from fixctl.core.seals import seals_enforced
 from fixctl.core.state import TicketStore, normalize_ticket_id, utc_now
 from fixctl.core.test_quality import run_test_quality
@@ -113,6 +114,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         print(f"error: {cfg.repo_root} is not a git repository", file=sys.stderr)
         return 2
 
+    started = utc_now()
     tid = normalize_ticket_id(args.ticket)
     store = _store(cfg, tid)
     if store.exists() and not args.force:
@@ -189,6 +191,9 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         head_sha = current_head(wt_path)
 
     with store.transaction() as state:
+        if not store.exists():
+            state.created_at = started
+        state.facts.update(profile=cfg.governance.profile.value, verifier=cfg.verifier.mode)
         state.title = title or f"Bugfix {tid}"
         state.issue_ref = args.ticket
         state.base_sha = base_sha
@@ -581,13 +586,15 @@ def _cmd_verify_tests(args: argparse.Namespace) -> int:
             with store.transaction() as st:
                 st.head_sha = head
             state = store.read()
-    res = run_test_quality(
-        store,
-        state,
-        cfg,
-        run_mutation=False if args.no_mutation else None,
-        timeout_seconds=args.timeout if args.timeout else None,
-    )
+    with measure(store, state, "verify-tests") as span:
+        res = run_test_quality(
+            store,
+            state,
+            cfg,
+            run_mutation=False if args.no_mutation else None,
+            timeout_seconds=args.timeout if args.timeout else None,
+        )
+        span["status"] = "ok" if res["passed"] else "failed"
     if args.json:
         _out_json(res)
     else:
@@ -635,7 +642,7 @@ def _cmd_stop(args: argparse.Namespace) -> int:
     reason = StopReason(args.reason.strip().lower())
     with store.transaction() as state:
         state.stop(reason, args.detail or "")
-    build_scorecard(store)
+    save_scorecard(store)
     print(f"STOPPED {store.ticket}: {reason.value}")
     return 0
 
@@ -864,7 +871,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
                 with store.transaction() as st:
                     st.facts["publish_drift_blocked_at"] = utc_now()
                     st.stop(StopReason.STALE_BASE, detail)
-                build_scorecard(store)
+                save_scorecard(store)
                 print(f"STOPPED ({StopReason.STALE_BASE.value}): {detail}", file=sys.stderr)
                 for c in drift.get("recent_commits", [])[:5]:
                     print(f"  - {c}", file=sys.stderr)
@@ -920,7 +927,9 @@ def _cmd_publish(args: argparse.Namespace) -> int:
             forge.mark_pr_ready(pr.number)
         pr_url = pr.url
         pr_number = pr.number
-        ci = forge.read_ci(state.head_sha)
+        with measure(store, state, "ci.read") as span:
+            ci = forge.read_ci(state.head_sha)
+            span["status"] = ci.status
         ci_status = ci.status
         store.write_json("ci.json", {"head_sha": ci.head_sha, "status": ci.status, "checks": list(ci.checks)})
 
@@ -941,12 +950,14 @@ def _cmd_publish(args: argparse.Namespace) -> int:
                     merged = mres.merged
             elif cfg.forge.auto_merge == "merge":
                 if cfg.forge.auto_merge_require_ci and cfg.forge.provider != "local":
-                    ci = wait_for_ci(
-                        forge,
-                        state.head_sha,
-                        initial=ci,
-                        timeout_seconds=cfg.forge.auto_merge_ci_timeout_seconds,
-                    )
+                    with measure(store, state, "ci.wait") as span:
+                        ci = wait_for_ci(
+                            forge,
+                            state.head_sha,
+                            initial=ci,
+                            timeout_seconds=cfg.forge.auto_merge_ci_timeout_seconds,
+                        )
+                        span["status"] = ci.status
                     ci_status = ci.status
                     store.write_json(
                         "ci.json", {"head_sha": ci.head_sha, "status": ci.status, "checks": list(ci.checks)}
@@ -1066,8 +1077,8 @@ def _cmd_harvest(args: argparse.Namespace) -> int:
 def _cmd_scorecard(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     if args.all:
-        rows = aggregate_scorecards(cfg.tickets_root)
-        if args.json:
+        rows = aggregate_scorecards(cfg.tickets_root, last=args.last, timeline=args.timeline)
+        if args.json or args.timeline:
             _out_json(rows)
         else:
             for r in rows:
@@ -1079,7 +1090,9 @@ def _cmd_scorecard(args: argparse.Namespace) -> int:
     if not args.ticket:
         print("error: provide <ticket> or --all", file=sys.stderr)
         return 2
-    card = build_scorecard(_store(cfg, args.ticket))
+    if args.last is not None:
+        raise ValueError("--last requires --all")
+    card = build_scorecard(_store(cfg, args.ticket), timeline=args.timeline)
     _out_json(card)
     return 0
 
@@ -1469,6 +1482,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument("ticket", nargs="?")
     p_sc.add_argument("--all", action="store_true")
     p_sc.add_argument("--json", action="store_true")
+    p_sc.add_argument("--last", type=int, help="Most recently opened tickets with --all")
+    p_sc.add_argument("--timeline", action="store_true", help="Include observed spans and gate history")
     p_sc.set_defaults(func=_cmd_scorecard)
 
     p_set = sub.add_parser("setup", help="Install bundled skill pack, subagent roles & guardrail hooks")

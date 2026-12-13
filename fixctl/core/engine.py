@@ -44,7 +44,7 @@ from fixctl.core.models import (
     Verdict,
 )
 from fixctl.core.revise import assess_revision_delta
-from fixctl.core.scorecard import build_scorecard
+from fixctl.core.scorecard import reporting_transaction
 from fixctl.core.state import GateRecord, ReviewIssue, TicketState, TicketStore, utc_now
 
 T0_STEPS: tuple[Step, ...] = (Step.INTAKE, Step.REPRO, Step.REVIEW, Step.PUBLISH)
@@ -403,7 +403,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
             detail=f"Ticket {store.ticket} does not exist. Run `fixctl intake {store.ticket}` first.",
         )
 
-    with store.transaction() as state:
+    with reporting_transaction(store) as state:
         run_id = os.environ.get("FIXCTL_RUN") or os.environ.get("CLAUDE_SESSION_ID") or ""
         if run_id and state.run is None:
             state.run = {"id": run_id, "claimed_at": utc_now()}
@@ -636,7 +636,6 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                         StopReason.PLAN_REVIEW_LIMIT,
                         f"Plan review limit ({cfg.governance.max_plan_rechecks}) reached; human guidance needed.",
                     )
-                    build_scorecard(store)
                     return NextInstruction(
                         kind="STOP",
                         tier=state.tier,
@@ -694,7 +693,6 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                         StopReason.GATE_STUCK,
                         f"Review round limit ({cfg.governance.max_review_rounds}) exceeded.",
                     )
-                    build_scorecard(store)
                     return NextInstruction(
                         kind="STOP",
                         tier=state.tier,
@@ -826,7 +824,6 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
             closed["head_sha"] = state.head_sha
             state.revisions.append(closed)
             state.active_revision = None
-        build_scorecard(store)
         return NextInstruction(
             kind="STOP",
             tier=state.tier,
@@ -862,7 +859,7 @@ def run_done_gate(
     """Execute the gate for `step`, enforce ordering prerequisites, update `state.json`, and manage budgets."""
     gate_fn = GATES[step]
     run_post_publish_harvest = False
-    with store.transaction() as state:
+    with reporting_transaction(store) as state:
         _sync_worktree_head(state)
 
         head_rec = state.head_sha if step in HEAD_BOUND and state.tier != Tier.T0 else None
@@ -895,6 +892,11 @@ def run_done_gate(
             )
         )
 
+        state.facts.setdefault("delivery_events", []).append({
+            "step": step.value, "at": state.gates[-1].at, "head": state.head_sha,
+            "base": state.base_sha, "revision": (state.active_revision or {}).get("id"),
+            "passed": outcome.passed, "action": outcome.next_action,
+        })
         if outcome.passed:
             state.reset_failure(step)
             if step == Step.REPRO and "ac_freeze" in outcome.details:
@@ -913,7 +915,6 @@ def run_done_gate(
                     f"then `fixctl resume {state.ticket}`."
                 )
                 state.stop(StopReason.ARCHITECTURE_CHOICE, detail)
-                build_scorecard(store)
             elif step == Step.SCOPE:
                 state.facts.pop("plan_rejected_digest", None)
                 if int(outcome.details.get("sibling_sites", 0)) > 0:
@@ -951,6 +952,13 @@ def run_done_gate(
                         # Hard floor triggered: reopen SCOPE so it cannot be silently skipped
                         state.gates = [g for g in state.gates if g.step != Step.SCOPE.value]
             elif step == Step.PUBLISH:
+                reworks = int(state.facts.get("fix_reworks", 0))
+                rounds = {r.round for r in state.reviews if r.kind != ReviewKind.PLAN.value}
+                state.facts.setdefault("first_delivery", {
+                    "at": state.gates[-1].at, "reworks": reworks,
+                    "first_round_pass": rounds == {1} and reworks == 0 and
+                    state.passed_gate(Step.REVIEW, head=head_rec) is not None,
+                })
                 state.stop(StopReason.DONE, "All gates passed and publish is complete.")
                 if state.active_revision:
                     closed = dict(state.active_revision)
@@ -958,7 +966,6 @@ def run_done_gate(
                     closed["head_sha"] = state.head_sha
                     state.revisions.append(closed)
                     state.active_revision = None
-                build_scorecard(store)
                 run_post_publish_harvest = cfg.governance.auto_harvest_on_publish
         else:
             if outcome.next_action == "correct_plan":
@@ -971,6 +978,7 @@ def run_done_gate(
                 state.gates = [
                     g for g in state.gates if not (g.step == Step.FIX.value and g.head == state.head_sha)
                 ]
+                state.facts["delivery_events"][-1]["action"] = "rework_fix"
                 fix_reworks = int(state.facts.get("fix_reworks", 0)) + 1
                 state.facts["fix_reworks"] = fix_reworks
                 if fix_reworks > cfg.governance.max_fix_attempts:
@@ -978,7 +986,6 @@ def run_done_gate(
                         StopReason.SECOND_FIX_FAILED,
                         f"Exceeded max_fix_attempts ({cfg.governance.max_fix_attempts}) during review rework.",
                     )
-                    build_scorecard(store)
             elif step == Step.VERIFY and outcome.details.get("guard_broken") and state.active_revision:
                 # Broken guard AC during revision trips Hard Floor -> escalate to FULL
                 state.active_revision["escalated"] = True
@@ -1000,6 +1007,7 @@ def run_done_gate(
                 state.gates = [
                     g for g in state.gates if not (g.step == Step.FIX.value and g.head == state.head_sha)
                 ]
+                state.facts["delivery_events"][-1]["action"] = "rework_fix"
                 fix_reworks = int(state.facts.get("fix_reworks", 0)) + 1
                 state.facts["fix_reworks"] = fix_reworks
                 if fix_reworks > cfg.governance.max_fix_attempts:
@@ -1007,7 +1015,6 @@ def run_done_gate(
                         StopReason.SECOND_FIX_FAILED,
                         f"Exceeded max_fix_attempts ({cfg.governance.max_fix_attempts}) during pre-review verify rework.",
                     )
-                    build_scorecard(store)
             elif outcome.next_action not in ("review_plan", "wait_review", "start_review"):
                 fails = state.increment_failure(step)
                 if fails >= cfg.governance.max_gate_failures:
@@ -1016,7 +1023,6 @@ def run_done_gate(
                         f"Step `{step.value}` failed {fails} times (limit {cfg.governance.max_gate_failures}): "
                         + "; ".join(outcome.reasons),
                     )
-                    build_scorecard(store)
 
         result_outcome = outcome
 
