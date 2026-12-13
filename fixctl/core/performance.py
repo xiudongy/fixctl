@@ -42,7 +42,6 @@ def measure(store: TicketStore, state: TicketState, name: str) -> Iterator[dict[
 
 
 def _records(store: TicketStore, filename: str) -> Iterator[dict[str, Any]]:
-    seen: set[str] = set()
     try:
         with store.path(filename).open("rb") as stream:
             for raw in stream:
@@ -53,8 +52,7 @@ def _records(store: TicketStore, filename: str) -> Iterator[dict[str, Any]]:
                 if not isinstance(r, dict) or r.get("ticket") != store.ticket:
                     continue
                 key = r.get("id")
-                if isinstance(key, str) and key and key not in seen:
-                    seen.add(key)
+                if isinstance(key, str) and key:
                     yield r
     except OSError:
         return
@@ -65,13 +63,17 @@ def token_usage(store: TicketStore) -> dict[str, Any] | None:
     totals: Counter[str] = Counter()
     roles: Counter[str] = Counter()
     costs: list[int] = []
+    seen: set[str] = set()
     for row in _records(store, "usage.jsonl"):
+        if row["id"] in seen:
+            continue
         values: list[Any] = [row.get(k) for k in ("input", "cached", "output")]
         if not all(type(n) is int and n >= 0 for n in values):
             continue
         inp, cached, out = map(int, values)
         if cached > inp:
             continue
+        seen.add(row["id"])
         role = row.get("role")
         if role not in (
             "main",
@@ -109,7 +111,10 @@ def token_usage(store: TicketStore) -> dict[str, Any] | None:
 def timings(store: TicketStore, timeline: bool) -> dict[str, Any]:
     """Measure interval union. Do not infer blocking time or agent activity from gaps."""
     spans = []
+    seen: set[str] = set()
     for row in _records(store, "timing.jsonl"):
+        if row["id"] in seen:
+            continue
         duration = row.get("seconds")
         if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 0 <= duration < 10**9:
             continue
@@ -120,6 +125,7 @@ def timings(store: TicketStore, timeline: bool) -> dict[str, Any]:
             ts = start.timestamp()
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             continue
+        seen.add(row["id"])
         spans.append((ts, ts + duration, row))
     spans.sort(key=lambda x: x[0])
     end = float("-inf")

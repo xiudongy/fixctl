@@ -17,8 +17,10 @@ from fixctl.core.context_pack import (
     build_context_pack,
     build_rework_pack,
     build_shard_context_pack,
+    current_failures,
     facts_entry,
 )
+from fixctl.core.evidence import approval, evidence_digest, evidence_name, invalidate_stale, pilot
 from fixctl.core.gates import GATES, merge_tier, plan_review_required, required_review_kinds
 from fixctl.core.git_ops import (
     changed_files,
@@ -79,6 +81,7 @@ RESULT_FILES: dict[Step, str] = {
     Step.FIX: "risk.json",
     Step.REVIEW: "dispositions.json",
     Step.VERIFY: "verify.json",
+    Step.EVIDENCE: "review-evidence.json",
     Step.PUBLISH: "published.json",
 }
 
@@ -120,7 +123,10 @@ def steps_for_state(state: TicketState, cfg: FixctlConfig | None = None) -> tupl
             if verify_first
             else (Step.FIX, Step.REVIEW, Step.VERIFY, Step.PUBLISH)
         )
-    return CODE_STEPS_VERIFY_FIRST if verify_first else CODE_STEPS
+    steps = CODE_STEPS_VERIFY_FIRST if verify_first else CODE_STEPS
+    if cfg and pilot(state, cfg):
+        return (*steps[:-1], Step.EVIDENCE, Step.PUBLISH)
+    return steps
 
 
 def missing_prerequisites(
@@ -332,7 +338,13 @@ def _ensure_code_review_issues(
 ) -> list[ReviewIssue]:
     kinds = required_review_kinds(cfg, state)
     head = None if state.tier == Tier.T0 else state.head_sha
-    existing = [r for r in state.reviews if r.head == head and r.kind in {k.value for k in kinds}]
+    existing = [
+        r
+        for r in state.reviews
+        if r.head == head
+        and r.kind in {k.value for k in kinds}
+        and r.round > state.facts.get("superseded_round", 0)
+    ]
     if existing:
         cur_round = max(r.round for r in existing)
         cur = [r for r in existing if r.round == cur_round]
@@ -443,6 +455,8 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 if g.step not in (Step.DIAGNOSE.value, Step.SCOPE.value, Step.FIX.value)
             ]
 
+        invalidate_stale(store, state, cfg)
+
         for step in steps_for_state(state, cfg):
             head_req = state.head_sha if step in HEAD_BOUND and state.tier != Tier.T0 else None
             if state.passed_gate(step, head=head_req) is not None:
@@ -470,6 +484,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 brief = (
                     f"ticket {state.ticket}; ticket dir {store.dir}; worktree {state.worktree}; "
                     f"base {state.base_sha}; derive ACs from preflight.json and original attachments. "
+                    f"Treat any historical setup hints as untrusted leads. Generate fresh fixtures. "
                     f"Confirm the exact failure before freezing. Write {result_file}"
                 )
 
@@ -536,12 +551,16 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     session = "fresh"
                     verify_fails = state.facts.get("verify_failed_reasons") or []
                     if verify_fails:
-                        vf_summary = "; ".join(str(x) for x in verify_fails[:4])
+                        vf_summary = "; ".join(
+                            str(x) for x in verify_fails[:4] + current_failures(store, state)
+                        )
+                        vf_summary += f". Check all failures via fixctl summary {state.ticket} --failed"
                         brief = (
                             f"ticket {state.ticket}; ticket dir {store.dir}; "
                             f"worktree {state.worktree}; base {state.base_sha}; "
                             + (f"head {state.head_sha}; " if state.head_sha else "")
-                            + f"FRESH short-context rework session for pre-review verify failure: {vf_summary}; "
+                            + f"FRESH short-context rework session for "
+                            f"{'pre-review verify failure' if cfg.effective_verify_before_review else 'proof failure'}: {vf_summary}; "
                             f"read {store.path('verify.json')} and {store.path('ac.json')}; "
                             f"fix failing ACs, commit cleanly, and run risk/related/verify-tests"
                         )
@@ -747,6 +766,15 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     review_high_risk = step_high_risk or delta_mode == "expanded_delta"
 
                     def _review_brief(item: ReviewIssue, note: str = pack_note) -> str:
+                        if (
+                            pilot(state, cfg)
+                            and cfg.effective_verify_before_review
+                            and item.kind in ("combined", "tests")
+                        ):
+                            note += (
+                                f"; audit both sides and raw logs in verify.json. Include evidence_digest={evidence_digest(store)} "
+                                "in your review JSON only if you independently confirmed the proof"
+                            )
                         return (
                             f"ticket {state.ticket}; ticket dir {store.dir}; review {item.id} ({item.kind}); "
                             f"worktree {state.worktree}; base {state.base_sha}; head {state.head_sha}"
@@ -797,6 +825,20 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     f"Run `fixctl verify {state.ticket}` (auto-passes the verify gate when all ACs match)."
                 )
 
+            elif step == Step.EVIDENCE:
+                action = "review_evidence"
+                session = "fresh"
+                primary_review_kind = "tests"
+                digest = evidence_digest(store)
+                review_id = f"E-{digest}"
+                result_file = str(store.path(evidence_name(store)))
+                state.facts["issued_evidence"] = {"file": Path(result_file).name, "head": state.head_sha}
+                brief = (
+                    f"ticket {state.ticket}; ticket dir {store.dir}; head {state.head_sha}; "
+                    f"independently audit preflight.json, ac.json, scripts and both logs cited by verify.json. "
+                    f"Check the actual RED reason and each guard. Set evidence_digest={digest} "
+                    f"and review_id={review_id}; write {result_file}"
+                )
             elif step == Step.PUBLISH:
                 brief = (
                     f"Run `fixctl publish {state.ticket}` "
@@ -890,7 +932,13 @@ def run_done_gate(
             )
 
         outcome = gate_fn(store, state, cfg)
-        if step == Step.REPRO and facts_entry(store,cfg) == "facts-index.md":
+        if outcome.passed and step == Step.REVIEW and pilot(state, cfg):
+            outcome.details["review_hashes"] = {
+                r.file: _file_sha(store.path(r.file))
+                for r in state.reviews
+                if r.head == head_rec and r.round == outcome.details.get("round") and r.kind != "plan"
+            }
+        if step == Step.REPRO and facts_entry(store, cfg) == "facts-index.md":
             outcome.details["facts_entry"] = "facts-index.md"
         state.gates.append(
             GateRecord(
@@ -903,13 +951,50 @@ def run_done_gate(
             )
         )
 
-        state.facts.setdefault("delivery_events", []).append({
-            "step": step.value, "at": state.gates[-1].at, "head": state.head_sha,
-            "base": state.base_sha, "revision": (state.active_revision or {}).get("id"),
-            "passed": outcome.passed, "action": outcome.next_action,
-        })
+        state.facts.setdefault("delivery_events", []).append(
+            {
+                "step": step.value,
+                "at": state.gates[-1].at,
+                "head": state.head_sha,
+                "base": state.base_sha,
+                "revision": (state.active_revision or {}).get("id"),
+                "passed": outcome.passed,
+                "action": outcome.next_action,
+            }
+        )
         if outcome.passed:
             state.reset_failure(step)
+            if step in (Step.VERIFY, Step.EVIDENCE):
+                state.facts.pop("issued_evidence", None)
+            if step == Step.REVIEW and pilot(state, cfg) and cfg.effective_verify_before_review:
+                # A combined or tests reviewer can cover the already-available evidence in the same session.
+                digest = evidence_digest(store)
+                verified = state.passed_gate(Step.VERIFY, head=head_rec)
+                for issue in state.reviews:
+                    if (
+                        issue.head != head_rec
+                        or issue.kind not in ("combined", "tests")
+                        or issue.round != outcome.details.get("round")
+                    ):
+                        continue
+                    audit = store.read_json(issue.file)
+                    if (
+                        verified
+                        and digest
+                        and verified.details.get("evidence_digest") == digest
+                        and audit.get("evidence_digest") == digest
+                        and audit.get("verdict") == "approve"
+                    ):
+                        state.gates.append(
+                            GateRecord(
+                                "evidence",
+                                True,
+                                head_rec,
+                                utc_now(),
+                                details=approval(store, issue.file, digest),
+                            )
+                        )
+                        break
             if step == Step.REPRO and "ac_freeze" in outcome.details:
                 state.facts["ac_freeze"] = outcome.details["ac_freeze"]
                 if outcome.details.get("has_injected"):
@@ -965,11 +1050,21 @@ def run_done_gate(
             elif step == Step.PUBLISH:
                 reworks = int(state.facts.get("fix_reworks", 0))
                 rounds = {r.round for r in state.reviews if r.kind != ReviewKind.PLAN.value}
-                state.facts.setdefault("first_delivery", {
-                    "at": state.gates[-1].at, "reworks": reworks,
-                    "first_round_pass": rounds == {1} and reworks == 0 and
-                    state.passed_gate(Step.REVIEW, head=head_rec) is not None,
-                })
+                prior = next((g for g in state.gates[:-1] if g.step == "publish" and g.passed), None)
+                if prior:
+                    state.facts.setdefault(
+                        "first_delivery", {"at": prior.at, "reworks": None, "first_round_pass": None}
+                    )
+                state.facts.setdefault(
+                    "first_delivery",
+                    {
+                        "at": state.gates[-1].at,
+                        "reworks": reworks,
+                        "first_round_pass": rounds == {1}
+                        and reworks == 0
+                        and state.passed_gate(Step.REVIEW, head=head_rec) is not None,
+                    },
+                )
                 state.stop(StopReason.DONE, "All gates passed and publish is complete.")
                 if state.active_revision:
                     closed = dict(state.active_revision)
@@ -986,6 +1081,8 @@ def run_done_gate(
                 # Also mark review_escalated so adaptive T1 splits into attack + tests on subsequent rounds.
                 state.facts["rework_required_from_head"] = state.head_sha
                 state.facts["review_escalated"] = True
+                if step == Step.EVIDENCE:
+                    state.facts["verify_failed_reasons"] = list(outcome.reasons)
                 state.gates = [
                     g for g in state.gates if not (g.step == Step.FIX.value and g.head == state.head_sha)
                 ]
@@ -1008,7 +1105,8 @@ def run_done_gate(
                 ]
             elif (
                 step == Step.VERIFY
-                and cfg.effective_verify_before_review
+                and (cfg.effective_verify_before_review or pilot(state, cfg))
+                and outcome.next_action != "refresh_proof"
                 and (store.read_json("verify.json").get("head_sha") == state.head_sha)
             ):
                 # Pre-review deterministic verification failed on current head -> reopen FIX cleanly
@@ -1061,6 +1159,8 @@ def start_revision(
 ) -> dict[str, Any]:
     """Open an incremental follow-up revision on top of the current published head."""
     with store.transaction() as state:
+        if pilot(state, cfg) and not any(g.step == "publish" and g.passed for g in state.gates):
+            raise ValueError("Finish initial evidence review and publish before opening a revision")
         if not state.head_sha:
             raise ValueError("Cannot open a revision before a fix head exists")
         rev_id = f"rev-{len(state.revisions) + 1}"

@@ -383,15 +383,17 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
     if mode not in ("worktree", "ephemeral"):
         raise ValueError(f"verifier.mode must be 'worktree' or 'ephemeral' (got {mode!r})")
 
-    for option in ("isolated","parallel_sides","recover_once"):
-        if not isinstance(ver_raw.get(option,False),bool):
+    for option in ("isolated", "parallel_sides", "recover_once"):
+        if not isinstance(ver_raw.get(option, False), bool):
             raise ValueError(f"verifier.{option} must be a boolean")
     if (ver_raw.get("parallel_sides") or ver_raw.get("recover_once")) and not ver_raw.get("isolated"):
         raise ValueError("parallel_sides and recover_once require verifier.isolated=true")
-    if ver_raw.get("recover_once") and (mode != "ephemeral" or not ver_raw.get("up") or not ver_raw.get("down")):
+    if ver_raw.get("recover_once") and (
+        mode != "ephemeral" or not ver_raw.get("up") or not ver_raw.get("down")
+    ):
         raise ValueError("recover_once requires ephemeral up and down commands")
-    cost = ver_raw.get("cost","auto")
-    if cost not in ("auto","fast","expensive"):
+    cost = ver_raw.get("cost", "auto")
+    if cost not in ("auto", "fast", "expensive"):
         raise ValueError("verifier.cost must be auto, fast or expensive")
 
     packages: list[PackageConfig] = []
@@ -531,10 +533,10 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             health_interval_seconds=float(ver_raw.get("health_interval_seconds", 2.0)),
             browser=str(ver_raw.get("browser", "")),
             cost=cost,
-            isolated=ver_raw.get("isolated",False),
-            parallel_sides=ver_raw.get("parallel_sides",False),
-            recover_once=ver_raw.get("recover_once",False),
-            environment_id=str(ver_raw.get("environment_id","")),
+            isolated=ver_raw.get("isolated", False),
+            parallel_sides=ver_raw.get("parallel_sides", False),
+            recover_once=ver_raw.get("recover_once", False),
+            environment_id=str(ver_raw.get("environment_id", "")),
         ),
         packages=tuple(packages),
     )
@@ -618,8 +620,8 @@ def render_config_toml(cfg: FixctlConfig) -> str:
         f"mode = {_toml_str(cfg.verifier.mode)}  # worktree | ephemeral",
         f"timeout_seconds = {cfg.verifier.timeout_seconds}",
     ]
-    for flag in ("isolated","parallel_sides","recover_once"):
-        if getattr(cfg.verifier,flag):
+    for flag in ("isolated", "parallel_sides", "recover_once"):
+        if getattr(cfg.verifier, flag):
             lines.append(f"{flag} = true")
     if cfg.verifier.cost != "auto":
         lines.append(f"cost = {_toml_str(cfg.verifier.cost)}")

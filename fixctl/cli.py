@@ -31,6 +31,7 @@ from fixctl.core.engine import (
     run_lint_gate,
     start_revision,
 )
+from fixctl.core.evidence import pilot, publication_error
 from fixctl.core.gates import scope_plan_files
 from fixctl.core.git_ops import (
     changed_files,
@@ -42,7 +43,7 @@ from fixctl.core.git_ops import (
     run_git,
     run_worktree_setup,
 )
-from fixctl.core.harvest import aggregate_harvests, collect_harvest, promote_checklists
+from fixctl.core.harvest import aggregate_harvests, collect_harvest, method_hints, promote_checklists
 from fixctl.core.hook import run_hook_from_stdin
 from fixctl.core.label import compute_label
 from fixctl.core.models import RevisionSource, RevisionTrack, Step, StopReason, Tier, Verdict
@@ -193,7 +194,13 @@ def _cmd_intake(args: argparse.Namespace) -> int:
     with store.transaction() as state:
         if not store.exists():
             state.created_at = started
-        state.facts.update(profile=cfg.governance.profile.value, verifier=cfg.verifier.mode)
+        if pilot(state, cfg):
+            state.facts["evidence_required"] = True
+        state.facts.update(
+            profile=cfg.governance.profile.value,
+            verifier=cfg.verifier.mode,
+            environment_id=cfg.verifier.environment_id,
+        )
         state.title = title or f"Bugfix {tid}"
         state.issue_ref = args.ticket
         state.base_sha = base_sha
@@ -219,6 +226,13 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         "packages": [p.name for p in cfg.packages],
         "captured_at": utc_now(),
     }
+    if pilot(store.read(), cfg):
+        try:
+            hints = method_hints(store, cfg)
+            if hints:
+                preflight["historical_setup_hints"] = hints
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # Knowledge is optional. Malformed older tickets must not block intake.
     store.write_json("preflight.json", preflight)
     outcome = run_done_gate(store, Step.INTAKE, cfg)
     if args.json:
@@ -312,10 +326,10 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     state = store.read()
     digest = build_ticket_summary(store, state, cfg)
     if args.ac or args.failed:
-        rec=store.read_json("verify.json")
-        digest["proof_head"]=rec.get("head_sha")
-        digest["proof_base"]=rec.get("base_sha")
-        digest["observations"]=proof_summary(store,ac=args.ac,failed=args.failed)
+        rec = store.read_json("verify.json")
+        digest["proof_head"] = rec.get("head_sha")
+        digest["proof_base"] = rec.get("base_sha")
+        digest["observations"] = proof_summary(store, ac=args.ac, failed=args.failed)
     if args.json:
         _out_json(digest)
     else:
@@ -432,6 +446,12 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             with store.transaction() as st:
                 st.head_sha = head
             state = store.read()
+    if (
+        pilot(state, cfg)
+        and args.side != "base"
+        and (missing := missing_prerequisites(state, Step.VERIFY, cfg))
+    ):
+        raise ValueError(f"Verification prerequisites pending: {', '.join(missing)}")
     rec = run_verification(store, state, cfg, side=args.side)
     gate_outcome = None
     if args.side == "both" and not missing_prerequisites(state, Step.VERIFY, cfg):
@@ -449,7 +469,9 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             if isinstance(entry, dict):
                 acs = entry.get("acs") or {}
                 summary = ", ".join(f"{k}={v.get('status')}" for k, v in sorted(acs.items()))
-                print(f"  {s:4s}: exit={entry.get('exit_code')} acs=[{summary[:240]}] log={entry.get('log','-')}")
+                print(
+                    f"  {s:4s}: exit={entry.get('exit_code')} acs=[{summary[:240]}] log={entry.get('log', '-')}"
+                )
         if rec.get("reused_base"):
             print("  note: reused verified base-side proof from prior run")
         if gate_outcome is not None:
@@ -460,7 +482,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                 for r in gate_outcome.reasons:
                     print(f"  - {r}")
     # A single-side lifecycle probe records its outcome, even if startup failed.
-    unavailable = [entry for side in ("base","fix") if (entry := rec.get(side)) and not entry.get("ran")]
+    unavailable = [entry for side in ("base", "fix") if (entry := rec.get(side)) and not entry.get("ran")]
     if unavailable and (args.side == "both" or any(entry.get("error") for entry in unavailable)):
         return 1
     return 0 if (gate_outcome is None or gate_outcome.passed) else 1
@@ -856,6 +878,9 @@ def _cmd_publish(args: argparse.Namespace) -> int:
                 f"error: cannot publish {state.ticket}; prerequisite gate(s) not passed: {', '.join(missing)}",
                 file=sys.stderr,
             )
+            return 1
+        if error := publication_error(store, state, cfg):
+            print(f"error: {error}. Run fixctl next {state.ticket}", file=sys.stderr)
             return 1
         if state.tier != Tier.T0 and (not state.head_sha or state.head_sha == state.base_sha):
             print("error: cannot publish code fix with no commit beyond base_sha", file=sys.stderr)
@@ -1325,8 +1350,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sum.add_argument("ticket")
     p_sum.add_argument("--json", action="store_true")
-    p_sum.add_argument("--ac",help="Inspect an AC with local evidence paths")
-    p_sum.add_argument("--failed", action="store_true",help="Show unmet ACs only")
+    p_sum.add_argument("--ac", help="Inspect an AC with local evidence paths")
+    p_sum.add_argument("--failed", action="store_true", help="Show unmet ACs only")
     p_sum.set_defaults(func=_cmd_summary)
 
     p_st = sub.add_parser("status", help="Inspect ticket classification, gates, and verdict preview")

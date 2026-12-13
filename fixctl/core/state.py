@@ -173,9 +173,9 @@ class TicketState:
 
     def clear_stop(self) -> None:
         if self.stopped and self.stopped.get("reason") != StopReason.DONE.value:
-            self.facts.setdefault("pauses", []).append({
-                "reason": self.stopped.get("reason"), "start": self.stopped.get("at"), "end": utc_now()
-            })
+            self.facts.setdefault("pauses", []).append(
+                {"reason": self.stopped.get("reason"), "start": self.stopped.get("at"), "end": utc_now()}
+            )
         self.stopped = None
 
     def to_dict(self) -> dict[str, Any]:

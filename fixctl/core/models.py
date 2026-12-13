@@ -25,10 +25,11 @@ class Step(StrEnum):
     FIX = "fix"
     REVIEW = "review"
     VERIFY = "verify"
+    EVIDENCE = "evidence"
     PUBLISH = "publish"
 
 
-HEAD_BOUND: frozenset[Step] = frozenset({Step.FIX, Step.REVIEW, Step.VERIFY, Step.PUBLISH})
+HEAD_BOUND: frozenset[Step] = frozenset({Step.FIX, Step.REVIEW, Step.VERIFY, Step.EVIDENCE, Step.PUBLISH})
 
 STEP_ACTORS: dict[Step, str] = {
     Step.INTAKE: "main",
@@ -38,6 +39,7 @@ STEP_ACTORS: dict[Step, str] = {
     Step.FIX: "fixer",
     Step.REVIEW: "reviewer",
     Step.VERIFY: "script",
+    Step.EVIDENCE: "reviewer",
     Step.PUBLISH: "main",
 }
 

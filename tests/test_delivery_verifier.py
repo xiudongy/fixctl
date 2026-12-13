@@ -94,3 +94,39 @@ def test_recovery_and_parallelism_require_explicit_isolation(tmp_path: Path):
         conf.write_text(orig.replace("[verifier]", "[verifier]\n" + invalid))
         with pytest.raises(ValueError):
             load_config(repo)
+
+
+def test_timeout_stops_child_before_recovery(tmp_path: Path):
+    import os
+    import time
+
+    from fixctl.adapters.verifier import _run_shell
+
+    if os.name == "posix":
+        status, _ = _run_shell("sh -c 'sleep .25 && touch late' ; true", tmp_path, dict(os.environ), 0.05)
+        assert status == 124
+        time.sleep(0.35)
+        assert not (tmp_path / "late").exists()
+
+
+def test_reuse_published_setup_methods_only_with_matching_environment(tmp_path: Path):
+    from fixctl.core.harvest import collect_harvest, method_hints
+    from fixctl.core.state import GateRecord, TicketStore, utc_now
+
+    repo, store = prepare(tmp_path)
+    store.path("facts.md").write_text("Fixture: generate a cart with two items\nThe old root cause\n")
+    cfg = load_config(repo)
+    with store.transaction() as state:
+        state.title = "Cart totals are stale"
+        state.facts["verifier"] = "worktree"
+        for step in ("verify", "publish"):
+            state.gates.append(GateRecord(step, True, state.head_sha, utc_now()))
+    collect_harvest(store)
+    current = TicketStore("GH-9", cfg.tickets_root)
+    with current.transaction() as s:
+        s.title = "Cart totals round incorrectly"
+    hints = method_hints(current, cfg)
+    assert len(hints) == 1 and "GH-8" in hints[0] and "root cause" not in str(hints)
+    assert not method_hints(
+        current, load_config(_init_adaptive_repo(tmp_path / "other", verifier_mode="ephemeral"))
+    )

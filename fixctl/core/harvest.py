@@ -7,7 +7,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from fixctl.core.privacy import scan_privacy
+from fixctl.core.config import FixctlConfig
+from fixctl.core.models import Step
+from fixctl.core.privacy import load_local_secrets, scan_privacy
 from fixctl.core.state import TicketStore, utc_now
 
 VALID_KINDS = frozenset({"fact", "shape", "gap"})
@@ -87,8 +89,23 @@ def collect_harvest(store: TicketStore) -> dict[str, Any]:
                 }
             )
 
+    methods = []
+    if state.passed_gate(Step.PUBLISH, head=state.head_sha) and state.passed_gate(
+        Step.VERIFY, head=state.head_sha
+    ):
+        methods = [
+            c["summary"]
+            for c in candidates
+            if c["kind"] == "fact"
+            and c["summary"].lower().startswith(("setup:", "fixture:", "trigger:"))
+            and not scan_privacy(c["summary"])
+        ][:5]
     payload = {
         "ticket": store.ticket,
+        "methods": methods,
+        "head": state.head_sha,
+        "verifier": state.facts.get("verifier"),
+        "environment_id": state.facts.get("environment_id", ""),
         "collected_at": utc_now(),
         "candidates": candidates,
     }
@@ -166,3 +183,53 @@ def aggregate_harvests(tickets_root: Path) -> dict[str, Any]:
         "counts": {k: len(v) for k, v in by_kind.items()},
         "candidates": by_kind,
     }
+
+
+def method_hints(store: TicketStore, cfg: FixctlConfig) -> list[str]:
+    """Find setup hints for similar tickets. Never import prior assertions or run commands."""
+
+    def keywords(title: str) -> set[str]:
+        return set(re.findall(r"[a-z0-9_]{4,}|[一-鿿]{2}", title.lower())) - {
+            "with",
+            "from",
+            "when",
+            "after",
+            "does",
+            "should",
+            "error",
+        }
+
+    words = keywords(store.read().title)
+    if not words:
+        return []
+    terms = load_local_secrets(cfg.repo_root, cfg.privacy.secret_env_files)
+    candidates = []
+    for path in store.root.glob("*/harvest.json"):
+        if path.parent == store.dir or path.parent.is_symlink() or path.is_symlink():
+            continue
+        prior = TicketStore(path.parent.name, store.root)
+        data = prior.read_json("harvest.json")
+        if (
+            data.get("verifier") != cfg.verifier.mode
+            or data.get("environment_id", "") != cfg.verifier.environment_id
+            or not isinstance(data.get("methods"), list)
+            or not data["methods"]
+            or not prior.exists()
+        ):
+            continue
+        old = prior.read()
+        if not old.passed_gate(Step.PUBLISH, head=data.get("head")) or not old.passed_gate(
+            Step.VERIFY, head=data.get("head")
+        ):
+            continue
+        score = len(words & keywords(old.title))
+        if score < 2:
+            continue
+        for hint in data["methods"]:
+            if (
+                isinstance(hint, str)
+                and len(hint) <= 200
+                and not scan_privacy(hint, terms, cfg.privacy.extra_patterns)
+            ):
+                candidates.append((score, old.created_at, f"{old.ticket}@{old.head_sha[:10]} {hint}"))
+    return [h for _, _, h in sorted(candidates, reverse=True)[:3]]

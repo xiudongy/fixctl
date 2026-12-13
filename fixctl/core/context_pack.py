@@ -556,6 +556,9 @@ def build_rework_pack(
             md_lines.append(f"    - Evidence: {rf['evidence'][:500]}")
         if rf["disposition_note"]:
             md_lines.append(f"    - Plan: {rf['disposition_note'][:300]}")
+    ci_failures = current_failures(store, state)
+    if ci_failures:
+        md_lines.extend(["", "## Other blockers on this exact head", *ci_failures])
     if tq_findings:
         md_lines.extend(["", "## Deterministic Test Quality Findings"])
         for tf in tq_findings:
@@ -578,6 +581,7 @@ def build_rework_pack(
         "target_files": target_files,
         "findings": resolved_findings,
         "checklists": [c["file"] for c in checklists],
+        "other_blockers": ci_failures,
         "test_quality_findings": tq_findings,
         "markdown_file": str(store.path(out_md)),
     }
@@ -741,7 +745,7 @@ def facts_entry(store: TicketStore, cfg: FixctlConfig) -> str:
         if len(preview) >= 15:
             break
     try:
-        index.write_text("\n".join(preview)+"\n", encoding="utf-8")
+        index.write_text("\n".join(preview) + "\n", encoding="utf-8")
     except OSError:
         return "facts.md"
     return index.name
@@ -750,15 +754,43 @@ def facts_entry(store: TicketStore, cfg: FixctlConfig) -> str:
 def proof_summary(store: TicketStore, *, ac: str | None, failed: bool) -> list[dict[str, Any]]:
     """Expose short per-AC observations. A defect failing on base is expected."""
     from fixctl.core.acceptance import evaluate_rows, load_acs
+
     items, _ = load_acs(store)
     record = store.read_json("verify.json")
     base, fix = record.get("base") or {}, record.get("fix") or {}
     observations = []
-    for row in evaluate_rows(items,base.get("acs",{}),fix.get("acs",{})):
+    for row in evaluate_rows(items, base.get("acs", {}), fix.get("acs", {})):
         if (ac and ac != row.ac.id) or (failed and row.met):
             continue
-        detail = (fix.get("acs",{}).get(row.ac.id) or {}).get("detail","")
-        observations.append({"ac":row.ac.id,"kind":row.ac.kind,"base":row.base_status,
-                             "fix":row.fix_status,"met":row.met,"detail":str(detail)[:180],
-                             "logs":[side["log"] for side in (base,fix) if side.get("log")]})
+        detail = (fix.get("acs", {}).get(row.ac.id) or {}).get("detail", "")
+        observations.append(
+            {
+                "ac": row.ac.id,
+                "kind": row.ac.kind,
+                "base": row.base_status,
+                "fix": row.fix_status,
+                "met": row.met,
+                "detail": str(detail)[:180],
+                "logs": [side["log"] for side in (base, fix) if side.get("log")],
+            }
+        )
     return observations
+
+
+def current_failures(store: TicketStore, state: TicketState) -> list[str]:
+    """Collate same-head CI and local failures without waiting for new results."""
+    notes = []
+    ci = store.read_json("ci.json")
+    if ci.get("head_sha") == state.head_sha and ci.get("status") == "fail":
+        names = [
+            str(check.get("name", ""))[:100]
+            for check in ci.get("checks", [])
+            if isinstance(check, dict)
+            and check.get("conclusion") in ("failure", "error", "timed_out", "cancelled")
+        ]
+        notes.append("CI failed (ci.json): " + ", ".join(names[:12]))
+    for filename in ("related.json", "test-quality.json"):
+        data = store.read_json(filename)
+        if data.get("head_sha") == state.head_sha and data.get("passed") is False:
+            notes.append(f"Check failed. Inspect {filename}.")
+    return notes

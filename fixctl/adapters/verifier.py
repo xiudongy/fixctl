@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
 import shlex
+import signal
 import socket
 import subprocess
 import tempfile
@@ -90,22 +92,29 @@ def _overlay_new_tests(
 
 
 def _run_shell(cmd: str, cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str]:
-    try:
-        proc = subprocess.run(
-            cmd,
-            shell=True,
-            cwd=str(cwd),
-            env=env,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            timeout=timeout,
-        )
-        return proc.returncode, (proc.stdout + ("\n" + proc.stderr if proc.stderr else "")).strip()
-    except subprocess.TimeoutExpired as exc:
-        output = (exc.stdout or b"") + (exc.stderr or b"")
-        return 124, output.decode(errors="replace") + f"\ncommand timed out after {timeout}s"
+    # On POSIX terminate the command group before cleanup can start a new environment.
+    with subprocess.Popen(
+        cmd,
+        shell=True,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        start_new_session=os.name == "posix",
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            if os.name == "posix":
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+            proc.wait()
+            output = (exc.stdout or b"") + (exc.stderr or b"")
+            return 124, output.decode(errors="replace") + f"\ncommand timed out after {timeout}s"
+        return proc.returncode, (stdout + (b"\n" + stderr if stderr else b"")).decode(errors="replace")
 
 
 def _run_ephemeral_side(
@@ -310,6 +319,7 @@ def _run_side(
         if (
             cfg.verifier.isolated
             and cfg.verifier.recover_once
+            and os.name == "posix"
             and lifecycle.get("torn_down")
             and (lifecycle.get("up_exit") != 0 or lifecycle.get("healthy") is False)
         ):

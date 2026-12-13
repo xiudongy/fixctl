@@ -43,13 +43,14 @@ def test_parallel_spans_and_optional_usage(tmp_path: Path):
     write(
         "timing.jsonl",
         [
+            {"id": "a"},
             {"id": "a", "start": "2026-10-01T00:00:01Z", "seconds": 8, "name": "ci", "argv": "private"},
             {"id": "b", "start": "2026-10-01T00:00:03Z", "seconds": 6, "name": "review"},
             {"id": "c", "start": "bad", "seconds": -6},
         ],
     )
     event = {"id": "req", "input": 101000, "cached": 90000, "output": 5, "role": "builder"}
-    write("usage.jsonl", [event, event, {**event, "id": "2", "ticket": "other"}])
+    write("usage.jsonl", [{"id": "req"}, event, event, {**event, "id": "2", "ticket": "other"}])
     card = build_scorecard(store, timeline=True)
     assert card["engineering_seconds"] == 300
     assert card["first_round_pass"] and card["rework_count"] == 2
@@ -71,3 +72,27 @@ def test_latest_by_creation_and_no_report_failure(tmp_path: Path):
             st.stop(StopReason.BLOCKED)
         assert store.read().stopped
     assert [r["ticket"] for r in aggregate_scorecards(tmp_path, last=1)] == ["GH-2"]
+
+
+def test_legacy_revision_keeps_original_publish_time(tmp_path: Path):
+    from fixctl.core.config import FixctlConfig
+    from fixctl.core.engine import run_done_gate
+    from fixctl.core.models import Step
+
+    store = TicketStore("GH-1", tmp_path)
+    with store.transaction() as state:
+        state.created_at = "2026-01-01T00:00:00Z"
+        state.head_sha = "b"
+        state.gates.extend(
+            [
+                GateRecord("publish", True, "a", "2026-01-01T00:05:00Z"),
+                GateRecord("fix", True, "b", utc_now()),
+            ]
+        )
+        state.active_revision = {"effective_track": "lite"}
+    for name in ("pr_body.md", "issue_comment.md"):
+        store.path("render").mkdir(exist_ok=True)
+        store.path("render/" + name).write_text("ok")
+    store.write_json("published.json", {"head_sha": "b"})
+    assert run_done_gate(store, Step.PUBLISH, FixctlConfig(repo_root=tmp_path)).passed
+    assert build_scorecard(store)["engineering_seconds"] == 300
