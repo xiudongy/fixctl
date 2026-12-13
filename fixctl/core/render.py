@@ -11,7 +11,7 @@ from fixctl.core.label import compute_label
 from fixctl.core.models import Tier
 from fixctl.core.privacy import load_local_secrets, scan_privacy
 from fixctl.core.publish import blocking_unaccepted_items
-from fixctl.core.state import TicketStore, utc_now
+from fixctl.core.state import TicketState, TicketStore, utc_now
 
 
 class PrivacyBlockedError(RuntimeError):
@@ -100,6 +100,9 @@ def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, An
         lines.append("")
 
     if report.ac_rows:
+        version = state.facts.get("oracle_version", 1)
+        if version > 1:
+            lines.append(f"Oracle v{version}. Prior observations are superseded and excluded from these results.")
         lines.extend(
             [
                 "### Verification Evidence (`base` vs `fix`)",
@@ -207,3 +210,46 @@ def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, An
     }
     store.write_json("render/manifest.json", manifest)
     return manifest
+
+
+def render_partial_draft(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> tuple[str, str]:
+    """Use a separate, small template without automatic issue-closing directives."""
+    stop = state.stopped or {}
+    title = f"[Draft] {state.ticket} — review requested"
+    lines = [
+        "**Partly fixed. Review only. Delivery gates remain open.**",
+        f"Head `{state.head_sha}` · {state.tier.value} · {stop.get('reason')}",
+        str(stop.get("detail") or "A decision is required."),
+        "### Findings on this commit",
+    ]
+    current = [
+        r
+        for r in state.reviews
+        if r.head == state.head_sha and r.kind != "plan" and r.round > state.facts.get("superseded_round", 0)
+    ]
+    for review in current:
+        data = store.read_json(review.file)
+        lines.append(f"- {review.id} — {data.get('verdict', 'pending')}")
+        for item in data.get("findings", []):
+            lines.append(
+                f"  - {item.get('id')} ({item.get('severity')}) {item.get('title') or item.get('detail') or item.get('summary') or item.get('message') or item.get('description', '')}"
+            )
+    if not current:
+        lines.append("Review pending.")
+    report = compute_label(store, state)
+    lines.extend(f"- {k} — {v}" for k, v in {**report.not_verified, **report.open_points}.items())
+    lines.extend(f"- Unaccepted blocker — {k}" for k in report.unaccepted_blockers)
+    lines.append(f"### Observations for Oracle v{state.facts.get('oracle_version', 1)}")
+    lines.extend(
+        f"- {r.ac.id} ({r.ac.kind}) — base {r.base_status}, fix {r.fix_status}" for r in report.ac_rows
+    )
+    body = "\n\n".join(lines)
+    body = re.sub(
+        r"(?i)\b(close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b(?=:?\s+(?:[\w.-]+/[\w.-]+)?#\d+|:?\s+https://github\.com/)",
+        r"`\1`",
+        body,
+    )
+    terms = load_local_secrets(cfg.repo_root, cfg.privacy.secret_env_files, extra_dirs=_secret_dirs(cfg))
+    if hits := scan_privacy(title + "\n" + body, terms, cfg.privacy.extra_patterns):
+        raise PrivacyBlockedError(hits, "partial draft")
+    return title, body

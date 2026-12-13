@@ -14,7 +14,7 @@ from fixctl.adapters.protocols import (
     ChannelAdapter,
     CiReport,
     CommentReceipt,
-    ForgeAdapter,
+    DraftForgeAdapter,
     HumanCommand,
     HumanComment,
     IssueInfo,
@@ -199,6 +199,11 @@ class LocalForge:
     def current_pr(self, branch: str) -> PullRequestInfo | None:
         return None
 
+    def review_draft(
+        self, worktree: Path, branch: str, head: str, base: str, title: str, body: str
+    ) -> PullRequestInfo:
+        return self.create_or_update_pr(branch, base, title, body, draft=True)
+
     def find_duplicate_prs(self, ticket: str, branch: str) -> list[dict[str, Any]]:
         _ = (ticket, branch)
         return []
@@ -297,6 +302,80 @@ class GitHubForge:
             except (OSError, subprocess.SubprocessError, ValueError):
                 continue
         return list(seen.values())
+
+    def _check_draft(
+        self, branch: str, base: str, head: str = "", *, required: bool = False
+    ) -> PullRequestInfo | None:
+        proc = _run_gh_cfg(
+            self.cfg,
+            [
+                "pr",
+                "list",
+                *self._repo_args(),
+                "--head",
+                branch,
+                "--state",
+                "open",
+                "--json",
+                "number,url,isDraft,isCrossRepository,baseRefName,headRefOid,autoMergeRequest",
+            ],
+        )
+        if proc.returncode:
+            raise RuntimeError("Unable to verify the existing PR for a partial draft")
+        rows = json.loads(proc.stdout)
+        if rows == [] and not required:
+            return None
+        if not isinstance(rows, list) or len(rows) != 1:
+            raise RuntimeError("Expected one open draft on this branch")
+        pr = rows[0]
+        if (
+            pr.get("isDraft") is not True
+            or pr.get("isCrossRepository") is not False
+            or pr.get("autoMergeRequest") is not None
+            or pr.get("baseRefName") != base
+            or (head and pr.get("headRefOid") != head)
+        ):
+            raise RuntimeError("Refusing a ready, auto-merging or mismatched PR")
+        return PullRequestInfo(int(pr["number"]), pr["url"], branch)
+
+    def review_draft(
+        self, worktree: Path, branch: str, head: str, base: str, title: str, body: str
+    ) -> PullRequestInfo:
+        # gh -R and Git must address the same repository, including a configured pushurl.
+        for flags in ((), ("--push",)):
+            result = run_git(worktree, "remote", "get-url", *flags, "--all", "origin")
+            match = re.fullmatch(
+                r"(?:https://(?:[\w.-]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                r"([\w.-]+/[\w.-]+?)(?:\.git)?",
+                result.stdout.strip(),
+                re.I,
+            )
+            if result.code or not match or match[1].lower() != self.repo.lower():
+                raise RuntimeError("Draft requires a single origin matching the configured GitHub repository")
+        self._check_draft(branch, base)
+        proc = subprocess.run(
+            ["git", "-C", str(worktree), "push", "origin", f"{head}:refs/heads/{branch}"],
+            env=resolve_gh_env(self.cfg),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=120,
+        )
+        if proc.returncode:
+            raise RuntimeError(f"Draft branch push failed: {proc.stderr.strip()}")
+        current = self._check_draft(branch, base, head)
+        action = (
+            ["edit", str(current.number)]
+            if current
+            else ["create", "--draft", "--head", branch, "--base", base]
+        )
+        result = _run_gh_cfg(self.cfg, ["pr", *action, *self._repo_args(), "--title", title, "--body", body])
+        if result.returncode:
+            raise RuntimeError(f"Draft PR failed: {result.stderr.strip()}")
+        confirmed = self._check_draft(branch, base, head, required=True)
+        if confirmed is None:
+            raise RuntimeError("Could not confirm partial draft")
+        return confirmed
 
     def current_pr(self, branch: str) -> PullRequestInfo | None:
         proc = _run_gh_cfg(
@@ -584,7 +663,7 @@ def get_tracker(cfg: FixctlConfig) -> TrackerAdapter:
     raise ValueError(f"Unknown tracker provider: {prov!r}")
 
 
-def get_forge(cfg: FixctlConfig) -> ForgeAdapter:
+def get_forge(cfg: FixctlConfig) -> DraftForgeAdapter:
     prov = cfg.forge.provider.lower()
     if prov == "github":
         return GitHubForge(cfg)

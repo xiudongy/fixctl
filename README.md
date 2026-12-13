@@ -27,6 +27,8 @@ Start with `/fixctl <issue>`. Every project uses Adaptive. There is no workflow 
 
 Risk determines review depth. Verification cost determines order. Both schedules require independent review of current proof for code delivery. See [Adaptive delivery](docs/ADAPTIVE-DELIVERY.md).
 
+[Performance fixes](docs/ADAPTIVE-DELIVERY.md#checking-a-performance-fix) cover probe controls, capacity decisions, slow test batches, review-only Draft PRs and token accounting.
+
 ## Delivery checks
 
 | Pillar | What `fixctl` Guarantees in Production |

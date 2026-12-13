@@ -31,6 +31,10 @@ Resolve routine failures yourself. Retry only after a relevant change. Report a 
 - **Keep `main` thin**: `main` only orchestrates (`fixctl next`, `fixctl done`, `fixctl summary`, spawning subagents, reporting milestones). Do **not** read large source files, full diffs, or verbose JSON reports directly in `main` — delegate investigation and review to subagents and inspect digests via `fixctl summary <TICKET>`.
 - **Honor `AGENT` model/effort routing**: Every `fixctl next` output includes an `AGENT:` line (e.g. `fixctl-reproducer model=... effort=...`). Explicitly pass the matching model tier when invoking subagents instead of blindly inheriting the heaviest model for every role.
 
+Wait for host completion events when available. Read the resulting summary once. If the host provides per-request deltas, pipe only scoped counters to `fixctl usage <TICKET>` as JSONL. Never read session histories for this.
+
+If independent evidence invalidates the frozen Oracle, preserve the counterexample and run `fixctl resume <TICKET> --redo repro` before editing. Have the independent Reproducer correct the ACs and rerun both sides through the normal schedule. Report the original version, corrected results and outstanding findings separately.
+
 ## Arguments (`$ARGUMENTS`)
 
 Parse `$ARGUMENTS` (or the user's message) to determine the entry action:
@@ -68,6 +72,7 @@ Drive the ticket autonomously by looping `fixctl next` until `STOP`:
    - **`STOP`**: Honor the stop reason (`done`, `architecture_choice`, `stale_base`, `product_question`, `gate_stuck`, `not_reproduced`, `blocked`).
      - On `done`: if a harvest `BRIEF` is present, run `fixctl harvest <TICKET> --promote-checklists` (or delegate to `harvester`), then present the concise PR URL, honest verdict label, and evidence summary to the user.
      - On `stale_base`, inspect the drift. Use `fixctl rebase <TICKET>` for a safe, authorized update of the isolated ticket branch. Recheck affected inputs. Ask before accepting drift or changing shared history.
+     - Only on explicit user request for feedback on a stopped partial fix, follow the review-only Draft instructions in [steps/publish.md](steps/publish.md). Keep the decision open.
      - On `architecture_choice` / other human-decision stops: present the clear options (Option A vs Option B) and exact reply command (`/fixctl accept ...`, `/fixctl decide ...`, or `/fixctl revise ...`), then stop cleanly.
    - **`ERROR`**: Read the cause and correct recoverable inputs. Respect the retry budget and never bypass a gate.
    - While the Reproducer waits for setup, independently map entry points and existing tests read-only. Keep hypotheses out of the Oracle. Wait for frozen ACs before confirming the cause.

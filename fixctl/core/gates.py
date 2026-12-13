@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from fixctl.core.acceptance import evaluate_rows, freeze_snapshot, load_acs, verify_freeze
+from fixctl.core.acceptance import AcItem, evaluate_rows, freeze_snapshot, load_acs, verify_freeze
 from fixctl.core.config import FixctlConfig, strip_dot_slash
 from fixctl.core.evidence import (
     evidence_digest,
@@ -35,7 +35,7 @@ from fixctl.core.models import (
 )
 from fixctl.core.privacy import load_local_secrets, scan_privacy
 from fixctl.core.risk import BUILTIN_RISK_PATTERNS, CONTRACT_PATH_RE, MIGRATION_PATH_RE
-from fixctl.core.seals import seals_enforced, verify_file_seal, verify_head_seal
+from fixctl.core.seals import seals_enforced, sha256_file, verify_file_seal, verify_head_seal
 from fixctl.core.state import TicketState, TicketStore
 from fixctl.core.test_quality import quality_blocked
 
@@ -121,12 +121,15 @@ def _scope_hits_risk_signal(scope: dict[str, Any], cfg: FixctlConfig) -> bool:
     return False
 
 
-def plan_review_required(
-    cfg: FixctlConfig, state: TicketState, store: TicketStore | None = None
-) -> bool:
+def plan_review_required(cfg: FixctlConfig, state: TicketState, store: TicketStore | None = None) -> bool:
     if state.tier == Tier.T0:
         return False
-    if store is None or state.tier in (Tier.T2, Tier.T3) or state.facts.get("l0_elimination_triggered"):
+    if (
+        store is None
+        or state.tier in (Tier.T2, Tier.T3)
+        or state.facts.get("l0_elimination_triggered")
+        or state.facts.get("capacity_exceeded")
+    ):
         return True
     scope = store.read_json("scope.json")
     if _scope_hits_risk_signal(scope, cfg):
@@ -194,6 +197,9 @@ def gate_repro(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
     if reasons:
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
+    if (frozen := state.facts.get("ac_freeze")) and (errors := verify_freeze(store, items, frozen)):
+        return GateOutcome(False, tuple(errors))
+
     # Guard vs defect target_files collision check: catches frozen guards pinned to test files that will be edited
     defect_targets = {
         strip_dot_slash(f) for ac in items if ac.kind == "defect" and not ac.withdrawn for f in ac.target_files
@@ -220,7 +226,14 @@ def gate_repro(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
     if reasons:
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
-    verify = store.read_json("verify.json")
+    return check_baseline(store, state, cfg, items, store.read_json("verify.json"))
+
+
+def check_baseline(
+    store: TicketStore, state: TicketState, cfg: FixctlConfig, items: list[AcItem], verify: dict[str, Any]
+) -> GateOutcome:
+    """Apply the same baseline checks to frozen reproductions and disposable overlay preflights."""
+    reasons: list[str] = []
     raw_base = verify.get("base")
     base_side: dict[str, Any] = raw_base if isinstance(raw_base, dict) else {}
     if not base_side or verify.get("base_sha") != state.base_sha:
@@ -295,6 +308,27 @@ def gate_diagnose(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> 
     # repo evidence supports removing/replacing the broken dependency instead of patching locally.
     details: dict[str, Any] = {}
     pc = diag.get("premise_check")
+    if isinstance(pc, dict) and "capacity" in pc:
+        cap = pc["capacity"]
+        if (
+            not isinstance(cap, dict)
+            or any(type(cap.get(k)) is not int or cap[k] <= 0 for k in ("required", "limit"))
+            or not isinstance(cap.get("measurement"), str)
+            or not cap["measurement"].strip()
+        ):
+            reasons.append(
+                "premise_check.capacity needs positive required and limit counts and a measurement"
+            )
+        elif cap["required"] > cap["limit"]:
+            if not all(
+                isinstance(pc.get(k), str) and pc[k].strip()
+                for k in ("option_a_local", "option_b_architectural")
+            ):
+                reasons.append(
+                    "Capacity exceeded. Compare option_a_local and option_b_architectural before coding"
+                )
+            else:
+                details["capacity_exceeded"] = True
     if isinstance(pc, dict) and pc.get("elimination_viable") is True:
         alt = str(pc.get("existing_alternative", "")).strip()
         opt_a = str(pc.get("option_a_local", "")).strip()
@@ -307,14 +341,29 @@ def gate_diagnose(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> 
             reasons.append(
                 "diagnosis.json premise_check.elimination_viable=true requires both 'option_a_local' and 'option_b_architectural'"
             )
-        if not reasons:
-            already_decided = any(
-                str(a.get("item", "")).lower().startswith("architecture") for a in state.acceptances
-            )
-            details["premise_check"] = pc
-            details["architecture_choice_needed"] = not already_decided
+    if not reasons and isinstance(pc, dict) and (pc.get("elimination_viable") is True or details):
+        details["premise_check"] = pc
+        details["architecture_digest"] = sha256_file(store.path("diagnosis.json"))
+        details["architecture_choice_needed"] = not architecture_accepted(store, state)
 
     return GateOutcome(passed=not reasons, reasons=tuple(reasons), details=details)
+
+
+def architecture_accepted(store: TicketStore, state: TicketState) -> bool:
+    path = store.path("diagnosis.json")
+    digest = sha256_file(path) if path.is_file() else ""
+    return bool(digest) and any(
+        a.get("item") == "architecture" and a.get("diagnosis_digest") == digest
+        for a in state.acceptances
+    )
+
+
+def pending_architecture(store: TicketStore, state: TicketState) -> bool:
+    gate = state.passed_gate(Step.DIAGNOSE)
+    digest = gate.details.get("architecture_digest") if gate else None
+    return bool(digest) and (
+        not architecture_accepted(store, state) or digest != sha256_file(store.path("diagnosis.json"))
+    )
 
 
 def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateOutcome:
@@ -323,6 +372,8 @@ def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
     reasons.extend(ac_errors)
     reasons.extend(verify_freeze(store, items, state.facts.get("ac_freeze")))
 
+    if pending_architecture(store, state):
+        reasons.append("Current architecture decision required before scope")
     scope_path = store.path("scope.json")
     if scope_path.is_file():
         scope_bytes = len(scope_path.read_bytes())
@@ -435,7 +486,7 @@ def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
 
     if plan_review_required(cfg, state, store):
         plan_reviews = [r for r in state.reviews if r.kind == ReviewKind.PLAN.value]
-        if not plan_reviews:
+        if not plan_reviews or plan_reviews[-1].round <= state.facts.get("superseded_plan_round", 0):
             return GateOutcome(
                 passed=False,
                 reasons=("independent plan review required before coding",),

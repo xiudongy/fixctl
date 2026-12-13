@@ -66,3 +66,83 @@ fixctl scorecard --all --last 20 --cohorts
 The CLI reads only local ticket files. Missing usage stays unknown. Totals cover exported requests only. Do not export prompts or account data.
 
 Compare matched tickets on the same host, stack, model, effort and cache conditions. Track at least 20 comparable Issues before drawing conclusions. Measure time, uncached input plus output, total tokens, real spend, rework, incomplete tickets and human interventions. Audit required ACs, independent reviews and E2E before accepting any speed improvement. Track QA returns and reopens over equal observation windows. Investigate any stale proof, missing checks or loss of review independence.
+
+## Checking a performance fix
+
+The Reproducer chooses controls independently. For example, a selector that never
+matches gives a misleading count of zero. Force a slow response, confirm that the
+real loading row is detected and independently check that an idle page is quiet.
+Declare the checks on the AC in `ac.json` and emit the observations in the same
+`ac.jsonl` record as the result.
+
+```json
+{"items":[{"id":"AC-1","kind":"defect","description":"No loading flash","level":"ui","controls":["forced","idle"]}]}
+```
+```json
+{"ac":"AC-1","level":"ui","status":"fail","controls":{"forced":true,"idle":true}}
+```
+
+Each declared control must be boolean true on both sides. Missing or failed controls
+invalidate the observation. Existing ACs can omit controls. Review the actual probe
+and logs since the CLI cannot tell how a script measured a control.
+
+If new evidence contradicts a frozen guard, run `fixctl resume GH-42 --redo repro`
+before editing. Have the independent Reproducer include the counterexample and
+freeze again. The ticket keeps versioned inputs and baseline records in
+`oracle-history/<version>/`, including overlaid tests. Reopening archives the
+prior state and latest verification. Decisions and waivers stay with the old version.
+Log paths remain relative to the ticket. For older tickets only the files still
+present at reopen are available. Review the corrected results separately from the
+original run. Downstream approvals and the old verification cannot satisfy the new run.
+
+During diagnosis, measure the highest supported demand with realistic fixtures.
+A paginated feed should respect cursor, page size and payload size. Compare typical,
+dense and mixed layouts. When applicable, include this object in `diagnosis.json`.
+
+```json
+{"premise_check":{"capacity":{"required":72,"limit":60,"measurement":"6 columns × 12 rows"},"option_a_local":"Prefetch the next page","option_b_architectural":"Increase the server limit"}}
+```
+
+Record payload and latency measurements in the evidence. If required exceeds limit,
+both options are mandatory and an unresolved architecture choice stops coding.
+Record the human decision against the current diagnosis with
+`fixctl accept GH-42 architecture --reason "option_a: prefetch"` before resuming.
+If the measurements were wrong, reopen with `--redo diagnose` instead.
+
+### Shorter feedback cycles
+
+- After committing changes that affect test setup, use `fixctl verify-tests GH-42 --preflight`.
+  It runs the frozen base probe with the current test overlay and records
+  `preflight-base.json`. It leaves `verify.json` and quality receipts alone.
+- To split changed tests, configure repository-relative shell globs. The default
+  is a single group per package. Commands that cannot select files run once with
+  the slow budget when any file matches. `--timeout` overrides both budgets.
+  Clean head and base checks run all batches. Each mutant runs fast tests first
+  and still runs slow tests if it survives. Interrupted hunk checks block delivery.
+  When mutation is required, `--no-mutation` writes only `test-quality-preview.json`.
+- Prefer named JUnit or Go results. Node spec failures are matched when the names
+  are unique and account for the failure count. Two unparsed exit codes cannot
+  establish that a failure already existed.
+
+```toml
+[governance]
+verify_tests_timeout_seconds = 15
+slow_test_globs = ["tests/browser/*", "packages/*/test/browser/*"]
+slow_test_timeout_seconds = 180
+```
+
+### Decision stops and usage
+
+For an explicit request to share verified partial work, preview
+`fixctl publish GH-42 --draft-only --partial --dry-run` and then omit `--dry-run`.
+Only unpublished code tickets stopped for architecture or product decisions qualify.
+The GitHub adapter requires a single github.com origin matching the configured
+repository for fetch and push. An open Draft on the same branch can be updated. The command records `draft.json`
+and keeps the STOP. It never posts a tracker comment, marks DONE, closes or merges.
+Normal publication still requires the complete workflow.
+
+Export request deltas using the JSONL example above and run
+`fixctl usage GH-42 < counters.jsonl`. Use opaque request IDs. Identical retries
+are ignored. Conflicting IDs, foreign tickets, invalid counters and extra fields
+are rejected before append. The scorecard reports cache hit rate and uncached
+input plus output by role and step. These are two views of the same requests.

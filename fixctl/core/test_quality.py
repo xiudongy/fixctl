@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -17,9 +17,12 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
+from fixctl.adapters.verifier import _run_shell
 from fixctl.core.config import FixctlConfig, PackageConfig
 from fixctl.core.git_ops import (
     changed_files,
+    current_head,
+    is_dirty,
     is_production_file,
     is_test_file,
     run_git,
@@ -322,21 +325,7 @@ def extract_prod_hunks(
 
 def _run_cmd(cmd: str, cwd: Path, timeout: float) -> tuple[int, str]:
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-    try:
-        proc = subprocess.run(
-            cmd,
-            shell=True,
-            cwd=str(cwd),
-            env=env,
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=timeout,
-        )
-        out = (proc.stdout + ("\n" + proc.stderr if proc.stderr else "")).strip()
-        return proc.returncode, out
-    except subprocess.TimeoutExpired:
-        return 124, f"timed out after {timeout}s"
+    return _run_shell(cmd, cwd, env, timeout)
 
 
 def _substitute_placeholders(
@@ -448,6 +437,36 @@ def _group_tests_by_pkg(test_files: list[str], cfg: FixctlConfig) -> list[tuple[
     return list(groups.values())
 
 
+def _test_batches(
+    tests: list[str], cfg: FixctlConfig, override: int | None
+) -> list[tuple[PackageConfig, list[str], int]]:
+    """Split only file-selectable runners. Every batch runs on both clean sides."""
+    fast = override or cfg.governance.verify_tests_timeout_seconds
+    slow = override or cfg.governance.slow_test_timeout_seconds
+    first, last = [], []
+    for pkg, files in _group_tests_by_pkg(tests, cfg):
+        delayed = [f for f in files if any(fnmatch.fnmatchcase(f, g) for g in cfg.governance.slow_test_globs)]
+        template = pkg.related_cmd or pkg.test_cmd
+        node = template.strip().startswith("node ") and "--test" in template and shutil.which("node")
+        if delayed and template and "{files}" not in template and not node:
+            delayed = files
+        quick = [f for f in files if f not in delayed]
+        if quick:
+            first.append((pkg, quick, fast))
+        if delayed:
+            last.append((pkg, delayed, slow))
+    return first + last
+
+
+def _unavailable(code: int, out: str) -> bool:
+    return (
+        code < 0
+        or code >= 124
+        or (code != 0 and re.search(r"test timed out after \d+ms|^ℹ cancelled [1-9]", out, re.M) is not None)
+        or "failureType: 'testTimeoutFailure'" in out
+    )
+
+
 def quality_blocked(report: dict[str, Any]) -> bool:
     """Only coverage signals need reviewer judgment. Execution failures always block."""
     findings = report.get("findings")
@@ -483,9 +502,17 @@ def run_test_quality(
     wt = Path(state.worktree)
     base_sha = state.base_sha
     head_sha = state.head_sha
-    timeout = float(
-        timeout_seconds if timeout_seconds is not None else cfg.governance.verify_tests_timeout_seconds
+    if timeout_seconds is not None and timeout_seconds <= 0:
+        raise ValueError("Test timeout must be positive")
+    receipt = (
+        "test-quality-preview.json"
+        if run_mutation is False and cfg.governance.verify_tests_mutation
+        else "test-quality.json"
     )
+    # A setup or worktree failure must not leave an old successful result in its place.
+    store.path(receipt).unlink(missing_ok=True)
+    if receipt == "test-quality.json" and (current_head(wt) != head_sha or is_dirty(wt)):
+        raise ValueError("Commit changes before running verify-tests on the ticket head")
     do_mutation = cfg.governance.verify_tests_mutation if run_mutation is None else run_mutation
 
     all_changed = (
@@ -522,10 +549,10 @@ def run_test_quality(
                 }
             ],
         }
-        store.write_json("test-quality.json", report)
+        store.write_json(receipt, report)
         return report
 
-    groups = _group_tests_by_pkg(test_files, cfg)
+    groups = _test_batches(test_files, cfg, timeout_seconds)
     head_ok = True
     all_leaked: list[str] = []
     all_unhandled: list[str] = []
@@ -538,7 +565,7 @@ def run_test_quality(
 
         # 1. Head run with JS leak guard + optional custom per-package hygiene_cmd
         hygiene_failures: list[str] = []
-        for idx, (pkg, files) in enumerate(groups):
+        for idx, (pkg, files, timeout) in enumerate(groups):
             junit_file = tmp / f"head-{idx}-junit.xml"
             cmd, pkg_cwd = _build_test_command(
                 pkg,
@@ -615,30 +642,34 @@ def run_test_quality(
             if prod_files
             else None
         )
-        if added_base is not None and added_base.code == 0:
+        if added_base is not None and added_base.code != 0:
+            raise RuntimeError("Could not create base worktree for test quality")
+        if added_base is not None:
             try:
-                if cfg.worktree_setup_cmd:
-                    run_worktree_setup(base_wt, cfg.repo_root, cfg.worktree_setup_cmd)
+                if (
+                    cfg.worktree_setup_cmd
+                    and run_worktree_setup(base_wt, cfg.repo_root, cfg.worktree_setup_cmd).code
+                ):
+                    raise RuntimeError("base_wt setup failed during test quality")
                 for rel in test_files:
                     dst = base_wt / rel
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     dst.write_bytes((wt / rel).read_bytes())
 
                 any_failed = False
-                for b_idx, (pkg, files) in enumerate(groups):
+                for b_idx, (pkg, files, timeout) in enumerate(groups):
                     cmd, pkg_cwd = _build_test_command(
                         pkg, base_wt, files, int(timeout), junit_path=tmp / f"base-{b_idx}-junit.xml"
                     )
-                    code, _ = _run_cmd(cmd, pkg_cwd, timeout=timeout + 2.0)
-                    if code == 124:
+                    code, out = _run_cmd(cmd, pkg_cwd, timeout=timeout + 2.0)
+                    if _unavailable(code, out):
                         base_deadlocked = True
                         findings.append(
                             {
                                 "code": "DEADLOCK_ON_BASE",
                                 "severity": "medium",
                                 "detail": (
-                                    f"Changed test(s) in {pkg.name} timed out after {int(timeout)}s on base "
-                                    "(use bounded assertion/race instead of unbounded await)."
+                                    f"Base check in {pkg.name} interrupted or timed out (exit {code}, {timeout}s budget)."
                                 ),
                             }
                         )
@@ -672,35 +703,69 @@ def run_test_quality(
             extract_prod_hunks(wt, base_sha, head_sha, prod_files, max_hunks=max_hunks) if do_mutation else []
         )
         micro_mutants = (
-            generate_micro_mutants(wt, base_sha, head_sha, prod_files, max_mutants=cfg.governance.micro_mutation_max)
+            generate_micro_mutants(
+                wt, base_sha, head_sha, prod_files, max_mutants=cfg.governance.micro_mutation_max
+            )
             if do_mutation
             else []
         )
-        if do_mutation and (hunks or micro_mutants) and head_ok:
+        if do_mutation and (hunks or micro_mutants) and head_ok and not base_deadlocked:
             mut_wt = tmp / "mut-wt"
             added_mut = run_git(cfg.repo_root, "worktree", "add", "--detach", str(mut_wt), head_sha)
-            if added_mut.code == 0:
+            if added_mut.code != 0:
+                raise RuntimeError("Could not create mutation worktree")
+            else:
+                unavailable = False
                 mut_ran = bool(hunks)
                 try:
-                    if cfg.worktree_setup_cmd:
-                        run_worktree_setup(mut_wt, cfg.repo_root, cfg.worktree_setup_cmd)
+                    if (
+                        cfg.worktree_setup_cmd
+                        and run_worktree_setup(mut_wt, cfg.repo_root, cfg.worktree_setup_cmd).code
+                    ):
+                        raise RuntimeError("mut_wt setup failed during test quality")
                     for idx, hunk in enumerate(hunks):
                         patch_file = tmp / f"hunk-{idx}.patch"
                         patch_file.write_text(hunk.patch_text, encoding="utf-8")
+                        target = mut_wt / hunk.file
+                        existed = target.exists() or target.is_symlink()
                         applied = run_git(mut_wt, "apply", "-R", "--recount", str(patch_file))
                         if applied.code != 0:
                             skipped_hunks += 1
-                            continue
+                            unavailable = True
+                            findings.append(
+                                dict(
+                                    code="MUTATION_UNAVAILABLE",
+                                    severity="high",
+                                    detail=f"Cannot reverse {hunk.file}:{hunk.start_line}",
+                                )
+                            )
+                            break
                         try:
                             hunk_killed = False
-                            for m_idx, (pkg, files) in enumerate(groups):
+                            for m_idx, (pkg, files, timeout) in enumerate(groups):
                                 cmd, pkg_cwd = _build_test_command(
-                                    pkg, mut_wt, files, int(timeout), junit_path=tmp / f"mut-{idx}-{m_idx}.xml"
+                                    pkg,
+                                    mut_wt,
+                                    files,
+                                    int(timeout),
+                                    junit_path=tmp / f"mut-{idx}-{m_idx}.xml",
                                 )
-                                code, _ = _run_cmd(cmd, pkg_cwd, timeout=timeout + 2.0)
+                                code, out = _run_cmd(cmd, pkg_cwd, timeout=timeout + 2.0)
+                                if _unavailable(code, out):
+                                    unavailable = True
+                                    findings.append(
+                                        dict(
+                                            code="MUTATION_UNAVAILABLE",
+                                            severity="high",
+                                            detail=f"{hunk.file}:{hunk.start_line} exit={code}",
+                                        )
+                                    )
+                                    break
                                 if code != 0:
                                     hunk_killed = True
                                     break
+                            if unavailable:
+                                break
                             if hunk_killed:
                                 killed += 1
                             else:
@@ -721,11 +786,16 @@ def run_test_quality(
                                     }
                                 )
                         finally:
-                            run_git(mut_wt, "checkout", "--", hunk.file)
+                            if not existed:
+                                target.unlink(missing_ok=True)
+                            elif run_git(mut_wt, "checkout", "--", hunk.file).code:
+                                raise RuntimeError(f"Cannot restore {hunk.file} after mutation")
 
                     # Advisory expression-level micro-mutants within strict wall-clock budget
                     budget_start = time.monotonic()
                     budget_sec = float(cfg.governance.micro_mutation_budget_seconds)
+                    if unavailable:
+                        micro_mutants = []
                     if micro_mutants:
                         micro_ran = True
                     for mm in micro_mutants:
@@ -734,7 +804,9 @@ def run_test_quality(
                         target_f = mut_wt / mm.file
                         if not target_f.is_file():
                             continue
-                        orig_lines = target_f.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+                        orig_lines = target_f.read_text(encoding="utf-8", errors="replace").splitlines(
+                            keepends=True
+                        )
                         idx_line = mm.line - 1
                         if idx_line < 0 or idx_line >= len(orig_lines):
                             continue
@@ -747,13 +819,13 @@ def run_test_quality(
                         try:
                             mm_killed = False
                             mm_invalid = False
-                            for mm_idx, (pkg, files) in enumerate(groups):
+                            for mm_idx, (pkg, files, timeout) in enumerate(groups):
                                 cmd, pkg_cwd = _build_test_command(
                                     pkg, mut_wt, files, int(timeout), junit_path=tmp / f"mm-{mm_idx}.xml"
                                 )
                                 code, out = _run_cmd(cmd, pkg_cwd, timeout=timeout + 2.0)
                                 if code != 0:
-                                    if SYNTAX_ERR_RE.search(out):
+                                    if _unavailable(code, out) or SYNTAX_ERR_RE.search(out):
                                         mm_invalid = True
                                     else:
                                         mm_killed = True
@@ -773,10 +845,13 @@ def run_test_quality(
                                     }
                                 )
                         finally:
-                            run_git(mut_wt, "checkout", "--", mm.file)
+                            if run_git(mut_wt, "checkout", "--", mm.file).code:
+                                raise RuntimeError(f"Cannot restore {mm.file} after mutation")
                 finally:
                     run_git(cfg.repo_root, "worktree", "remove", "--force", str(mut_wt))
 
+    if receipt == "test-quality.json" and (current_head(wt) != head_sha or run_git(wt, "diff", "--quiet", "HEAD").code):
+        raise ValueError("Ticket head or tracked files changed during verify-tests")
     passed = head_ok and not findings
     report = {
         "ticket": state.ticket,
@@ -786,6 +861,9 @@ def run_test_quality(
         "passed": passed,
         "prod_files": prod_files,
         "test_files": test_files,
+        "batches": [
+            {"package": pkg.name, "files": files, "timeout": budget} for pkg, files, budget in groups
+        ],
         "head": {
             "passed": head_ok,
             "leaked_globals": all_leaked,
@@ -814,5 +892,5 @@ def run_test_quality(
         },
         "findings": findings,
     }
-    store.write_json("test-quality.json", report)
+    store.write_json(receipt, report)
     return report
