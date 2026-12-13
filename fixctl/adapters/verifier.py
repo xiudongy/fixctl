@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from fixctl.core.acceptance import (
     parse_ac_jsonl,
 )
 from fixctl.core.config import FixctlConfig
+from fixctl.core.evidence import input_digest, valid_log
 from fixctl.core.git_ops import changed_files, is_test_file, run_git, run_worktree_setup
 from fixctl.core.performance import measure
 from fixctl.core.revise import can_reuse_base_proof
@@ -304,6 +306,17 @@ def _run_side(
 ) -> dict[str, Any]:
     with measure(store, state, f"{side}.verify") as span:
         result = _run_ephemeral_side(cfg, store, state, wt, side, ac_log)
+        lifecycle = result["lifecycle"]
+        if (
+            cfg.verifier.isolated
+            and cfg.verifier.recover_once
+            and lifecycle.get("torn_down")
+            and (lifecycle.get("up_exit") != 0 or lifecycle.get("healthy") is False)
+        ):
+            # Retry startup once, only after our own previous environment has gone away.
+            ac_log.unlink(missing_ok=True)
+            result = _run_ephemeral_side(cfg, store, state, wt, side, ac_log)
+            result["previous_log"] = lifecycle["log"]
         log = result["lifecycle"]["log"]
         result["log"] = log
         with store.path(log).open("rb") as data:
@@ -327,12 +340,18 @@ def run_verification(
     s_digest = check_scripts_digest(store)
     prior = store.read_json("verify.json")
 
+    inputs = input_digest(cfg, state)
     can_reuse = can_reuse_base_proof(
         prior,
         base_sha=state.base_sha,
         scripts_digest=s_digest,
         defect_digest=d_digest,
-    ) and (not prior.get("ac_digest") or prior.get("ac_digest") == a_digest)
+    ) and (
+        prior.get("ac_digest") == a_digest
+        and prior.get("input_digest") == inputs
+        and valid_log(store, prior["base"])
+        and (cfg.verifier.mode == "worktree" or bool(cfg.verifier.environment_id))
+    )
 
     fix_wt = Path(state.worktree)
     record: dict[str, Any] = {
@@ -340,6 +359,7 @@ def run_verification(
         "base_sha": state.base_sha,
         "head_sha": state.head_sha,
         "mode": cfg.verifier.mode,
+        "input_digest": inputs,
         "ac_digest": a_digest,
         "defect_digest": d_digest,
         "scripts_digest": s_digest,
@@ -370,13 +390,21 @@ def run_verification(
                             )
                     overlaid = _overlay_new_tests(fix_wt, base_wt, state.base_sha, state.head_sha, cfg)
                     base_log = tmp / "base-ac.jsonl"
-                    base_res = _run_side(cfg, store, state, base_wt, "base", base_log)
+                    if side == "both" and cfg.verifier.isolated and cfg.verifier.parallel_sides:
+                        with ThreadPoolExecutor(max_workers=2) as pool:
+                            pending = pool.submit(
+                                _run_side, cfg, store, state, fix_wt, "fix", tmp / "fix-ac.jsonl"
+                            )
+                            base_res = _run_side(cfg, store, state, base_wt, "base", base_log)
+                            record["fix"] = pending.result()
+                    else:
+                        base_res = _run_side(cfg, store, state, base_wt, "base", base_log)
                     base_res["overlaid_tests"] = overlaid
                     record["base"] = base_res
                 finally:
                     run_git(cfg.repo_root, "worktree", "remove", "--force", str(base_wt))
 
-        if side in ("fix", "both"):
+        if side in ("fix", "both") and record["fix"] is None:
             fix_log = tmp / "fix-ac.jsonl"
             record["fix"] = _run_side(cfg, store, state, fix_wt, "fix", fix_log)
 

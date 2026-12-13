@@ -43,3 +43,54 @@ def test_broken_shell_is_never_a_defect_red(tmp_path: Path):
     assert main([*cmd, "verify", "GH-8", "--side", "base"]) == 1
     assert main([*cmd, "done", "GH-8", "repro"]) == 1
     assert store.read_json("verify.json")["base"]["ran"] is False
+
+
+def test_isolated_recovery_once_and_cleanup(tmp_path: Path):
+    options = """
+isolated = true
+recover_once = true
+up = "echo up >> $FIXCTL_TICKET_DIR/history"
+health = "test -f $FIXCTL_TICKET_DIR/recovered"
+health_retries = 1
+down = "touch $FIXCTL_TICKET_DIR/recovered && echo down >> $FIXCTL_TICKET_DIR/history"
+"""
+    repo, store = prepare(tmp_path, options, "ephemeral")
+    assert main(["--repo", str(repo), "verify", "GH-8", "--side", "base"]) == 0
+    base = store.read_json("verify.json")["base"]
+    assert base["ran"] and base["lifecycle"]["torn_down"]
+    assert store.path("history").read_text().splitlines() == ["up", "down", "up", "down"]
+    assert store.path(base["previous_log"]).exists()
+
+
+def test_isolated_parallel_and_serial_default(tmp_path: Path):
+    import json
+
+    for enabled in (False, True):
+        repo, store = prepare(
+            tmp_path / str(enabled), "isolated=true\nparallel_sides=true" if enabled else ""
+        )
+        run = store.path("repro/run.sh")
+        run.write_text("sleep 0.3\n" + run.read_text())
+        assert main(["--repo", str(repo), "verify", "GH-8"]) == 0
+        data = [json.loads(row) for row in store.path("timing.jsonl").read_text().splitlines()]
+        from datetime import datetime
+
+        spans = [
+            (datetime.fromisoformat(r["start"]).timestamp(), r["seconds"])
+            for r in data
+            if r["name"].endswith(".verify")
+        ]
+        assert len(spans) == 2
+        assert (max(t for t, _ in spans) < min(t + d for t, d in spans)) == enabled
+
+
+def test_recovery_and_parallelism_require_explicit_isolation(tmp_path: Path):
+    import pytest
+
+    repo = _init_adaptive_repo(tmp_path)
+    conf = repo / ".fixctl.toml"
+    orig = conf.read_text()
+    for invalid in ("parallel_sides=true", "recover_once=true", 'isolated="false"\nparallel_sides=true'):
+        conf.write_text(orig.replace("[verifier]", "[verifier]\n" + invalid))
+        with pytest.raises(ValueError):
+            load_config(repo)

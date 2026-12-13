@@ -66,6 +66,11 @@ class VerifierConfig:
     health_retries: int = 30
     health_interval_seconds: float = 2.0
     browser: str = ""  # "" | "playwright" | "cdp"
+    isolated: bool = False
+    parallel_sides: bool = False
+    recover_once: bool = False
+    cost: str = "auto"
+    environment_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -271,6 +276,8 @@ class FixctlConfig:
         if raw == "always":
             return True
         if raw == "auto":
+            if self.governance.profile == GovernanceProfile.ADAPTIVE and self.verifier.cost != "auto":
+                return self.verifier.cost == "fast"
             return self.verifier.mode == "worktree"
         return False
 
@@ -375,6 +382,17 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
     mode = str(ver_raw.get("mode", "worktree")).strip().lower()
     if mode not in ("worktree", "ephemeral"):
         raise ValueError(f"verifier.mode must be 'worktree' or 'ephemeral' (got {mode!r})")
+
+    for option in ("isolated","parallel_sides","recover_once"):
+        if not isinstance(ver_raw.get(option,False),bool):
+            raise ValueError(f"verifier.{option} must be a boolean")
+    if (ver_raw.get("parallel_sides") or ver_raw.get("recover_once")) and not ver_raw.get("isolated"):
+        raise ValueError("parallel_sides and recover_once require verifier.isolated=true")
+    if ver_raw.get("recover_once") and (mode != "ephemeral" or not ver_raw.get("up") or not ver_raw.get("down")):
+        raise ValueError("recover_once requires ephemeral up and down commands")
+    cost = ver_raw.get("cost","auto")
+    if cost not in ("auto","fast","expensive"):
+        raise ValueError("verifier.cost must be auto, fast or expensive")
 
     packages: list[PackageConfig] = []
     for idx, item in enumerate(pkgs_raw):
@@ -512,6 +530,11 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             health_retries=int(ver_raw.get("health_retries", 30)),
             health_interval_seconds=float(ver_raw.get("health_interval_seconds", 2.0)),
             browser=str(ver_raw.get("browser", "")),
+            cost=cost,
+            isolated=ver_raw.get("isolated",False),
+            parallel_sides=ver_raw.get("parallel_sides",False),
+            recover_once=ver_raw.get("recover_once",False),
+            environment_id=str(ver_raw.get("environment_id","")),
         ),
         packages=tuple(packages),
     )
@@ -595,6 +618,13 @@ def render_config_toml(cfg: FixctlConfig) -> str:
         f"mode = {_toml_str(cfg.verifier.mode)}  # worktree | ephemeral",
         f"timeout_seconds = {cfg.verifier.timeout_seconds}",
     ]
+    for flag in ("isolated","parallel_sides","recover_once"):
+        if getattr(cfg.verifier,flag):
+            lines.append(f"{flag} = true")
+    if cfg.verifier.cost != "auto":
+        lines.append(f"cost = {_toml_str(cfg.verifier.cost)}")
+    if cfg.verifier.environment_id:
+        lines.append(f"environment_id = {_toml_str(cfg.verifier.environment_id)}")
     if cfg.verifier.up:
         lines.append(f"up = {_toml_str(cfg.verifier.up)}")
     if cfg.verifier.health:

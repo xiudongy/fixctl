@@ -459,7 +459,9 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                 print(f"GATE FAIL: {store.ticket} verify")
                 for r in gate_outcome.reasons:
                     print(f"  - {r}")
-    if any(isinstance(rec.get(side),dict) and rec[side].get("ran") is False for side in ("base","fix")):
+    # A single-side lifecycle probe records its outcome, even if startup failed.
+    unavailable = [entry for side in ("base","fix") if (entry := rec.get(side)) and not entry.get("ran")]
+    if unavailable and (args.side == "both" or any(entry.get("error") for entry in unavailable)):
         return 1
     return 0 if (gate_outcome is None or gate_outcome.passed) else 1
 
