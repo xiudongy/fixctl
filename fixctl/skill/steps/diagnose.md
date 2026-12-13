@@ -8,4 +8,5 @@
    - `affected_acs`: list of reproduced AC IDs
    - `evidence`: concrete observations and `file:line@sha` citations
    - `premise_check` (optional): `{ "checked": true, "elimination_viable": false|true, "existing_alternative": "...", "option_a_local": "...", "option_b_architectural": "..." }`
+   - When a performance fix depends on capacity, measure the densest supported case against the real limit before choosing a design. Record counts and evidence in `premise_check.capacity`, e.g. `{"required":72,"limit":60,"measurement":"6 columns × 12 rows"}`. If demand exceeds the limit, supply both options with measured payload and latency tradeoffs. Expect an architecture decision.
 4. Run `fixctl done <TICKET> diagnose` (if `elimination_viable: true`, `fixctl` stops with `architecture_choice` for a 10-second human A/B decision before coding).

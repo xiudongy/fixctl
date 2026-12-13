@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -140,6 +142,47 @@ def parse_go_test_json(stdout: str) -> ParsedSuite | None:
     )
 
 
+def _node_failures(stdout: str) -> ParsedSuite | None:
+    """Use the Node spec reporter summary once, excluding its repeated failure appendix."""
+    clean = re.sub(r"\x1b\[[0-9;]*m", "", stdout)
+    summary = re.search(r"^ℹ tests (\d+)\s*$", clean, re.M)
+    failed = re.search(r"^ℹ fail ([1-9]\d*)\s*$", clean, re.M)
+    if not summary or not failed:
+        return None
+    if re.search(r"^ℹ cancelled [1-9]", clean, re.M) or clean.count("ℹ tests ") != 1:
+        return None
+    # The appendix lists leaf failures, whereas the progress output also marks parent suites.
+    # Bind the identity to the test location and diagnostic, without storing assertion contents.
+    _, appendix, details = clean.partition("✖ failing tests:")
+    if appendix:
+        entries = re.findall(
+            r"^test at (.+)\n✖ (.+?) \([\d.]+m?s\)\n((?:[ \t]+.*\n?)*)", details, re.M
+        )
+        if any(not diagnostic.strip() for _, _, diagnostic in entries):
+            return None
+        names = []
+        for location, name, diagnostic in entries:
+            reason = diagnostic.split("\n    at ", 1)[0].split("\n      at ", 1)[0].strip()
+            fingerprint = hashlib.sha256(f"{location}\n{reason}".encode()).hexdigest()[:12]
+            names.append(f"{name} [{fingerprint}]")
+    else:
+        names = re.findall(r"^\s*✖ (.+?) \([\d.]+m?s\)\s*$", clean[: summary.start()], re.M)
+    total = int(summary[1])
+    if len(names) != int(failed[1]) or len(set(names)) != len(names) or len(names) > total:
+        return None
+    passed = re.search(r"^ℹ pass (\d+)\s*$", clean, re.M)
+    count = int(passed[1]) if passed else 0
+    return ParsedSuite(
+        "node-spec",
+        total,
+        count,
+        len(names),
+        0,
+        max(0, total - count - len(names)),
+        tuple(TestCaseResult(name, "", "fail") for name in names),
+    )
+
+
 def parse_test_output(
     exit_code: int,
     stdout: str,
@@ -153,6 +196,8 @@ def parse_test_output(
     go_suite = parse_go_test_json(stdout)
     if go_suite is not None:
         return go_suite
+    if exit_code == 1 and (node := _node_failures(stdout)):
+        return node
     return ParsedSuite(
         format="exit-code",
         total=1,

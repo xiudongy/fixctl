@@ -36,6 +36,7 @@ class AcItem:
     injected: str | None = None
     unproven: str | None = None
     withdrawn: str | None = None
+    controls: tuple[str, ...] = ()
 
     def effective_required_level(self) -> str:
         return self.required_level or self.level
@@ -50,6 +51,8 @@ class AcItem:
             "unproven": self.unproven,
             "withdrawn": self.withdrawn,
         }
+        if self.controls:
+            out["controls"] = list(self.controls)
         if self.required_level:
             out["required_level"] = self.required_level
         if self.target_files:
@@ -59,6 +62,7 @@ class AcItem:
     @staticmethod
     def from_dict(d: dict[str, Any]) -> AcItem:
         raw_targets = d.get("target_files")
+        controls = d.get("controls", [])
         targets = tuple(str(x).strip() for x in raw_targets if str(x).strip()) if isinstance(raw_targets, list) else ()
         return AcItem(
             id=str(d.get("id", "")).strip(),
@@ -67,6 +71,7 @@ class AcItem:
             level=str(d.get("level", "unit")).strip().lower(),
             required_level=str(d.get("required_level", "")).strip().lower(),
             target_files=targets,
+            controls=tuple(controls) if isinstance(controls, list) else (),
             injected=str(d["injected"]).strip() if d.get("injected") else None,
             unproven=str(d["unproven"]).strip() if d.get("unproven") else None,
             withdrawn=str(d["withdrawn"]).strip() if d.get("withdrawn") else None,
@@ -103,6 +108,12 @@ def load_acs(store: TicketStore) -> tuple[list[AcItem], list[str]]:
             errors.append(f"ac.json items[{idx}] must be an object")
             continue
         item = AcItem.from_dict(entry)
+        if "controls" in entry and (
+            not item.controls
+            or not all(isinstance(c, str) and re.fullmatch(r"[\w-]{1,64}", c) for c in item.controls)
+            or len(set(item.controls)) != len(item.controls)
+        ):
+            errors.append(f"{item.id}: controls must list distinct nonempty control names")
         if not AC_ID_RE.match(item.id):
             errors.append(f"invalid AC id {item.id!r} (expected AC-1, AC-2, ...)")
         if item.id in seen:
@@ -181,9 +192,9 @@ def verify_freeze(store: TicketStore, items: list[AcItem], frozen: dict[str, Any
     return errors
 
 
-def parse_ac_jsonl(path: Path) -> dict[str, dict[str, str]]:
+def parse_ac_jsonl(path: Path) -> dict[str, dict[str, Any]]:
     """Parse newline-delimited JSON AC execution records (`ac.jsonl`)."""
-    results: dict[str, dict[str, str]] = {}
+    results: dict[str, dict[str, Any]] = {}
     if not path.is_file():
         return results
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -199,12 +210,22 @@ def parse_ac_jsonl(path: Path) -> dict[str, dict[str, str]]:
         ac_id = str(obj.get("ac", "")).strip()
         status = str(obj.get("status", "")).strip().lower()
         if ac_id and status in ("pass", "fail", "skip"):
+            if ac_id in results:
+                results[ac_id] = {"status": "missing", "detail": "duplicate AC observations"}
+                continue
             results[ac_id] = {
                 "status": status,
                 "level": str(obj.get("level", "unit")).strip().lower(),
                 "detail": str(obj.get("detail", "")),
             }
+            if isinstance(obj.get("controls"), dict):
+                results[ac_id]["controls"] = {k: v is True for k, v in obj["controls"].items()}
     return results
+
+
+def failed_controls(item: AcItem, observation: dict[str, Any]) -> list[str]:
+    checks = observation.get("controls")
+    return [c for c in item.controls if not isinstance(checks, dict) or checks.get(c) is not True]
 
 
 def evaluate_rows(
@@ -243,6 +264,10 @@ def evaluate_rows(
         f = fix_measured.get(ac.id, {})
         b_status = b.get("status", "missing")
         f_status = f.get("status", "missing")
+        if failed_controls(ac, b):
+            b_status = "invalid"
+        if failed_controls(ac, f):
+            f_status = "invalid"
         level = f.get("level") or b.get("level") or ac.level
         if ac.kind == "defect":
             met = b_status == "fail" and f_status == "pass"

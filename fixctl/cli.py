@@ -16,8 +16,10 @@ from fixctl.adapters.runtime import setup_runtime
 from fixctl.adapters.stack import detect_repo_config
 from fixctl.adapters.tracker import get_channel, get_forge, get_tracker, resolve_gh_env
 from fixctl.adapters.verifier import run_verification
+from fixctl.core.acceptance import load_acs, verify_freeze
 from fixctl.core.config import CONFIG_FILENAME, FixctlConfig, find_repo_root, load_config, render_config_toml
 from fixctl.core.context_pack import build_context_pack, build_ticket_summary, proof_summary
+from fixctl.core.draft import review_draft
 from fixctl.core.engine import (
     apply_verification_acceptance,
     compute_next,
@@ -33,7 +35,7 @@ from fixctl.core.engine import (
     start_revision,
 )
 from fixctl.core.evidence import publication_error, requires_proof
-from fixctl.core.gates import scope_plan_files
+from fixctl.core.gates import check_baseline, scope_plan_files
 from fixctl.core.git_ops import (
     changed_files,
     check_branch_drift,
@@ -48,7 +50,7 @@ from fixctl.core.harvest import aggregate_harvests, collect_harvest, method_hint
 from fixctl.core.hook import run_hook_from_stdin
 from fixctl.core.label import compute_label
 from fixctl.core.models import RevisionSource, RevisionTrack, Step, StopReason, Tier, Verdict
-from fixctl.core.performance import measure
+from fixctl.core.performance import import_usage, measure
 from fixctl.core.publish import (
     evaluate_auto_merge_eligibility,
     evaluate_t0_issue_close,
@@ -59,7 +61,7 @@ from fixctl.core.render import PrivacyBlockedError, render_ticket_outputs
 from fixctl.core.risk import analyze_risk
 from fixctl.core.scan import run_pattern_scan
 from fixctl.core.scorecard import aggregate_scorecards, build_scorecard, cohorts, save_scorecard
-from fixctl.core.seals import seals_enforced
+from fixctl.core.seals import seals_enforced, sha256_file
 from fixctl.core.state import TicketStore, normalize_ticket_id, utc_now
 from fixctl.core.test_quality import quality_blocked, run_test_quality
 
@@ -626,6 +628,17 @@ def _cmd_verify_tests(args: argparse.Namespace) -> int:
             with store.transaction() as st:
                 st.head_sha = head
             state = store.read()
+    if args.preflight:
+        if args.timeout or args.no_mutation:
+            raise ValueError("--preflight uses the verifier timeout and cannot run mutation")
+        items, errors = load_acs(store)
+        errors.extend(verify_freeze(store, items, state.facts.get("ac_freeze")))
+        if errors:
+            raise ValueError("; ".join(errors))
+        record = run_verification(store, state, cfg, side="base", preflight=True)
+        outcome = check_baseline(store, state, cfg, items, record)
+        _out_json({"preflight": True, "log": record["base"].get("log"), **outcome.to_dict()})
+        return 0 if outcome.passed else 1
     with measure(store, state, "verify-tests") as span:
         res = run_test_quality(
             store,
@@ -640,10 +653,12 @@ def _cmd_verify_tests(args: argparse.Namespace) -> int:
         _out_json(res)
     else:
         mut = res.get("mutation") or {}
+        preview = args.no_mutation and cfg.governance.verify_tests_mutation
+        path = store.path("test-quality-preview.json" if preview else "test-quality.json")
         print(
             f"VERIFY-TESTS: {state.ticket} blocking={res['blocking']} "
             f"(tests={len(res['test_files'])}, base_fast_fail={res['base'].get('failed_fast')}, "
-            f"mutants_killed={mut.get('killed', 0)}/{mut.get('total_hunks', 0)}) -> {store.path('test-quality.json')}"
+            f"mutants_killed={mut.get('killed', 0)}/{mut.get('total_hunks', 0)}) -> {path}"
         )
         for f in res.get("findings", []):
             print(f"  [{f['severity']}] {f['code']}: {f['detail']}")
@@ -705,6 +720,7 @@ def _cmd_resume(args: argparse.Namespace) -> int:
                     state.acceptances.append(
                         {
                             "item": cmd.target,
+                            **_choice_scope(store, cmd.target),
                             "reason": cmd.reason,
                             "author": comment.author,
                             "ref": args.reply,
@@ -815,6 +831,13 @@ def _cmd_waive(args: argparse.Namespace) -> int:
     return 0
 
 
+def _choice_scope(store: TicketStore, item: str) -> dict[str, str]:
+    path = store.path("diagnosis.json")
+    if item == "architecture" and path.is_file():
+        return {"diagnosis_digest": sha256_file(path)}
+    return {}
+
+
 def _cmd_accept(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     author = args.author or os.environ.get("USER", "human")
@@ -824,6 +847,7 @@ def _cmd_accept(args: argparse.Namespace) -> int:
         state.acceptances.append(
             {
                 "item": args.item,
+                **_choice_scope(store, args.item),
                 "author": author,
                 "reason": args.reason,
                 "comment": args.comment or "",
@@ -875,6 +899,17 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
     state = store.read()
+
+    if args.draft_only or args.partial:
+        if not (args.draft_only and args.partial) or args.allow_drift:
+            raise ValueError("Use --draft-only --partial together, without --allow-drift")
+        try:
+            result = review_draft(store, cfg, dry_run=args.dry_run)
+        except PrivacyBlockedError as exc:
+            print(f"PRIVACY BLOCKED: {exc}", file=sys.stderr)
+            return 3
+        _out_json(result)
+        return 0
 
     if not args.dry_run:
         missing = missing_prerequisites(state, Step.PUBLISH, cfg)
@@ -1118,6 +1153,14 @@ def _cmd_harvest(args: argparse.Namespace) -> int:
         res["promoted_checklists"] = promote_checklists(store, cfg.checklists_root)
     _out_json(res)
     return 0 if res.get("valid", True) else 1
+
+
+def _cmd_usage(args: argparse.Namespace) -> int:
+    store = _store(_load_ctx(args.repo), args.ticket)
+    count = import_usage(store, sys.stdin)
+    save_scorecard(store)
+    _out_json({"ticket": store.ticket, "added": count})
+    return 0
 
 
 def _cmd_scorecard(args: argparse.Namespace) -> int:
@@ -1430,7 +1473,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Deterministic test quality audit: base fast-fail/deadlock, global leaks, and hunk-level mutation",
     )
     p_vt.add_argument("ticket")
-    p_vt.add_argument("--no-mutation", action="store_true", help="Skip hunk-level mutation checks")
+    p_vt.add_argument("--preflight", action="store_true", help="Check the base test overlay against the frozen Oracle without issuing a gate receipt")
+    p_vt.add_argument("--no-mutation", action="store_true", help="Skip mutation (preview only when mutation is required)")
     p_vt.add_argument("--timeout", type=int, default=0, help="Per-run timeout in seconds")
     p_vt.add_argument("--json", action="store_true")
     p_vt.set_defaults(func=_cmd_verify_tests)
@@ -1509,6 +1553,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pub = sub.add_parser("publish", help="Push branch, create/update Draft PR, and post verified summary")
     p_pub.add_argument("ticket")
+    p_pub.add_argument("--draft-only", action="store_true", help="Request feedback only, requires --partial")
+    p_pub.add_argument("--partial", action="store_true", help="Keep the decision STOP and all gates open")
     p_pub.add_argument("--dry-run", action="store_true")
     p_pub.add_argument("--allow-drift", action="store_true", help="Publish even if default branch drifted")
     p_pub.add_argument(
@@ -1551,6 +1597,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc = sub.add_parser("doctor", help="Check repository, tooling, config, and guardrail readiness")
     p_doc.add_argument("--json", action="store_true")
     p_doc.set_defaults(func=_cmd_doctor)
+
+    p_usage = sub.add_parser("usage", help="Import scoped per-request token counters from JSONL on stdin")
+    p_usage.add_argument("ticket")
+    p_usage.set_defaults(func=_cmd_usage)
 
     p_hook = sub.add_parser("hook", help="Execute PreToolUse / SubagentStop / Stop guardrail hook from stdin")
     p_hook.set_defaults(func=_cmd_hook)

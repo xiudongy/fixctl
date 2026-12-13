@@ -302,18 +302,23 @@ class TicketStore:
             raise
 
     @contextlib.contextmanager
-    def transaction(self) -> Iterator[TicketState]:
+    def lock(self) -> Iterator[None]:
         self.ensure_dir()
         with open(self.lock_path, "a+", encoding="utf-8") as lock_fh:
             if fcntl is not None:
                 fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             try:
-                state = self.read() if self.exists() else TicketState(ticket=self.ticket)
-                yield state
-                self.write(state)
+                yield
             finally:
                 if fcntl is not None:
                     fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[TicketState]:
+        with self.lock():
+            state = self.read() if self.exists() else TicketState(ticket=self.ticket)
+            yield state
+            self.write(state)
 
     def read_json(self, rel: str) -> dict[str, Any]:
         p = self.path(rel)

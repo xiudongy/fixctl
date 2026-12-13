@@ -242,11 +242,9 @@ def _classify_failures(
     preexisting_failures: list[str],
 ) -> None:
     """Partition head failures into regressions vs preexisting base failures."""
-    if not head_failed and code_h != 0:
-        if code_b == 0:
-            new_failures.append(f"{pkg_name}: suite exited {code_h} on head (passed on base)")
-        else:
-            preexisting_failures.append(f"{pkg_name}: suite failed on both base and head")
+    if code_h != 0 and (not head_failed or head_failed == {"suite::command"}):
+        reason = "passed on base" if code_b == 0 else "cannot match failures by name"
+        new_failures.append(f"{pkg_name}: suite exited {code_h} on head ({reason})")
         return
     for name in sorted(head_failed - base_failed):
         new_failures.append(f"{pkg_name}:{name}")
@@ -339,7 +337,7 @@ def run_related_tests(
                             c_exit = int(loaded.get("base_exit", 1))
                             c_failed = loaded.get("failed_names", [])
                             # Reject poisoned cache entries (timeouts or unparsed infra crashes)
-                            if c_exit != 124 and (c_exit == 0 or (isinstance(c_failed, list) and bool(c_failed))):
+                            if c_exit != 124 and c_failed != ["suite::command"] and (c_exit == 0 or (isinstance(c_failed, list) and bool(c_failed))):
                                 cached_base = loaded
                     except (OSError, ValueError):
                         cached_base = None
@@ -396,7 +394,7 @@ def run_related_tests(
                                 base_failed = set(suite_b.failed_names())
                                 # Persist reusable base-side result only for clean pass or parsed test failures
                                 # (never cache timeouts or unparseable infrastructure crashes).
-                                if code_b != 124 and (code_b == 0 or bool(base_failed)):
+                                if code_b != 124 and (code_b == 0 or (suite_b.format != "exit-code" and base_failed)):
                                     with contextlib.suppress(OSError):
                                         _write_json_atomic(
                                             cache_file,

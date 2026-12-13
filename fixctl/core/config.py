@@ -102,6 +102,8 @@ class GovernanceConfig:
     parallel_fix_shards: bool = True
     auto_harvest_on_publish: bool = True
     verify_tests_timeout_seconds: int = 15
+    slow_test_globs: tuple[str, ...] = ()
+    slow_test_timeout_seconds: int = 180
     verify_tests_mutation: bool = True
     micro_mutation_max: int = 8
     micro_mutation_budget_seconds: int = 25
@@ -354,6 +356,13 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
     if cost not in ("auto", "fast", "expensive"):
         raise ValueError("verifier.cost must be auto, fast or expensive")
 
+    slow_globs = gov_raw.get("slow_test_globs", [])
+    if not isinstance(slow_globs, list) or not all(isinstance(g, str) and g.strip() for g in slow_globs):
+        raise ValueError("slow_test_globs must be a list of nonempty repository-relative globs")
+    for name in ("verify_tests_timeout_seconds", "slow_test_timeout_seconds"):
+        if name in gov_raw and (type(gov_raw[name]) is not int or gov_raw[name] <= 0):
+            raise ValueError(f"{name} must be a positive integer")
+
     packages: list[PackageConfig] = []
     for idx, item in enumerate(pkgs_raw):
         if not isinstance(item, dict):
@@ -451,6 +460,8 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             parallel_fix_shards=bool(gov_raw.get("parallel_fix_shards", True)),
             auto_harvest_on_publish=bool(gov_raw.get("auto_harvest_on_publish", True)),
             verify_tests_timeout_seconds=int(gov_raw.get("verify_tests_timeout_seconds", 15)),
+            slow_test_globs=tuple(slow_globs),
+            slow_test_timeout_seconds=gov_raw.get("slow_test_timeout_seconds", 180),
             verify_tests_mutation=bool(gov_raw.get("verify_tests_mutation", True)),
             micro_mutation_max=int(gov_raw.get("micro_mutation_max", 8)),
             micro_mutation_budget_seconds=int(gov_raw.get("micro_mutation_budget_seconds", 25)),
@@ -552,6 +563,9 @@ def render_config_toml(cfg: FixctlConfig) -> str:
         f"size_review_files = {cfg.governance.size_review_files}",
         f"size_review_lines = {cfg.governance.size_review_lines}",
         f"scope_max_bytes = {cfg.governance.scope_max_bytes}",
+        f"verify_tests_timeout_seconds = {cfg.governance.verify_tests_timeout_seconds}",
+        f"slow_test_timeout_seconds = {cfg.governance.slow_test_timeout_seconds}",
+        f"slow_test_globs = [{', '.join(map(_toml_str, cfg.governance.slow_test_globs))}]",
         *(["auto_harvest_on_publish = false"] if not cfg.governance.auto_harvest_on_publish else []),
         "",
         "[privacy]",

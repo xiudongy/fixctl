@@ -27,6 +27,8 @@
 
 风险决定审查深度，验证成本决定先后顺序。首次代码交付都要独立审查当前证据。详见 [Adaptive 调度和耗时统计](docs/ADAPTIVE-DELIVERY.md)。
 
+[性能问题实战](docs/ADAPTIVE-DELIVERY.md#checking-a-performance-fix) 介绍如何校验探针、提前识别容量限制、分组执行慢测试、在 STOP 时发起仅供评审的 Draft PR，并按角色统计 token。
+
 ## 交付保障
 
 | 六大核心价值 | `fixctl` 在生产系统中的硬保障 |

@@ -97,6 +97,9 @@ def build_scorecard(store: TicketStore, *, timeline: bool = False) -> dict[str, 
         else:
             intervals.append({**event, "since_previous_seconds": None})
         previous = at
+    draft = store.read_json("draft.json")
+    if draft:
+        draft["current"] = draft.get("head_sha") == state.head_sha and not published
     card = {
         "ticket": state.ticket,
         "generated_at": utc_now(),
@@ -110,6 +113,9 @@ def build_scorecard(store: TicketStore, *, timeline: bool = False) -> dict[str, 
         else None,
         "first_delivery_reworks": first.get("reworks"),
         "usage": token_usage(store),
+        "oracle_version": state.facts.get("oracle_version", 1),
+        "draft": draft or None,
+        "capacity_exceeded": bool(state.facts.get("capacity_exceeded")),
         **timings(store, timeline),
         **({"events": intervals, "pauses": state.facts.get("pauses", [])} if timeline else {}),
         "ac_total": sum(not row.ac.withdrawn for row in label_report.ac_rows),

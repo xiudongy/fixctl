@@ -258,6 +258,9 @@ NON_PROD_DIRS = ("docs/", ".github/", ".vscode/", ".idea/", ".fixctl/")
 
 def is_test_file(rel_path: str, test_globs: Sequence[str] = DEFAULT_TEST_GLOBS) -> bool:
     norm = strip_dot_slash(rel_path)
+    # A migration such as 0038_payment_intents_is_test.sql is production data.
+    if test_globs == DEFAULT_TEST_GLOBS and norm.lower().endswith(".sql"):
+        return any(part in ("test", "tests", "__tests__", "spec", "specs") for part in norm.lower().split("/")[:-1])
     for pattern in test_globs:
         if fnmatch.fnmatch(norm, pattern):
             return True

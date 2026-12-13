@@ -11,6 +11,7 @@ from fixctl.core.acceptance import (
     AcItem,
     ac_digest,
     check_scripts_digest,
+    failed_controls,
     load_acs,
     verify_freeze,
 )
@@ -101,6 +102,8 @@ def verification_error(
             if item.withdrawn or item.unproven:
                 continue
             observation = side.get("acs", {}).get(item.id, {})
+            if missing := failed_controls(item, observation):
+                return f"{key} {item.id} failed or missing controls: {', '.join(missing)}"
             if LEVEL_RANK.get(observation.get("level"), 0) < LEVEL_RANK[item.effective_required_level()]:
                 return f"{key} {item.id} requires {item.effective_required_level()} proof"
     return ""
@@ -200,6 +203,8 @@ def invalidate_stale(store: TicketStore, state: TicketState, cfg: FixctlConfig) 
 
 
 def publication_error(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> str:
+    if (state.stopped or {}).get("reason") in ("product_question", "architecture_choice"):
+        return "Decision STOP is still open. Resolve and resume before publishing"
     if not requires_proof(state):
         return ""
     error = proof_error(store, state, cfg)

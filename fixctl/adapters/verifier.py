@@ -310,6 +310,7 @@ def run_verification(
     cfg: FixctlConfig,
     *,
     side: str = "both",  # "base" | "fix" | "both"
+    preflight: bool = False,
 ) -> dict[str, Any]:
     """Execute frozen ACs on `base` and/or `fix`, reusing verified `base` evidence only when digests match."""
     items, _ = load_acs(store)
@@ -387,5 +388,5 @@ def run_verification(
             fix_log = tmp / "fix-ac.jsonl"
             record["fix"] = _run_side(cfg, store, state, fix_wt, "fix", fix_log)
 
-    store.write_json("verify.json", record)
+    store.write_json("preflight-base.json" if preflight else "verify.json", record)
     return record

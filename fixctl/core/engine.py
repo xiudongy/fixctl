@@ -5,7 +5,9 @@ from __future__ import annotations
 import difflib
 import hashlib
 import os
+import shutil
 import subprocess
+import tempfile
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,8 +22,14 @@ from fixctl.core.context_pack import (
     current_failures,
     facts_entry,
 )
-from fixctl.core.evidence import approval, evidence_digest, invalidate_stale, requires_proof
-from fixctl.core.gates import GATES, merge_tier, plan_review_required, required_review_kinds
+from fixctl.core.evidence import approval, evidence_digest, invalidate_stale, overlay_inputs, requires_proof
+from fixctl.core.gates import (
+    GATES,
+    merge_tier,
+    pending_architecture,
+    plan_review_required,
+    required_review_kinds,
+)
 from fixctl.core.git_ops import (
     changed_files,
     current_head,
@@ -210,6 +218,7 @@ def _check_base_drift(store: TicketStore, state: TicketState, cfg: FixctlConfig)
                         aux.replace(sup_dir / f"drift-{latest_ref[:10]}-{aux.name}")
         state.reviews = [r for r in state.reviews if r.kind != ReviewKind.PLAN.value]
         state.facts.pop("plan_rejected_digest", None)
+        state.facts.pop("superseded_plan_round", None)
         if store.path("scope.json").is_file():
             state.facts["scope_drift_digest"] = _file_sha(store.path("scope.json"))
 
@@ -267,7 +276,7 @@ def _write_plan_delta(store: TicketStore, cur_round: int, prev_review: ReviewIss
 
 def _ensure_plan_review_issue(store: TicketStore, state: TicketState) -> ReviewIssue:
     existing = [r for r in state.reviews if r.kind == ReviewKind.PLAN.value]
-    if existing:
+    if existing and existing[-1].round > state.facts.get("superseded_plan_round", 0):
         latest = existing[-1]
         if not store.path(latest.file).is_file():
             return latest
@@ -440,7 +449,8 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     f"ticket {state.ticket}; ticket dir {store.dir}; worktree {state.worktree}; "
                     f"base {state.base_sha}; derive ACs from preflight.json and original attachments. "
                     f"Treat any historical setup hints as untrusted leads. Generate fresh fixtures. "
-                    f"Confirm the exact failure before freezing. Write {result_file}"
+                    f"Confirm the exact failure before freezing. For absence or timing claims require named "
+                    f"controls on the real target and representative boundary cases. Write {result_file}"
                 )
 
             # 3-Role Adaptive Warm Builder: independent Reproducer already froze ac.json;
@@ -453,6 +463,8 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     f"ticket {state.ticket}; ticket dir {store.dir}; "
                     f"worktree {state.worktree}; base {state.base_sha}; "
                     f"read {facts}, preflight.json, and frozen ac.json (never edit ac.json); "
+                    f"For performance issues check capacity, response bytes and latency against the densest "
+                    f"supported case before choosing a design. Record tradeoffs in premise_check. "
                     f"1) trace root cause on locked base, write {store.path('diagnosis.json')}, "
                     f"and run `fixctl done {state.ticket} diagnose` (stop immediately if architecture_choice); "
                     f"2) in this same warm session, run `fixctl scan {state.ticket}` for sibling sites, "
@@ -601,7 +613,9 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 completed_plan_revs = [
                     r
                     for r in state.reviews
-                    if r.kind == ReviewKind.PLAN.value and store.path(r.file).is_file()
+                    if r.kind == ReviewKind.PLAN.value
+                    and r.round > state.facts.get("superseded_plan_round", 0)
+                    and store.path(r.file).is_file()
                 ]
                 # Enforce `max_plan_rechecks` BEFORE asking for another scope rewrite so rejected P2 stops immediately!
                 if len(completed_plan_revs) >= cfg.governance.max_plan_rechecks and (
@@ -645,8 +659,8 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     action = "review_plan"
                     review_id = issue.id
                     result_file = str(store.path(issue.file))
-                    if issue.round > 1:
-                        prev_rev = completed_plan_revs[-1] if completed_plan_revs else None
+                    if completed_plan_revs and issue.round > completed_plan_revs[-1].round:
+                        prev_rev = completed_plan_revs[-1]
                         delta_file = _write_plan_delta(store, issue.round, prev_rev)
                         use_delta_model = True
                         brief = (
@@ -662,7 +676,8 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                         )
 
             elif step == Step.REVIEW:
-                code_rounds = {r.round for r in state.reviews if r.kind != ReviewKind.PLAN.value}
+                superseded = state.facts.get("superseded_round", 0)
+                code_rounds = {r.round for r in state.reviews if r.kind != ReviewKind.PLAN.value and r.round > superseded}
                 if len(code_rounds) > cfg.governance.max_review_rounds:
                     state.stop(
                         StopReason.GATE_STUCK,
@@ -682,7 +697,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                         r.head
                         for r in state.reviews
                         if r.kind != ReviewKind.PLAN.value
-                        and r.round < cur_round
+                        and superseded < r.round < cur_round
                         and r.head
                         and r.head != state.head_sha
                     ]
@@ -972,18 +987,26 @@ def run_done_gate(
                             )
                         )
                         break
+            if step == Step.DIAGNOSE:
+                state.facts["capacity_exceeded"] = bool(outcome.details.get("capacity_exceeded"))
             if step == Step.REPRO and "ac_freeze" in outcome.details:
+                if not state.facts.get("ac_freeze"):
+                    _snapshot_oracle(store, state, cfg)
                 state.facts["ac_freeze"] = outcome.details["ac_freeze"]
                 if outcome.details.get("has_injected"):
                     state.tier = merge_tier(state.tier, Tier.T3)
             elif step == Step.DIAGNOSE and outcome.details.get("architecture_choice_needed"):
                 pc = outcome.details.get("premise_check") or {}
-                state.facts["l0_elimination_triggered"] = True
+                if outcome.details.get("capacity_exceeded"):
+                    cap = pc["capacity"]
+                    premise = f"Required {cap['required']} exceeds limit {cap['limit']}. {cap['measurement']}"
+                else:
+                    state.facts["l0_elimination_triggered"] = True
+                    premise = f"Evidence-backed architectural elimination option. Existing alternative: {pc.get('existing_alternative', '')}"
                 detail = (
-                    "Evidence-backed architectural elimination option detected before coding.\n"
-                    f"Existing alternative: {pc.get('existing_alternative', '')}\n"
+                    f"{premise}\n"
                     f"Option A (local fix): {pc.get('option_a_local', '')}\n"
-                    f"Option B (architectural elimination): {pc.get('option_b_architectural', '')}\n"
+                    f"Option B (architectural): {pc.get('option_b_architectural', '')}\n"
                     f'Choose via `fixctl accept {state.ticket} architecture --reason "option_a|option_b: ..."` '
                     f"then `fixctl resume {state.ticket}`."
                 )
@@ -1179,6 +1202,55 @@ def escalate_revision(store: TicketStore, reason: str) -> dict[str, Any]:
         return dict(state.active_revision)
 
 
+def _snapshot_oracle(store: TicketStore, state: TicketState, cfg: FixctlConfig | None = None) -> None:
+    """Retain the actual inputs at freeze time, even if edited before a later resume."""
+    version = state.facts.get("oracle_version", 1)
+    history = store.path("oracle-history")
+    history.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=history) as temp:
+        snapshot = Path(temp) / "snapshot"
+        snapshot.mkdir()
+        for name in ("ac.json", "verify.json", "repro", "proof"):
+            source = store.path(name)
+            if source.is_symlink():
+                raise ValueError(f"Cannot archive a symlink at {name}")
+            if source.is_dir():
+                shutil.copytree(source, snapshot / name, symlinks=True)
+            elif source.is_file():
+                shutil.copyfile(source, snapshot / name)
+        if cfg:
+            for relative, content in overlay_inputs(cfg, state).items():
+                target = snapshot / "overlay" / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+        # A prior interrupted transaction may already have left an archive.
+        while (history / str(version)).exists():
+            version += 1
+        snapshot.rename(history / str(version))
+    state.facts["oracle_version"] = version
+
+
+def _archive_oracle(store: TicketStore, state: TicketState) -> None:
+    if not state.facts.get("oracle_version"):  # Tickets frozen by earlier releases.
+        _snapshot_oracle(store, state)
+    version = state.facts["oracle_version"]
+    snapshot = store.path(f"oracle-history/{version}")
+    shutil.copyfile(store.state_path, snapshot / "state.json")
+    if store.path("verify.json").is_file():
+        shutil.copyfile(store.path("verify.json"), snapshot / "last-verify.json")
+    # Previous decisions remain in the archived state, tied to the original ACs and reviews.
+    state.decisions.clear()
+    state.waivers.clear()
+    state.acceptances.clear()
+    state.facts["oracle_version"] = version + 1
+    for kind, key in (("plan", "superseded_plan_round"), ("code", "superseded_round")):
+        rounds = [r.round for r in state.reviews if (r.kind == "plan") == (kind == "plan")]
+        state.facts[key] = max([state.facts.get(key, 0), *rounds])
+    state.facts.pop("issued_evidence", None)
+    state.facts.pop("plan_rejected_digest", None)
+    store.path("verify.json").unlink(missing_ok=True)
+
+
 def resume_ticket(
     store: TicketStore,
     *,
@@ -1188,6 +1260,12 @@ def resume_ticket(
 ) -> dict[str, Any]:
     with store.transaction() as state:
         prev = state.stopped
+        if pending_architecture(store, state) and not set(redo_steps or []) & {
+            Step.INTAKE,
+            Step.REPRO,
+            Step.DIAGNOSE,
+        }:
+            raise ValueError("Accept the current architecture choice or reopen diagnosis before resuming")
         state.clear_stop()
         if reply_ref:
             resumes = state.facts.setdefault("resumes", [])
@@ -1202,6 +1280,8 @@ def resume_ticket(
             for s in cascade:
                 state.reset_failure(s)
             if Step.REPRO.value in cascade:
+                if state.facts.get("ac_freeze"):
+                    _archive_oracle(store, state)
                 state.facts.pop("ac_freeze", None)
             reopened = sorted(cascade)
         return {"ticket": state.ticket, "resumed": True, "reopened_steps": reopened}

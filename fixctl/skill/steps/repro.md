@@ -10,6 +10,7 @@
    }
    ```
 2. Author a minimal reproduction (`repro/run.sh` emitting `ac.jsonl` lines, or a failing regression test run via configured `test_cmd`).
+   For a zero count, absence or timing claim, add `"controls":["forced","idle"]` to the AC. Force a known positive on the real target and a known negative. Emit `"controls":{"forced":true,"idle":true}` on the same AC line only when each check actually succeeds. Compare the measurements against independent observations. For pagination, honor requested size, cursor and payload size in the fixture. Exercise typical, dense and mixed layouts.
 3. Record environment/setup quirks in `facts.md` (aim for 60 lines or 6 KB, retain essential details).
 4. Run `fixctl verify <TICKET> --side base` and confirm every active defect AC **FAILS (RED)** on locked `base`.
    Verify the actual assertion failure in the log. Check that every guard passes and each AC meets its required level. Correct the script or environment and rerun base before freezing. Never relabel a unit run as UI proof.
