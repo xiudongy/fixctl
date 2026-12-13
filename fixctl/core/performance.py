@@ -62,6 +62,7 @@ def token_usage(store: TicketStore) -> dict[str, Any] | None:
     """Host opt-in JSONL. Input includes cached tokens. IDs deduplicate retries of the same export."""
     totals: Counter[str] = Counter()
     roles: Counter[str] = Counter()
+    stages: Counter[str] = Counter()
     costs: list[int] = []
     seen: set[str] = set()
     for row in _records(store, "usage.jsonl"):
@@ -96,6 +97,13 @@ def token_usage(store: TicketStore) -> dict[str, Any] | None:
             long_inputs=int(inp > 100000),
         )
         roles[role] += inp + out
+        step = row.get("step")
+        stages[
+            step
+            if step
+            in ("intake", "repro", "diagnose", "scope", "fix", "review", "verify", "evidence", "publish")
+            else "unknown"
+        ] += inp + out
         cost = row.get("cost_microusd")
         if type(cost) is int and cost >= 0:
             costs.append(cost)
@@ -104,13 +112,14 @@ def token_usage(store: TicketStore) -> dict[str, Any] | None:
     return {
         **totals,
         "by_role": dict(roles),
+        "by_step": dict(stages),
         "cost_microusd": sum(costs) if len(costs) == totals["requests"] else None,
     }
 
 
 def timings(store: TicketStore, timeline: bool) -> dict[str, Any]:
     """Measure interval union. Do not infer blocking time or agent activity from gaps."""
-    spans = []
+    spans: list[tuple[float, float, dict[str, Any]]] = []
     seen: set[str] = set()
     for row in _records(store, "timing.jsonl"):
         if row["id"] in seen:
@@ -128,12 +137,19 @@ def timings(store: TicketStore, timeline: bool) -> dict[str, Any]:
         seen.add(row["id"])
         spans.append((ts, ts + duration, row))
     spans.sort(key=lambda x: x[0])
-    end = float("-inf")
-    seconds = 0.0
-    for a, b, _ in spans:
-        seconds += max(0, b - max(a, end))
-        end = max(end, b)
-    data: dict[str, Any] = {"observed_seconds": round(seconds, 3) if spans else None}
+    totals: dict[str, float] = {}
+    ends: dict[str, float] = {}
+    for a, b, event in spans:
+        name = event.get("name")
+        for key in ("_all", name):
+            if isinstance(key, str) and key:
+                last = ends.setdefault(key, a)
+                totals[key] = totals.get(key, 0.0) + max(0.0, b - max(a, last))
+                ends[key] = max(last, b)
+    data: dict[str, Any] = {
+        "observed_seconds": round(totals.pop("_all", 0), 3) if spans else None,
+        "seconds_by_operation": {k: round(v, 3) for k, v in totals.items()},
+    }
     if timeline:
         fields = ("name", "id", "revision", "base", "head", "start", "seconds", "status")
         data["timeline"] = [{k: row.get(k) for k in fields} for _, _, row in spans]

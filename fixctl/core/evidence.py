@@ -87,19 +87,21 @@ def proof_error(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> st
     return ""
 
 
-def evidence_name(store: TicketStore) -> str:
-    return f"review-E-{evidence_digest(store)}.json"
-
-
 def gate_evidence(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateOutcome:
     error = proof_error(store, state, cfg)
     digest = evidence_digest(store)
     verified = state.passed_gate(Step.VERIFY, head=state.head_sha)
     if error or not verified or verified.details.get("evidence_digest") != digest:
         return GateOutcome(False, (error or "verification record changed",), next_action="refresh_proof")
-    name = evidence_name(store)
     issued = state.facts.get("issued_evidence", {})
-    if issued.get("file") != name or issued.get("head") != state.head_sha:
+    name = issued.get("file")
+    if (
+        not name
+        or name != f"review-{issued.get('id')}.json"
+        or Path(name).name != name
+        or issued.get("digest") != digest
+        or issued.get("head") != state.head_sha
+    ):
         return GateOutcome(False, ("request evidence review via next first",), next_action="start_review")
     data = store.read_json(name)
     if seals_enforced(cfg):
@@ -110,7 +112,7 @@ def gate_evidence(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> 
         data.get("head") != state.head_sha
         or data.get("evidence_digest") != digest
         or data.get("kind") != "evidence"
-        or data.get("review_id") != f"E-{digest}"
+        or data.get("review_id") != issued.get("id")
     ):
         return GateOutcome(False, ("missing or mismatched independent evidence review",))
     if data.get("verdict") == "changes_requested":

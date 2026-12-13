@@ -87,12 +87,23 @@ def build_scorecard(store: TicketStore, *, timeline: bool = False) -> dict[str, 
             if isinstance(f, dict) and str(f.get("severity", "")).lower() in ("critical", "high", "medium"):
                 post_plan_defects += 1
 
+    # Gate intervals include orchestration and waits. Never label them as model-active time.
+    previous = created
+    intervals = []
+    for event in events:
+        at = _parse_iso(event["at"])
+        if previous and at and previous.tzinfo == at.tzinfo and at >= previous:
+            intervals.append({**event, "since_previous_seconds": int((at - previous).total_seconds())})
+        else:
+            intervals.append({**event, "since_previous_seconds": None})
+        previous = at
     card = {
         "ticket": state.ticket,
         "generated_at": utc_now(),
         "schema": 2,
         "created_at": state.created_at,
         "profile": state.facts.get("profile"),
+        "cost": state.facts.get("cost"),
         "verifier": state.facts.get("verifier"),
         "first_published_at": finished.isoformat() if finished else None,
         "engineering_seconds": max(0, int((finished - created).total_seconds()))
@@ -101,9 +112,9 @@ def build_scorecard(store: TicketStore, *, timeline: bool = False) -> dict[str, 
         "first_delivery_reworks": first.get("reworks"),
         "usage": token_usage(store),
         **timings(store, timeline),
-        **({"events": events, "pauses": state.facts.get("pauses", [])} if timeline else {}),
-        "ac_total": len(label_report.ac_rows),
-        "ac_met": sum(row.met for row in label_report.ac_rows),
+        **({"events": intervals, "pauses": state.facts.get("pauses", [])} if timeline else {}),
+        "ac_total": sum(not row.ac.withdrawn for row in label_report.ac_rows),
+        "ac_met": sum(row.met and not row.ac.withdrawn for row in label_report.ac_rows),
         "human_decisions": len(state.decisions) + len(state.acceptances) + len(state.waivers),
         "tier": state.tier.value,
         "conclusion": state.conclusion.value if state.conclusion else None,
@@ -157,3 +168,28 @@ def aggregate_scorecards(
             raise ValueError("--last must be positive")
         stores = sorted(stores, key=lambda st: st.read().created_at, reverse=True)[:last]
     return [build_scorecard(st, timeline=timeline) for st in stores]
+
+
+def cohorts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Descriptive first-delivery times. Never combine different verifier schedules."""
+    from math import ceil
+    from statistics import median
+
+    keys = ("tier", "profile", "verifier", "cost")
+    groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for row in rows:
+        key = tuple(row.get(k) or "unknown" for k in keys)
+        groups.setdefault(key, []).append(row)
+    result = []
+    for key, group in sorted(groups.items()):
+        values = sorted(r["engineering_seconds"] for r in group if r["engineering_seconds"] is not None)
+        result.append(
+            {
+                **dict(zip(keys, key, strict=True)),
+                "total": len(group),
+                "completed": len(values),
+                "p50_seconds": median(values) if values else None,
+                "p90_seconds": values[ceil(len(values) * 0.9) - 1] if values else None,
+            }
+        )
+    return result

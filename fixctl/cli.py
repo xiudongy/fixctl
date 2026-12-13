@@ -57,7 +57,7 @@ from fixctl.core.related import run_related_tests
 from fixctl.core.render import PrivacyBlockedError, render_ticket_outputs
 from fixctl.core.risk import analyze_risk
 from fixctl.core.scan import run_pattern_scan
-from fixctl.core.scorecard import aggregate_scorecards, build_scorecard, save_scorecard
+from fixctl.core.scorecard import aggregate_scorecards, build_scorecard, cohorts, save_scorecard
 from fixctl.core.seals import seals_enforced
 from fixctl.core.state import TicketStore, normalize_ticket_id, utc_now
 from fixctl.core.test_quality import run_test_quality
@@ -199,6 +199,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         state.facts.update(
             profile=cfg.governance.profile.value,
             verifier=cfg.verifier.mode,
+            cost=cfg.verifier.cost,
             environment_id=cfg.verifier.environment_id,
         )
         state.title = title or f"Bugfix {tid}"
@@ -542,7 +543,10 @@ def _cmd_related(args: argparse.Namespace) -> int:
             )
         return 0 if prior.get("passed") else 1
 
-    res = run_related_tests(cfg.repo_root, wt, state.base_sha, head, cfg)
+    state.head_sha = head
+    with measure(store, state, "related") as span:
+        res = run_related_tests(cfg.repo_root, wt, state.base_sha, head, cfg)
+        span["status"] = "ok" if res["passed"] else "failed"
     store.write_json("related.json", res)
     if args.json:
         _out_json(res)
@@ -1119,7 +1123,9 @@ def _cmd_scorecard(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     if args.all:
         rows = aggregate_scorecards(cfg.tickets_root, last=args.last, timeline=args.timeline)
-        if args.json or args.timeline:
+        if args.cohorts:
+            _out_json(cohorts(rows))
+        elif args.json or args.timeline:
             _out_json(rows)
         else:
             for r in rows:
@@ -1131,8 +1137,8 @@ def _cmd_scorecard(args: argparse.Namespace) -> int:
     if not args.ticket:
         print("error: provide <ticket> or --all", file=sys.stderr)
         return 2
-    if args.last is not None:
-        raise ValueError("--last requires --all")
+    if args.last is not None or args.cohorts:
+        raise ValueError("--last and --cohorts require --all")
     card = build_scorecard(_store(cfg, args.ticket), timeline=args.timeline)
     _out_json(card)
     return 0
@@ -1527,6 +1533,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument("--json", action="store_true")
     p_sc.add_argument("--last", type=int, help="Most recently opened tickets with --all")
     p_sc.add_argument("--timeline", action="store_true", help="Include observed spans and gate history")
+    p_sc.add_argument(
+        "--cohorts",
+        action="store_true",
+        help="Compare completed and unfinished tickets by tier, profile, verifier and cost",
+    )
     p_sc.set_defaults(func=_cmd_scorecard)
 
     p_set = sub.add_parser("setup", help="Install bundled skill pack, subagent roles & guardrail hooks")

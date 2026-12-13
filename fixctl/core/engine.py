@@ -20,7 +20,7 @@ from fixctl.core.context_pack import (
     current_failures,
     facts_entry,
 )
-from fixctl.core.evidence import approval, evidence_digest, evidence_name, invalidate_stale, pilot
+from fixctl.core.evidence import approval, evidence_digest, invalidate_stale, pilot
 from fixctl.core.gates import GATES, merge_tier, plan_review_required, required_review_kinds
 from fixctl.core.git_ops import (
     changed_files,
@@ -830,9 +830,18 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 session = "fresh"
                 primary_review_kind = "tests"
                 digest = evidence_digest(store)
-                review_id = f"E-{digest}"
-                result_file = str(store.path(evidence_name(store)))
-                state.facts["issued_evidence"] = {"file": Path(result_file).name, "head": state.head_sha}
+                issued = state.facts.get("issued_evidence", {})
+                if issued.get("digest") != digest or issued.get("head") != state.head_sha:
+                    review_id = f"E-{uuid.uuid4().hex}"
+                    issued = {
+                        "file": f"review-{review_id}.json",
+                        "head": state.head_sha,
+                        "digest": digest,
+                        "id": review_id,
+                    }
+                    state.facts["issued_evidence"] = issued
+                review_id = issued["id"]
+                result_file = str(store.path(issued["file"]))
                 brief = (
                     f"ticket {state.ticket}; ticket dir {store.dir}; head {state.head_sha}; "
                     f"independently audit preflight.json, ac.json, scripts and both logs cited by verify.json. "
@@ -914,9 +923,11 @@ def run_done_gate(
         _sync_worktree_head(state)
 
         head_rec = state.head_sha if step in HEAD_BOUND and state.tier != Tier.T0 else None
+        if step == Step.EVIDENCE:
+            invalidate_stale(store, state, cfg)
         if (
             idempotent
-            and step in (Step.INTAKE, Step.VERIFY, Step.PUBLISH)
+            and step in (Step.INTAKE, Step.VERIFY, Step.EVIDENCE, Step.PUBLISH)
             and state.passed_gate(step, head=head_rec) is not None
         ):
             return GateOutcome(passed=True, details={"already_passed": True})
@@ -932,6 +943,8 @@ def run_done_gate(
             )
 
         outcome = gate_fn(store, state, cfg)
+        if step == Step.EVIDENCE and not outcome.passed:
+            state.facts.pop("issued_evidence", None)
         if outcome.passed and step == Step.REVIEW and pilot(state, cfg):
             outcome.details["review_hashes"] = {
                 r.file: _file_sha(store.path(r.file))

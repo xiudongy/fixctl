@@ -63,6 +63,17 @@ def test_evidence_review_is_bound_to_actual_proof(tmp_path: Path, cost):
         digest = extra.brief.split("evidence_digest=")[1][:64]
         reply = {**verdict, "kind": "evidence", "review_id": extra.review_id, "evidence_digest": digest}
         store.write_json(Path(extra.result_file).name, reply)
+        from fixctl.core.seals import record_file_seal
+
+        record_file_seal(store, Path(extra.result_file).name)
+        assert main([*args, "done", "GH-8", "evidence"]) == 0
+        assert main([*args, "done", "GH-8", "evidence"]) == 0
+        Path(extra.result_file).unlink()
+        refreshed = compute_next(store, cfg)
+        assert refreshed.result_file != extra.result_file
+        assert _session_authorized_for_review_file(Path(refreshed.result_file), "secondary", cfg.tickets_root)
+        store.write_json(Path(refreshed.result_file).name, {**reply, "review_id": refreshed.review_id})
+        record_file_seal(store, Path(refreshed.result_file).name)
         assert main([*args, "done", "GH-8", "evidence"]) == 0
     assert compute_next(store, cfg).step == Step.PUBLISH
     log = store.path(store.read_json("verify.json")["base"]["log"])
@@ -106,7 +117,12 @@ def test_same_head_rerun_needs_only_evidence_and_missing_review_blocks(tmp_path:
     assert extra.action == "review_evidence"
     store.write_json(
         Path(extra.result_file).name,
-        {**verdict, "kind": "evidence", "review_id": extra.review_id, "evidence_digest": extra.review_id[2:]},
+        {
+            **verdict,
+            "kind": "evidence",
+            "review_id": extra.review_id,
+            "evidence_digest": extra.brief.split("evidence_digest=")[1][:64],
+        },
     )
     assert main([*args, "done", "GH-8", "evidence"]) == 0
     file.unlink()
