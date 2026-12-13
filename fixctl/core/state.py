@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
 
 from fixctl import __version__
-from fixctl.core.models import ReviewKind, Step, StopReason, Tier, Verdict
+from fixctl.core.models import HEAD_BOUND, ReviewKind, Step, StopReason, Tier, Verdict
 
 SAFE_TICKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -145,6 +145,15 @@ class TicketState:
         if rec is None or not rec.passed:
             return None
         if head is not None and rec.head != head:
+            return None
+        # Keep the original delivery for audit, never spend its receipts on a new revision.
+        if (
+            step in HEAD_BOUND
+            and self.active_revision
+            and self.head_sha == rec.head == self.active_revision.get("baseline_head")
+        ):
+            return None
+        if step == Step.FIX and rec.head and self.facts.get("rework_required_from_head") == rec.head:
             return None
         return rec
 

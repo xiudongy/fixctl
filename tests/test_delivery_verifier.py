@@ -71,7 +71,9 @@ def test_isolated_parallel_and_serial_default(tmp_path: Path):
         )
         run = store.path("repro/run.sh")
         run.write_text("sleep 0.3\n" + run.read_text())
-        assert main(["--repo", str(repo), "verify", "GH-8"]) == 0
+        from fixctl.adapters.verifier import run_verification
+
+        run_verification(store, store.read(), load_config(repo))
         data = [json.loads(row) for row in store.path("timing.jsonl").read_text().splitlines()]
         from datetime import datetime
 
@@ -130,3 +132,41 @@ def test_reuse_published_setup_methods_only_with_matching_environment(tmp_path: 
     assert not method_hints(
         current, load_config(_init_adaptive_repo(tmp_path / "other", verifier_mode="ephemeral"))
     )
+
+
+def test_insufficient_or_stale_evidence_does_not_freeze_repro(tmp_path: Path):
+    repo, store = prepare(tmp_path)
+    args = ["--repo", str(repo)]
+    ac = store.read_json("ac.json")
+    ac["items"][0]["required_level"] = "ui"
+    store.write_json("ac.json", ac)
+    assert main([*args, "verify", "GH-8", "--side", "base"]) == 0
+    assert main([*args, "done", "GH-8", "repro"]) == 1
+    assert "requires ui proof" in str(store.read().last_gate("repro"))
+    assert "ac_freeze" not in store.read().facts
+    script = store.path("repro/run.sh")
+    script.write_text(script.read_text().replace('"unit"', '"ui"'))
+    assert main([*args, "done", "GH-8", "repro"]) == 1
+    assert "inputs changed" in str(store.read().last_gate("repro"))
+    assert main([*args, "verify", "GH-8", "--side", "base"]) == 0
+    assert main([*args, "done", "GH-8", "repro"]) == 0
+
+
+def test_uncommitted_regression_is_part_of_base_receipt(tmp_path: Path):
+    repo, store = prepare(tmp_path)
+    args = ["--repo", str(repo)]
+    wt = Path(store.read().worktree)
+    test = wt / "tests/new folder/test_case.py"
+    test.parent.mkdir()
+    test.write_text("assert False\n")
+    store.path("repro/run.sh").write_text('python3 "tests/new folder/test_case.py"\n')
+    assert main([*args, "verify", "GH-8", "--side", "base"]) == 0
+    old = store.read_json("verify.json")
+    assert old["base"]["overlaid_tests"] == ["tests/new folder/test_case.py"]
+    assert main([*args, "lint", "GH-8", "repro"]) == 0
+    test.write_text("assert True\n")
+    assert main([*args, "done", "GH-8", "repro"]) == 1
+    assert "ac_freeze" not in store.read().facts
+    assert main([*args, "verify", "GH-8", "--side", "base"]) == 0
+    assert store.read_json("verify.json")["input_digest"] != old["input_digest"]
+    assert main([*args, "done", "GH-8", "repro"]) == 1

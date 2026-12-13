@@ -19,6 +19,7 @@ from fixctl.adapters.verifier import run_verification
 from fixctl.core.config import CONFIG_FILENAME, FixctlConfig, find_repo_root, load_config, render_config_toml
 from fixctl.core.context_pack import build_context_pack, build_ticket_summary, proof_summary
 from fixctl.core.engine import (
+    apply_verification_acceptance,
     compute_next,
     escalate_revision,
     issue_role_lease,
@@ -31,7 +32,7 @@ from fixctl.core.engine import (
     run_lint_gate,
     start_revision,
 )
-from fixctl.core.evidence import pilot, publication_error
+from fixctl.core.evidence import publication_error, requires_proof
 from fixctl.core.gates import scope_plan_files
 from fixctl.core.git_ops import (
     changed_files,
@@ -60,7 +61,7 @@ from fixctl.core.scan import run_pattern_scan
 from fixctl.core.scorecard import aggregate_scorecards, build_scorecard, cohorts, save_scorecard
 from fixctl.core.seals import seals_enforced
 from fixctl.core.state import TicketStore, normalize_ticket_id, utc_now
-from fixctl.core.test_quality import run_test_quality
+from fixctl.core.test_quality import quality_blocked, run_test_quality
 
 
 def _out_json(data: Any) -> None:
@@ -194,12 +195,9 @@ def _cmd_intake(args: argparse.Namespace) -> int:
     with store.transaction() as state:
         if not store.exists():
             state.created_at = started
-        if pilot(state, cfg):
-            state.facts["evidence_required"] = True
         state.facts.update(
-            profile=cfg.governance.profile.value,
             verifier=cfg.verifier.mode,
-            cost=cfg.verifier.cost,
+            cost=cfg.verifier.resolved_cost,
             environment_id=cfg.verifier.environment_id,
         )
         state.title = title or f"Bugfix {tid}"
@@ -227,7 +225,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         "packages": [p.name for p in cfg.packages],
         "captured_at": utc_now(),
     }
-    if pilot(store.read(), cfg):
+    if requires_proof(state):
         try:
             hints = method_hints(store, cfg)
             if hints:
@@ -448,7 +446,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                 st.head_sha = head
             state = store.read()
     if (
-        pilot(state, cfg)
+        requires_proof(state)
         and args.side != "base"
         and (missing := missing_prerequisites(state, Step.VERIFY, cfg))
     ):
@@ -636,19 +634,20 @@ def _cmd_verify_tests(args: argparse.Namespace) -> int:
             run_mutation=False if args.no_mutation else None,
             timeout_seconds=args.timeout if args.timeout else None,
         )
-        span["status"] = "ok" if res["passed"] else "failed"
+        res["blocking"] = quality_blocked(res)
+        span["status"] = "failed" if res["blocking"] else "ok"
     if args.json:
         _out_json(res)
     else:
         mut = res.get("mutation") or {}
         print(
-            f"VERIFY-TESTS: {state.ticket} passed={res['passed']} "
+            f"VERIFY-TESTS: {state.ticket} blocking={res['blocking']} "
             f"(tests={len(res['test_files'])}, base_fast_fail={res['base'].get('failed_fast')}, "
             f"mutants_killed={mut.get('killed', 0)}/{mut.get('total_hunks', 0)}) -> {store.path('test-quality.json')}"
         )
         for f in res.get("findings", []):
             print(f"  [{f['severity']}] {f['code']}: {f['detail']}")
-    return 0 if res["passed"] else 1
+    return 1 if res["blocking"] else 0
 
 
 def _cmd_pack(args: argparse.Namespace) -> int:
@@ -712,6 +711,7 @@ def _cmd_resume(args: argparse.Namespace) -> int:
                             "at": utc_now(),
                         }
                     )
+                    apply_verification_acceptance(store, state, cfg)
                 applied_cmds.append(f"accept:{cmd.target}")
             elif cmd.kind == "decide":
                 with store.transaction() as state:
@@ -830,6 +830,7 @@ def _cmd_accept(args: argparse.Namespace) -> int:
                 "at": utc_now(),
             }
         )
+        apply_verification_acceptance(store, state, cfg)
     print(f"ACCEPTANCE RECORDED: {store.ticket} {args.item} by {author}")
     return 0
 
@@ -1199,7 +1200,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "close_issue_on_merge": cfg.tracker.close_issue_on_merge,
         "close_t0_issue": cfg.tracker.close_t0_issue,
         "verifier_mode": cfg.verifier.mode,
-        "governance_profile": cfg.governance.profile.value,
+        "workflow": "adaptive",
+        "verification_order": "verify_first" if cfg.verifier.verify_first else "review_first",
         "seals_enforced": seals_enforced(cfg),
         "worktree_setup_cmd": bool(cfg.worktree_setup_cmd),
         "worktree_ascii_path": not worktree_non_ascii,
@@ -1536,7 +1538,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument(
         "--cohorts",
         action="store_true",
-        help="Compare completed and unfinished tickets by tier, profile, verifier and cost",
+        help="Compare completed and unfinished tickets by tier, verifier and cost",
     )
     p_sc.set_defaults(func=_cmd_scorecard)
 

@@ -25,8 +25,8 @@ from fixctl.core.acceptance import (
     parse_ac_jsonl,
 )
 from fixctl.core.config import FixctlConfig
-from fixctl.core.evidence import input_digest, valid_log
-from fixctl.core.git_ops import changed_files, is_test_file, run_git, run_worktree_setup
+from fixctl.core.evidence import input_digest, overlay_inputs, valid_log
+from fixctl.core.git_ops import run_git, run_worktree_setup
 from fixctl.core.performance import measure
 from fixctl.core.revise import can_reuse_base_proof
 from fixctl.core.state import TicketState, TicketStore, utc_now
@@ -51,44 +51,12 @@ def _substitute(template: str, mapping: dict[str, str]) -> str:
     return out
 
 
-def _overlay_new_tests(
-    fix_wt: Path, base_wt: Path, base_sha: str, head_sha: str, cfg: FixctlConfig
-) -> list[str]:
-    """Copy test files changed/added on `head` (or untracked/modified in `fix_wt` during repro) onto `base_wt`.
-
-    Skips overlaying when `base..head` is a pure test-only fix (zero non-test files changed),
-    because overwriting `base_wt`'s broken test with `head`'s fixed test would erase the defect on `base`.
-    """
-    candidates: set[str] = set()
-    if head_sha and head_sha != base_sha:
-        diff_files = changed_files(fix_wt, base_sha, head_sha)
-        has_non_test = any(not is_test_file(rel, cfg.package_for_file(rel).test_globs) for rel in diff_files)
-        if not has_non_test:
-            return []
-        candidates.update(diff_files)
-    else:
-        # During `repro`, new failing regression tests may live uncommitted in `fix_wt`
-        status = run_git(fix_wt, "status", "--porcelain")
-        if status.code == 0:
-            for line in status.stdout.splitlines():
-                if len(line) >= 4:
-                    rel = line[3:].strip().strip('"')
-                    if " -> " in rel:
-                        rel = rel.split(" -> ", 1)[1]
-                    candidates.add(rel)
-
-    copied: list[str] = []
-    for rel in sorted(candidates):
-        pkg = cfg.package_for_file(rel)
-        if not is_test_file(rel, pkg.test_globs):
-            continue
-        src = fix_wt / rel
+def _overlay_new_tests(base_wt: Path, overlay: dict[str, bytes]) -> list[str]:
+    for rel, data in overlay.items():
         dst = base_wt / rel
-        if src.is_file():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(src.read_bytes())
-            copied.append(rel)
-    return copied
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(data)
+    return list(overlay)
 
 
 def _run_shell(cmd: str, cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str]:
@@ -350,7 +318,8 @@ def run_verification(
     s_digest = check_scripts_digest(store)
     prior = store.read_json("verify.json")
 
-    inputs = input_digest(cfg, state)
+    overlay = overlay_inputs(cfg, state)
+    inputs = input_digest(cfg, overlay)
     can_reuse = can_reuse_base_proof(
         prior,
         base_sha=state.base_sha,
@@ -398,7 +367,7 @@ def run_verification(
                             raise RuntimeError(
                                 f"worktree_setup_cmd failed on detached base worktree: {setup_res.output[-400:]}"
                             )
-                    overlaid = _overlay_new_tests(fix_wt, base_wt, state.base_sha, state.head_sha, cfg)
+                    overlaid = _overlay_new_tests(base_wt, overlay)
                     base_log = tmp / "base-ac.jsonl"
                     if side == "both" and cfg.verifier.isolated and cfg.verifier.parallel_sides:
                         with ThreadPoolExecutor(max_workers=2) as pool:

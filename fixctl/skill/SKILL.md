@@ -3,7 +3,7 @@ name: fixctl
 description: >-
   Fix a production bug or handle post-PR review/CI/QA feedback under deterministic
   `fixctl` control-plane gates (intake -> frozen repro -> diagnose -> scope -> fix ->
-  independent review and base-vs-fix verification in the scheduled order -> PR publish, plus 4-track revise).
+  independent review and base-vs-fix verification in the scheduled order -> evidence review -> PR publish, plus 4-track revise).
   Invoke via `/fixctl <issue-url | #123 | revise ...>` or whenever the user asks to
   fix a GitHub issue, patch a production defect, or address PR review/QA feedback in
   a repo configured with `.fixctl.toml`.
@@ -15,7 +15,15 @@ user-invocable: true
 
 You are the orchestrator for a governed production bugfix. **The user interacts with you via `/fixctl` or natural language — they never run control-plane CLI steps manually.** You call and compose `fixctl` CLI commands behind the scenes, launch isolated subagent roles when instructed, and surface only concise milestones or human-decision `STOP` points.
 
-Read [rules.md](rules.md) before starting.
+Read [rules.md](rules.md) before starting. Use Adaptive for every project.
+
+## Decision boundaries
+
+- **Human** owns product intent, consequential architecture choices, authority limits, risk acceptance and merge policy. Ask only for a decision or access you cannot supply. Describe the observed impact and recommend a choice in plain language. Never self-authorize an exception.
+- **Agent** owns engineering judgment. Derive ACs from the Issue independently of the Builder. Investigate, reproduce, fix and recover within authorized scope. Give independent reviewers the original requirements, complete diff and evidence. Keep the author's rationale out of their brief.
+- **fixctl** owns isolation, scheduling, receipts and gates. Follow `next` after each result. Risk controls review depth. Cost controls order. Neither authorizes weaker evidence. Let adapters run platform operations.
+
+Resolve routine failures yourself. Retry only after a relevant change. Report a persistent blocker with the failed check and the smallest decision needed.
 
 ## Session Hygiene & Thin Orchestration (Do First)
 
@@ -52,19 +60,19 @@ Drive the ticket autonomously by looping `fixctl next` until `STOP`:
      - **Stateless short-context rule**: whenever `SESSION: fresh` appears (such as `ACTION: rework_fix`, `ACTION: parallel_fix`, or `ACTION: review_code`), launch a **brand-new** subagent with ONLY the compact pack cited in `BRIEF` (`rework-pack-R<n>.md`, `context-pack-fix-<shard>.md`, or `context-pack-R<n>.md`). Do **not** resume a bloated prior subagent session.
      - If `PARALLEL TASKS` lists multiple ready subagent tasks (e.g., `R1-attack` + `R1-tests`, or disjoint `fix` shards), launch **all** listed subagents concurrently in the same turn using each task's exact `BRIEF` and `AGENT` profile.
      - If `ACTOR` is `main`: perform the step and write the exact `RESULT FILE`.
-     - If `ACTOR` names a subagent (`reproducer`, `diagnoser`, `scanner`, `builder`, `fixer`, `reviewer`, `harvester`): launch that isolated role (`fixctl-<role>`) with the exact `BRIEF` and `AGENT` model profile from `fixctl next`.
+     - If `ACTOR` names a subagent (`reproducer`, `scanner`, `builder`, `fixer`, `reviewer`, `harvester`): launch that isolated role (`fixctl-<role>`) with the exact `BRIEF` and `AGENT` model settings from `fixctl next`.
        - `reproducer` always stays strictly independent (Oracle-only, Issue-driven) so the author never defines its own acceptance test.
        - When `ACTOR: builder` (`ACTION: build_pipeline`), the single warm `builder` subagent runs `diagnose -> scope` and continues directly into `fix` if `done scope` passes with `<2` shards, or pauses and returns to `main` if `P1-plan` or parallel shards are triggered.
        - **Never inject your own reasoning or defense into a `reviewer` brief.**
      - If `ACTOR` is `script`: run the exact command specified in `BRIEF` (`fixctl verify` and `fixctl publish` automatically run and pass their own gates on success).
    - **`STOP`**: Honor the stop reason (`done`, `architecture_choice`, `stale_base`, `product_question`, `gate_stuck`, `not_reproduced`, `blocked`).
      - On `done`: if a harvest `BRIEF` is present, run `fixctl harvest <TICKET> --promote-checklists` (or delegate to `harvester`), then present the concise PR URL, honest verdict label, and evidence summary to the user.
-     - On `stale_base`: offer `fixctl rebase <TICKET>` (re-anchors `base_sha` cleanly without upstream diff bloat) or `--allow-drift` to the user and wait for their choice.
+     - On `stale_base`, inspect the drift. Use `fixctl rebase <TICKET>` for a safe, authorized update of the isolated ticket branch. Recheck affected inputs. Ask before accepting drift or changing shared history.
      - On `architecture_choice` / other human-decision stops: present the clear options (Option A vs Option B) and exact reply command (`/fixctl accept ...`, `/fixctl decide ...`, or `/fixctl revise ...`), then stop cleanly.
-   - **`ERROR`**: Do not guess or bypass the error. Report it and stop cleanly.
+   - **`ERROR`**: Read the cause and correct recoverable inputs. Respect the retry budget and never bypass a gate.
    - While the Reproducer waits for setup, independently map entry points and existing tests read-only. Keep hypotheses out of the Oracle. Wait for frozen ACs before confirming the cause.
    - During Review, prepare only disposable, isolated resources. Invalidate preparation on input changes. Respect the order from `fixctl next` for formal verification.
-3. For agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`, `evidence`), pre-check format with `fixctl lint <TICKET> <STEP>` (dry-run, zero failure penalty) if needed, then validate via the deterministic gate:
+3. After a Builder session, check `next` before submitting a gate. The Builder can already have completed diagnosis and scope. Run `done fix` only after the commit, checks and any required seal are ready. For agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`, `evidence`), pre-check format with `fixctl lint <TICKET> <STEP>` (dry-run, zero failure penalty) if needed, then validate via the deterministic gate:
    ```sh
    fixctl done <TICKET> <STEP>
    ```

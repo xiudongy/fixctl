@@ -8,7 +8,14 @@ from typing import Any
 
 from fixctl.core.acceptance import evaluate_rows, freeze_snapshot, load_acs, verify_freeze
 from fixctl.core.config import FixctlConfig, strip_dot_slash
-from fixctl.core.evidence import evidence_digest, gate_evidence, pilot, proof_error, publication_error
+from fixctl.core.evidence import (
+    evidence_digest,
+    gate_evidence,
+    proof_error,
+    publication_error,
+    requires_proof,
+    verification_error,
+)
 from fixctl.core.git_ops import (
     current_head,
     file_exists_at_sha,
@@ -20,7 +27,6 @@ from fixctl.core.git_ops import (
 from fixctl.core.models import (
     TIER_RANK,
     GateOutcome,
-    GovernanceProfile,
     ReviewKind,
     RevisionTrack,
     Step,
@@ -31,6 +37,7 @@ from fixctl.core.privacy import load_local_secrets, scan_privacy
 from fixctl.core.risk import BUILTIN_RISK_PATTERNS, CONTRACT_PATH_RE, MIGRATION_PATH_RE
 from fixctl.core.seals import seals_enforced, verify_file_seal, verify_head_seal
 from fixctl.core.state import TicketState, TicketStore
+from fixctl.core.test_quality import quality_blocked
 
 VALID_SEVERITIES = frozenset({"critical", "high", "medium", "low", "note"})
 VALID_MATRIX_STATUSES = frozenset({"checked", "ok", "na", "finding"})
@@ -47,13 +54,7 @@ def required_review_kinds(cfg: FixctlConfig, state: TicketState) -> tuple[Review
             return ()
         if track == RevisionTrack.UNIT:
             return (ReviewKind.RECHECK,)
-    if cfg.governance.profile == GovernanceProfile.LEAN and state.tier == Tier.T1:
-        return (ReviewKind.COMBINED,)
-    if (
-        cfg.governance.profile == GovernanceProfile.ADAPTIVE
-        and state.tier == Tier.T1
-        and not state.facts.get("review_escalated")
-    ):
+    if state.tier == Tier.T1 and not state.facts.get("review_escalated"):
         return (ReviewKind.COMBINED,)
     return (ReviewKind.ATTACK, ReviewKind.TESTS)
 
@@ -125,24 +126,16 @@ def plan_review_required(
 ) -> bool:
     if state.tier == Tier.T0:
         return False
-    if cfg.governance.profile == GovernanceProfile.STRICT or state.tier == Tier.T3:
+    if store is None or state.tier in (Tier.T2, Tier.T3) or state.facts.get("l0_elimination_triggered"):
         return True
-    if cfg.governance.profile == GovernanceProfile.LEAN and state.tier == Tier.T1:
-        return False
-    if cfg.effective_risk_gated_plan_review and store is not None:
-        if state.tier == Tier.T2 or state.facts.get("l0_elimination_triggered"):
-            return True
-        scope = store.read_json("scope.json")
-        if _scope_hits_risk_signal(scope, cfg):
-            return True
-        prod_files = {
-            f
-            for f in scope_plan_files(scope)
-            if is_production_file(f, cfg.package_for_file(f).test_globs)
-        }
-        pkgs = {cfg.package_for_file(f).name for f in prod_files}
-        return len(prod_files) > cfg.governance.size_review_files or len(pkgs) > 1
-    return True
+    scope = store.read_json("scope.json")
+    if _scope_hits_risk_signal(scope, cfg):
+        return True
+    prod_files = {
+        f for f in scope_plan_files(scope) if is_production_file(f, cfg.package_for_file(f).test_globs)
+    }
+    pkgs = {cfg.package_for_file(f).name for f in prod_files}
+    return len(prod_files) > cfg.governance.size_review_files or len(pkgs) > 1
 
 
 def _has_human_acceptance(state: TicketState, item: str) -> bool:
@@ -237,6 +230,10 @@ def gate_repro(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
         )
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
+    if error := verification_error(store, state, cfg, verify, items, base_only=True):
+        return GateOutcome(
+            False, (f"{error}. Correct the repro and rerun fixctl verify {state.ticket} --side base",)
+        )
     raw_base_acs = base_side.get("acs")
     base_acs: dict[str, Any] = raw_base_acs if isinstance(raw_base_acs, dict) else {}
     for ac in items:
@@ -519,22 +516,15 @@ def gate_fix(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateO
     # Pre-review deterministic test-quality gate: catch tautologies, non-failing base tests,
     # unhandled rejections, and hygiene failures BEFORE launching expensive LLM reviewers.
     tq = store.read_json("test-quality.json")
-    require_tq = cfg.effective_require_verify_tests
-    if require_tq and (not tq or tq.get("head_sha") != head):
+    if not tq or tq.get("head_sha") != head:
         reasons.append(
             f"missing test-quality.json for head {head[:10]} (run `fixctl verify-tests {state.ticket}` before review)"
         )
-    elif tq and tq.get("head_sha") == head and not tq.get("passed"):
-        blocking_tq = [
-            f
-            for f in (tq.get("findings") or [])
-            if isinstance(f, dict) and str(f.get("severity", "")).lower() in ("critical", "high")
-        ]
-        if blocking_tq:
-            summary = "; ".join(
-                f"{f.get('code', 'TQ')}: {str(f.get('detail', ''))[:120]}" for f in blocking_tq[:3]
-            )
-            reasons.append(f"pre-review test-quality gate failed ({len(blocking_tq)} blocking): {summary}")
+    elif quality_blocked(tq):
+        summary = ", ".join(
+            str(f.get("code", "TQ")) for f in (tq.get("findings") or [])[:3] if isinstance(f, dict)
+        )
+        reasons.append(f"pre-review test-quality gate failed: {summary or 'incomplete result'}")
 
     if reasons:
         return GateOutcome(passed=False, reasons=tuple(reasons))
@@ -774,12 +764,13 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
             ("Verification unavailable. Inspect lifecycle logs before retrying.",),
             next_action="refresh_proof",
         )
-    if pilot(state, cfg) and (error := proof_error(store, state, cfg)):
+    if requires_proof(state) and (error := proof_error(store, state, cfg)):
         return GateOutcome(False, (error,), next_action="refresh_proof")
     base_acs = (verify.get("base") or {}).get("acs") or {}
     fix_acs = (verify.get("fix") or {}).get("acs") or {}
     rows = evaluate_rows(items, base_acs, fix_acs)
 
+    accepted_failure = False
     guard_broken = False
     for row in rows:
         if row.ac.withdrawn or row.ac.unproven:
@@ -788,12 +779,10 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
             # Guard ACs may be explicitly accepted by a human (`/fixctl accept AC-2` or `verify:AC-2`);
             # failing defect ACs require explicit `verify:AC-X` acceptance so `AC-1` / `AC-1 proof_level`
             # can never accidentally waive a broken defect proof.
-            if row.ac.kind == "guard" and (
-                _has_human_acceptance(state, row.ac.id)
-                or _has_human_acceptance(state, f"verify:{row.ac.id}")
+            if _has_human_acceptance(state, f"verify:{row.ac.id}") or (
+                row.ac.kind == "guard" and _has_human_acceptance(state, row.ac.id)
             ):
-                continue
-            if row.ac.kind == "defect" and _has_human_acceptance(state, f"verify:{row.ac.id}"):
+                accepted_failure |= row.fix_status == "fail"
                 continue
             if row.ac.kind == "guard" and row.fix_status == "fail":
                 guard_broken = True
@@ -801,7 +790,8 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
                 f"{row.ac.id} ({row.ac.kind}) not met: base={row.base_status}, fix={row.fix_status}"
             )
 
-    if pilot(state, cfg) and not reasons and (verify.get("fix") or {}).get("exit_code") != 0:
+    exit_code = (verify.get("fix") or {}).get("exit_code")
+    if requires_proof(state) and not reasons and exit_code != 0 and not (exit_code == 1 and accepted_failure):
         return GateOutcome(
             False, ("Fix command exited unsuccessfully despite AC statuses",), next_action="refresh_proof"
         )
@@ -812,7 +802,11 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
     return GateOutcome(
         passed=not reasons,
         reasons=tuple(reasons),
-        details={"guard_broken": guard_broken, "evidence_digest": evidence_digest(store)},
+        details={
+            "guard_broken": guard_broken,
+            "accepted_failure": accepted_failure,
+            "evidence_digest": evidence_digest(store),
+        },
     )
 
 

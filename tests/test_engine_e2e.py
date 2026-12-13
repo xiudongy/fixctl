@@ -126,6 +126,10 @@ def test_full_e2e_python_bugfix_and_incremental_revise(
             "hits": [{"file": "src/calc.py", "line": 3, "label": "same", "action": "fix_here"}],
         },
     )
+    from fixctl.core.models import Tier
+
+    with store.transaction() as st:
+        st.tier = Tier.T2
     # `next` issues plan review P1-plan
     assert main(["--repo", str(repo), "next", "GH-418"]) == 0
     store.write_json(
@@ -162,12 +166,17 @@ def test_full_e2e_python_bugfix_and_incremental_revise(
 
     assert main(["--repo", str(repo), "risk", "GH-418"]) == 0
     assert main(["--repo", str(repo), "related", "GH-418"]) == 0
+    assert main(["--repo", str(repo), "verify-tests", "GH-418"]) == 0
 
     # Fix gate MUST fail without fixer seal!
     assert main(["--repo", str(repo), "done", "GH-418", "fix"]) == 1
     record_head_seal(store, head1, agent="fixer-1")
     assert main(["--repo", str(repo), "done", "GH-418", "fix"]) == 0
 
+    from fixctl.core.evidence import evidence_digest
+
+    assert main(["--repo", str(repo), "verify", "GH-418"]) == 0
+    assert main(["--repo", str(repo), "done", "GH-418", "verify"]) == 0
     # 7. Blind independent review (attack + tests)
     assert main(["--repo", str(repo), "next", "GH-418"]) == 0
     store.write_json(
@@ -177,14 +186,17 @@ def test_full_e2e_python_bugfix_and_incremental_revise(
     record_file_seal(store, "review-R1-attack.json", agent="rev-attack")
     store.write_json(
         "review-R1-tests.json",
-        {"review_id": "R1-tests", "kind": "tests", "head": head1, "verdict": "approve", "findings": []},
+        {
+            "review_id": "R1-tests",
+            "kind": "tests",
+            "head": head1,
+            "verdict": "approve",
+            "findings": [],
+            "evidence_digest": evidence_digest(store),
+        },
     )
     record_file_seal(store, "review-R1-tests.json", agent="rev-tests")
     assert main(["--repo", str(repo), "done", "GH-418", "review"]) == 0
-
-    # 8. Verify (base RED vs fix GREEN)
-    assert main(["--repo", str(repo), "verify", "GH-418"]) == 0
-    assert main(["--repo", str(repo), "done", "GH-418", "verify"]) == 0
 
     # 9. Render + Publish + Done Publish
     assert main(["--repo", str(repo), "render", "GH-418"]) == 0
@@ -236,6 +248,7 @@ def test_full_e2e_python_bugfix_and_incremental_revise(
     record_head_seal(store, head2, agent="fixer-rev")
     assert main(["--repo", str(repo), "risk", "GH-418"]) == 0
     assert main(["--repo", str(repo), "related", "GH-418"]) == 0
+    assert main(["--repo", str(repo), "verify-tests", "GH-418"]) == 0
     assert main(["--repo", str(repo), "done", "GH-418", "fix"]) == 0
 
     # Lite track goes directly to publish (skips redundant review & full verify) AND preserves Fixed verdict!

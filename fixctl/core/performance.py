@@ -82,7 +82,6 @@ def token_usage(store: TicketStore) -> dict[str, Any] | None:
             "reproducer",
             "reviewer",
             "scanner",
-            "diagnoser",
             "fixer",
             "harvester",
         ):

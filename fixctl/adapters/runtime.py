@@ -14,11 +14,6 @@ CLAUDE_AGENT_ROLES: dict[str, dict[str, str]] = {
         "description": "Reproduce a defect objectively on locked base and author frozen ac.json checks.",
         "tools": "Read, Grep, Glob, Write, Bash",
     },
-    "fixctl-diagnoser": {
-        "role_file": "diagnoser.md",
-        "description": "Trace evidence-backed root cause on locked base with verified file:line@sha citations.",
-        "tools": "Read, Grep, Glob, Write, Bash",
-    },
     "fixctl-scanner": {
         "role_file": "scanner.md",
         "description": "Scan repository for sibling defect sites and draft scope.json fix plan.",
@@ -26,7 +21,7 @@ CLAUDE_AGENT_ROLES: dict[str, dict[str, str]] = {
     },
     "fixctl-builder": {
         "role_file": "builder.md",
-        "description": "Warm 3-role Builder executing diagnose -> scope -> direct fix (or pausing on P1-plan / shards) after independent repro.",
+        "description": "Diagnose, scope and fix after independent reproduction. Hand off plan review or disjoint work when required.",
         "tools": "Read, Grep, Glob, Edit, Write, Bash",
     },
     "fixctl-fixer": {
@@ -36,7 +31,7 @@ CLAUDE_AGENT_ROLES: dict[str, dict[str, str]] = {
     },
     "fixctl-reviewer": {
         "role_file": "reviewer.md",
-        "description": "Independent adversarial blind reviewer (attack, tests, plan, conclusion). Never reads fixer prose.",
+        "description": "Independent adversarial blind reviewer (combined, attack, tests, evidence, plan, conclusion). Never reads fixer prose.",
         "tools": "Read, Grep, Glob, Write, Bash",
     },
     "fixctl-harvester": {

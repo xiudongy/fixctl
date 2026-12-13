@@ -6,24 +6,48 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from fixctl.core.acceptance import LEVEL_RANK, ac_digest, check_scripts_digest, load_acs, verify_freeze
+from fixctl.core.acceptance import (
+    LEVEL_RANK,
+    AcItem,
+    ac_digest,
+    check_scripts_digest,
+    load_acs,
+    verify_freeze,
+)
 from fixctl.core.config import FixctlConfig
-from fixctl.core.git_ops import changed_files, current_head, is_dirty, is_test_file
-from fixctl.core.models import GateOutcome, GovernanceProfile, Step, Tier
+from fixctl.core.git_ops import changed_files, current_head, is_dirty, is_test_file, run_git
+from fixctl.core.models import GateOutcome, RevisionTrack, Step, Tier
 from fixctl.core.seals import seals_enforced, sha256_file, verify_file_seal
 from fixctl.core.state import TicketState, TicketStore
 
 
-def input_digest(cfg: FixctlConfig, state: TicketState) -> str:
-    """Include overlaid regression tests, runner configuration and project environment identity."""
+def overlay_inputs(cfg: FixctlConfig, state: TicketState) -> dict[str, bytes]:
+    """Snapshot the test bytes that will run on base, including uncommitted repro tests."""
+    wt = Path(state.worktree)
+    if state.head_sha and state.head_sha != state.base_sha:
+        paths = changed_files(wt, state.base_sha, state.head_sha)
+        # A test-only fix must leave the broken test on base.
+        if all(is_test_file(rel, cfg.package_for_file(rel).test_globs) for rel in paths):
+            return {}
+    else:
+        tracked = run_git(wt, "diff", "--name-only", "-z", "HEAD")
+        new = run_git(wt, "ls-files", "--others", "--exclude-standard", "-z")
+        if tracked.code or new.code:
+            raise RuntimeError("Cannot enumerate regression tests in the ticket worktree")
+        paths = (tracked.stdout + new.stdout).split("\0")
+    return {
+        rel: (wt / rel).read_bytes()
+        for rel in sorted(set(paths))
+        if rel and is_test_file(rel, cfg.package_for_file(rel).test_globs) and (wt / rel).is_file()
+    }
+
+
+def input_digest(cfg: FixctlConfig, overlay: dict[str, bytes]) -> str:
+    """Bind the runner, environment and exact test overlay to the receipt."""
     h = hashlib.sha256(repr((cfg.verifier, cfg.packages, cfg.worktree_setup_cmd)).encode())
-    if state.head_sha and state.base_sha and state.head_sha != state.base_sha and state.worktree:
-        wt = Path(state.worktree)
-        for rel in sorted(changed_files(wt, state.base_sha, state.head_sha)):
-            if is_test_file(rel, cfg.package_for_file(rel).test_globs):
-                path = wt / rel
-                h.update(rel.encode() + b"\0")
-                h.update(hashlib.sha256(path.read_bytes()).digest() if path.is_file() else b"deleted")
+    for rel, data in sorted(overlay.items()):
+        h.update(rel.encode() + b"\0")
+        h.update(hashlib.sha256(data).digest())
     return h.hexdigest()
 
 
@@ -38,16 +62,10 @@ def valid_log(store: TicketStore, side: dict[str, Any]) -> bool:
         return hashlib.file_digest(data, "sha256").hexdigest() == side.get("log_sha256")
 
 
-def pilot(state: TicketState, cfg: FixctlConfig) -> bool:
-    """Keep standard, auto and the T0/revision contracts unchanged."""
-    return (
-        state.tier != Tier.T0
-        and not state.active_revision
-        and (
-            state.facts.get("evidence_required") is True
-            or (cfg.governance.profile == GovernanceProfile.ADAPTIVE and cfg.verifier.cost != "auto")
-        )
-    )
+def requires_proof(state: TicketState) -> bool:
+    """Code delivery and proof-bearing revisions require independently reviewed evidence."""
+    track = (state.active_revision or {}).get("effective_track")
+    return state.tier != Tier.T0 and track not in (RevisionTrack.LITE, RevisionTrack.UNIT)
 
 
 def evidence_digest(store: TicketStore) -> str:
@@ -55,23 +73,27 @@ def evidence_digest(store: TicketStore) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
 
 
-def proof_error(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> str:
-    record = store.read_json("verify.json")
-    items, errors = load_acs(store)
-    errors.extend(verify_freeze(store, items, state.facts.get("ac_freeze")))
-    if errors:
-        return errors[0]
+def verification_error(
+    store: TicketStore,
+    state: TicketState,
+    cfg: FixctlConfig,
+    record: dict[str, Any],
+    items: list[AcItem],
+    *,
+    base_only: bool,
+) -> str:
+    """Apply identical proof requirements before freezing the Oracle and at delivery."""
     if (
         record.get("base_sha") != state.base_sha
         or record.get("head_sha") != state.head_sha
         or record.get("ac_digest") != ac_digest(items)
         or record.get("scripts_digest") != check_scripts_digest(store)
-        or record.get("input_digest") != input_digest(cfg, state)
+        or record.get("input_digest") != input_digest(cfg, overlay_inputs(cfg, state))
     ):
         return "verification inputs changed"
-    for key in ("base", "fix"):
+    for key in ("base",) if base_only else ("base", "fix"):
         side = record.get(key) or {}
-        if not side.get("ran") or not valid_log(store, side):
+        if not isinstance(side, dict) or not side.get("ran") or not valid_log(store, side):
             return f"{key} verification unavailable or log changed"
         if side.get("lifecycle", {}).get("down_exit", 0) != 0:
             return f"{key} cleanup incomplete"
@@ -81,6 +103,17 @@ def proof_error(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> st
             observation = side.get("acs", {}).get(item.id, {})
             if LEVEL_RANK.get(observation.get("level"), 0) < LEVEL_RANK[item.effective_required_level()]:
                 return f"{key} {item.id} requires {item.effective_required_level()} proof"
+    return ""
+
+
+def proof_error(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> str:
+    record = store.read_json("verify.json")
+    items, errors = load_acs(store)
+    errors.extend(verify_freeze(store, items, state.facts.get("ac_freeze")))
+    if errors:
+        return errors[0]
+    if error := verification_error(store, state, cfg, record, items, base_only=False):
+        return error
     wt = Path(state.worktree)
     if current_head(wt) != state.head_sha or is_dirty(wt):
         return "worktree no longer matches verified head"
@@ -148,7 +181,7 @@ def stale_reviews(store: TicketStore, state: TicketState, cfg: FixctlConfig, ste
 
 
 def invalidate_stale(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> None:
-    if not pilot(state, cfg):
+    if not requires_proof(state):
         return
     invalid = set()
     verified = state.passed_gate(Step.VERIFY, head=state.head_sha)
@@ -167,7 +200,7 @@ def invalidate_stale(store: TicketStore, state: TicketState, cfg: FixctlConfig) 
 
 
 def publication_error(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> str:
-    if not pilot(state, cfg):
+    if not requires_proof(state):
         return ""
     error = proof_error(store, state, cfg)
     if error:

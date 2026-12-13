@@ -22,7 +22,7 @@ from fixctl.core.test_quality import (
     generate_micro_mutants,
     run_test_quality,
 )
-from tests.conftest import git
+from tests.conftest import check_unchanged_tests, git
 
 
 def _commit_calc_fix(wt: Path, msg: str = "fix: clamp") -> str:
@@ -112,6 +112,10 @@ def test_scope_size_cap_new_file_and_delta_plan_review(python_bug_repo: Path) ->
             ],
         },
     )
+    from fixctl.core.models import Tier
+
+    with store.transaction() as st:
+        st.tier = Tier.T2
     # `lint` shows review_plan needed without incrementing attempts
     assert main(["--repo", str(repo), "lint", "GH-801", "scope"]) == 1
     assert store.read().failed_attempts("scope") == 0
@@ -236,15 +240,11 @@ def test_verify_honors_human_accept_and_guard_collision_caught(python_bug_repo: 
     _commit_calc_fix(wt)
     assert main(["--repo", str(repo), "risk", "GH-802"]) == 0
     assert main(["--repo", str(repo), "related", "GH-802"]) == 0
+    check_unchanged_tests(repo, "GH-802")
     assert main(["--repo", str(repo), "done", "GH-802", "fix"]) == 0
-    head = store.read().head_sha
-    compute_next(store, cfg)
-    store.write_json("review-R1-attack.json", {"review_id": "R1-attack", "kind": "attack", "head": head, "verdict": "approve", "findings": []})
-    store.write_json("review-R1-tests.json", {"review_id": "R1-tests", "kind": "tests", "head": head, "verdict": "approve", "findings": []})
-    assert main(["--repo", str(repo), "done", "GH-802", "review"]) == 0
-
-    # Without human acceptance, verify fails on AC-2
     assert main(["--repo", str(repo), "verify", "GH-802"]) == 1
+    assert compute_next(store, cfg).action == "rework_fix"
+    assert main(["--repo", str(repo), "done", "GH-802", "verify"]) == 1
     # Human explicitly accepts AC-2 -> verify gate NOW passes instead of deadlocking!
     assert main(["--repo", str(repo), "accept", "GH-802", "AC-2", "--author", "alice", "--reason", "expected behavior change"]) == 0
     assert main(["--repo", str(repo), "done", "GH-802", "verify"]) == 0
@@ -468,6 +468,10 @@ def test_proof_level_honesty_t0_git_ancestor_and_matrix_validation(python_bug_re
         "scope.json",
         {"hits": [], "fix_plan": [{"file": "src/calc.py", "line": 3, "sha": bm, "change": "clamp"}]},
     )
+    from fixctl.core.models import Tier
+
+    with store_m.transaction() as st:
+        st.tier = Tier.T2
     compute_next(store_m, cfg)
     store_m.write_json("review-P1-plan.json", {"review_id": "P1-plan", "kind": "plan", "verdict": "approve", "findings": []})
     assert main(["--repo", str(repo), "done", "GH-809", "scope"]) == 0
@@ -475,7 +479,9 @@ def test_proof_level_honesty_t0_git_ancestor_and_matrix_validation(python_bug_re
     _commit_calc_fix(wt)
     assert main(["--repo", str(repo), "risk", "GH-809"]) == 0
     assert main(["--repo", str(repo), "related", "GH-809"]) == 0
+    check_unchanged_tests(repo, "GH-809")
     assert main(["--repo", str(repo), "done", "GH-809", "fix"]) == 0
+    assert main(["--repo", str(repo), "verify", "GH-809"]) == 0
     hm = store_m.read().head_sha
     compute_next(store_m, cfg)
     store_m.write_json(
@@ -513,9 +519,13 @@ def test_risk_gated_plan_review_and_combined_diagnose_scope_and_auto_harvest(pyt
     repo = python_bug_repo
     assert main(["--repo", str(repo), "init"]) == 0
     cfg_path = repo / ".fixctl.toml"
-    txt = cfg_path.read_text(encoding="utf-8").replace('provider = "github"', 'provider = "local"').replace(
-        "size_review_lines = 50",
-        "size_review_lines = 50\ncombine_diagnose_scope = true\nrisk_gated_plan_review = true\nauto_harvest_on_publish = true",
+    txt = (
+        cfg_path.read_text(encoding="utf-8")
+        .replace('provider = "github"', 'provider = "local"')
+        .replace(
+            "size_review_lines = 50",
+            "size_review_lines = 50\nauto_harvest_on_publish = true",
+        )
     )
     cfg_path.write_text(txt, encoding="utf-8")
 
@@ -542,7 +552,7 @@ def test_risk_gated_plan_review_and_combined_diagnose_scope_and_auto_harvest(pyt
     # Combined warm diagnose brief mentions writing scope.json too
     nxt_diag = compute_next(store, cfg)
     assert nxt_diag.step is not None and nxt_diag.step.value == "diagnose"
-    assert "combined warm mode" in nxt_diag.brief
+    assert nxt_diag.actor == "builder" and "scope.json" in nxt_diag.brief
 
     store.write_json(
         "diagnosis.json",
@@ -565,13 +575,11 @@ def test_risk_gated_plan_review_and_combined_diagnose_scope_and_auto_harvest(pyt
     _commit_calc_fix(wt)
     assert main(["--repo", str(repo), "risk", "GH-810"]) == 0
     assert main(["--repo", str(repo), "related", "GH-810"]) == 0
+    check_unchanged_tests(repo, "GH-810")
     assert main(["--repo", str(repo), "done", "GH-810", "fix"]) == 0
-    h = store.read().head_sha
-    compute_next(store, cfg)
-    store.write_json("review-R1-attack.json", {"review_id": "R1-attack", "kind": "attack", "head": h, "verdict": "approve", "findings": []})
-    store.write_json("review-R1-tests.json", {"review_id": "R1-tests", "kind": "tests", "head": h, "verdict": "approve", "findings": []})
-    assert main(["--repo", str(repo), "done", "GH-810", "review"]) == 0
-    assert main(["--repo", str(repo), "verify", "GH-810"]) == 0
+    from tests.conftest import approve_verified_change
+
+    approve_verified_change(repo, store)
     assert main(["--repo", str(repo), "publish", "GH-810"]) == 0
     # Auto-harvest ran AFTER publish state commit so harvest.json sees the passed publish gate!
     assert store.path("harvest.json").is_file()
@@ -662,6 +670,10 @@ def test_surgical_drift_invalidates_stale_plan_review_and_normalizes_dot_slash(p
             ],
         },
     )
+    from fixctl.core.models import Tier
+
+    with store.transaction() as st:
+        st.tier = Tier.T2
     compute_next(store, cfg)
     store.write_json("review-P1-plan.json", {"review_id": "P1-plan", "kind": "plan", "verdict": "approve", "findings": []})
     assert main(["--repo", str(repo), "done", "GH-812", "scope"]) == 0
@@ -723,7 +735,7 @@ def test_accept_command_parsing_and_defect_vs_guard_semantics(python_bug_repo: P
     store.path("repro").mkdir(parents=True, exist_ok=True)
     store.path("repro/run.sh").write_text(
         "#!/usr/bin/env bash\n"
-        'echo \'{"ac":"AC-1","status":"fail","level":"unit"}\' > "$FIXCTL_AC_LOG"\n'
+        'echo \'{"ac":"AC-1","status":"fail","level":"e2e"}\' > "$FIXCTL_AC_LOG"\n'
         "exit 1\n",
         encoding="utf-8",
     )
@@ -731,14 +743,9 @@ def test_accept_command_parsing_and_defect_vs_guard_semantics(python_bug_repo: P
     assert main(["--repo", str(repo), "done", "GH-813", "repro"]) == 0
     with store.transaction() as st:
         st.head_sha = base_sha
-    store.write_json(
-        "verify.json",
-        {
-            "head_sha": base_sha,
-            "base": {"acs": {"AC-1": {"status": "fail", "level": "unit"}}},
-            "fix": {"acs": {"AC-1": {"status": "fail", "level": "unit"}}},
-        },
-    )
+    from fixctl.adapters.verifier import run_verification
+
+    run_verification(store, store.read(), cfg)
     store.write_json("related.json", {"head_sha": base_sha, "passed": True})
 
     # Bare `AC-1` or `AC-1 proof_level` MUST NOT waive a failing defect AC in gate_verify!
@@ -782,13 +789,6 @@ def test_risk_gated_plan_review_still_gates_high_risk_and_siblings(python_bug_re
     git(repo, "commit", "-m", "feat: add auth module")
 
     assert main(["--repo", str(repo), "init"]) == 0
-    cfg_path = repo / ".fixctl.toml"
-    cfg_path.write_text(
-        cfg_path.read_text(encoding="utf-8").replace(
-            "size_review_lines = 50", "size_review_lines = 50\nrisk_gated_plan_review = true"
-        ),
-        encoding="utf-8",
-    )
     store, base_sha = _boot_repro(repo, "GH-814")
     store.write_json(
         "diagnosis.json",
@@ -955,6 +955,10 @@ def test_matrix_edge_cases_t0_empty_sha_doctor_ascii_models_and_scorecard(python
         "scope.json",
         {"hits": [], "fix_plan": [{"file": "src/calc.py", "line": 3, "sha": bm, "change": "clamp"}]},
     )
+    from fixctl.core.models import Tier
+
+    with store.transaction() as st:
+        st.tier = Tier.T2
     compute_next(store, cfg)
     store.write_json("review-P1-plan.json", {"review_id": "P1-plan", "kind": "plan", "verdict": "approve", "findings": []})
     assert main(["--repo", str(repo), "done", "GH-818", "scope"]) == 0
@@ -962,7 +966,9 @@ def test_matrix_edge_cases_t0_empty_sha_doctor_ascii_models_and_scorecard(python
     _commit_calc_fix(wt)
     assert main(["--repo", str(repo), "risk", "GH-818"]) == 0
     assert main(["--repo", str(repo), "related", "GH-818"]) == 0
+    check_unchanged_tests(repo, "GH-818")
     assert main(["--repo", str(repo), "done", "GH-818", "fix"]) == 0
+    assert main(["--repo", str(repo), "verify", "GH-818"]) == 0
     hm = store.read().head_sha
 
     # Verify tests_reviewer routes separately from attack reviewer in PARALLEL TASKS
@@ -1017,16 +1023,16 @@ def test_matrix_edge_cases_t0_empty_sha_doctor_ascii_models_and_scorecard(python
             governance=GovernanceConfig(
                 max_plan_rechecks=3,
                 scope_max_bytes=20000,
-                combine_diagnose_scope=True,
-                risk_gated_plan_review=True,
+                require_seals=True,
                 auto_harvest_on_publish=False,
             ),
-            packages=(PackageConfig(name="app", path=".", test_cmd="pytest", hygiene_cmd="ruff check {files}"),),
+            packages=(
+                PackageConfig(name="app", path=".", test_cmd="pytest", hygiene_cmd="ruff check {files}"),
+            ),
         )
     )
     assert "max_plan_rechecks = 3" in rendered
     assert "scope_max_bytes = 20000" in rendered
-    assert "combine_diagnose_scope = true" in rendered
-    assert "risk_gated_plan_review = true" in rendered
+    assert "require_seals = true" in rendered
     assert "auto_harvest_on_publish = false" in rendered
     assert 'hygiene_cmd = "ruff check {files}"' in rendered

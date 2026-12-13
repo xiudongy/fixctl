@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from fixctl.core.config import FixctlConfig
-from fixctl.core.models import GovernanceProfile
 from fixctl.core.state import TicketState, TicketStore, utc_now
 
 
@@ -17,16 +16,8 @@ def sha256_file(path: Path) -> str:
 
 
 def seals_enforced(cfg: FixctlConfig) -> bool:
-    """Seals are enforced when enabled by `strict` profile (non-bypassable by env var),
-    or when runtime hooks set `FIXCTL_AGENT_SEALS=1`."""
-    if not cfg.governance.agent_seals:
-        return False
-    if cfg.governance.profile == GovernanceProfile.STRICT:
-        return True
-    env = os.environ.get("FIXCTL_AGENT_SEALS")
-    if env == "0":
-        return False
-    return env == "1"
+    """A repository requirement cannot be disabled by a runtime override."""
+    return cfg.governance.require_seals or os.environ.get("FIXCTL_AGENT_SEALS") == "1"
 
 
 def record_file_seal(store: TicketStore, filename: str, agent: str = "reviewer") -> str:

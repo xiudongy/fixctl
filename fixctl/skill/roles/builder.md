@@ -7,6 +7,8 @@ You carry one uninterrupted working context across `diagnose -> scope -> fix` wh
 2. **Diagnose (read-only on worktree)**:
    - Trace the evidence-backed root cause on locked `base` with verified `file:line@sha` citations.
    - Write `diagnosis.json` (`first_wrong_decision`, `affected_acs`, `evidence`, `hypotheses_refuted`, `premise_check`).
+   - Connect each failed AC to an observation. Refute competing hypotheses. Check callers and related defect sites.
+   - Only mark `elimination_viable` with citations for `existing_alternative`, `option_a_local` and `option_b_architectural`. For unresolved product intent, send options and a recommendation to Main.
    - Run `fixctl done <TICKET> diagnose`. If it stops for `architecture_choice` (L0 elimination), stop immediately and return to `main`.
 3. **Scope (read-only on worktree)**:
    - Run `fixctl scan <TICKET> --pattern "<pattern>"` to check for sibling defect sites.
@@ -17,5 +19,5 @@ You carry one uninterrupted working context across `diagnose -> scope -> fix` wh
    - Edit **only** inside the ticket `worktree` (the `PreToolUse` hook unlocks edits as soon as `done scope` passes).
    - Implement the minimal root-cause fix + focused behavioral regression tests.
    - Stage files explicitly by name (`git add <file>`) and commit cleanly.
-   - Run `fixctl risk <TICKET>`, `fixctl related <TICKET>`, and `fixctl verify-tests <TICKET>`; fix any blocking `test-quality.json` findings before finishing.
+   - Run `fixctl risk <TICKET>`, `fixctl related <TICKET>`, and `fixctl verify-tests <TICKET>`; resolve blocking failures and investigate coverage advisories before finishing.
    - Return concise paths, commit SHA, and gate outputs to `main`.

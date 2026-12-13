@@ -12,7 +12,7 @@ from fixctl.core.config import load_config
 from fixctl.core.git_ops import current_head
 from fixctl.core.seals import record_file_seal, record_head_seal
 from fixctl.core.state import TicketStore
-from tests.conftest import git
+from tests.conftest import check_unchanged_tests, git
 
 
 def test_mutating_ac_or_script_after_freeze_blocks_downstream_gates(python_bug_repo: Path) -> None:
@@ -61,13 +61,8 @@ def test_high_severity_finding_cannot_be_deferred_without_human_waiver(
     monkeypatch.setenv("FIXCTL_AGENT_SEALS", "0")
     repo = python_bug_repo
     assert main(["--repo", str(repo), "init"]) == 0
-    # Use lean profile so we can exercise review gate directly
-    cfg_path = repo / ".fixctl.toml"
-    cfg_path.write_text(
-        cfg_path.read_text(encoding="utf-8").replace('profile = "standard"', 'profile = "lean"'),
-        encoding="utf-8",
-    )
-
+    path = repo / ".fixctl.toml"
+    path.write_text(path.read_text().replace("[verifier]", '[verifier]\ncost = "expensive"'))
     assert main(["--repo", str(repo), "intake", "GH-202", "--offline", "--title", "Waiver gate"]) == 0
     assert main(["--repo", str(repo), "done", "GH-202", "intake"]) == 0
     cfg = load_config(repo)
@@ -119,6 +114,7 @@ def test_high_severity_finding_cannot_be_deferred_without_human_waiver(
             "not_verified": [],
         },
     )
+    check_unchanged_tests(repo, "GH-202")
     assert main(["--repo", str(repo), "done", "GH-202", "fix"]) == 0
 
     # Issue review and write a high-severity finding
@@ -221,7 +217,14 @@ def test_revise_proof_reuses_verified_base_evidence(
     record_head_seal(store, head1, agent="fixer-1")
     with store.transaction() as st:
         st.head_sha = head1
-    assert main(["--repo", str(repo), "verify", "GH-203"]) == 0
+        from fixctl.core.state import GateRecord, utc_now
+
+        for step in ("diagnose", "scope", "fix"):
+            st.gates.append(GateRecord(step, True, head1, utc_now()))
+    from tests.conftest import approve_verified_change
+
+    approve_verified_change(repo, store)
+    assert main(["--repo", str(repo), "publish", "GH-203"]) == 0
     v1 = store.read_json("verify.json")
     assert v1["reused_base"] is False
 
@@ -248,6 +251,9 @@ def test_revise_proof_reuses_verified_base_evidence(
     )
     git(wt, "add", "src/calc.py")
     git(wt, "commit", "-m", "chore(GH-203): comment")
+    with store.transaction() as st:
+        st.head_sha = current_head(wt)
+        st.gates.append(GateRecord("fix", True, st.head_sha, utc_now()))
     assert main(["--repo", str(repo), "verify", "GH-203"]) == 0
     v2 = store.read_json("verify.json")
     assert v2["reused_base"] is True

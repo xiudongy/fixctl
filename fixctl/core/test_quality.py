@@ -448,6 +448,24 @@ def _group_tests_by_pkg(test_files: list[str], cfg: FixctlConfig) -> list[tuple[
     return list(groups.values())
 
 
+def quality_blocked(report: dict[str, Any]) -> bool:
+    """Only coverage signals need reviewer judgment. Execution failures always block."""
+    findings = report.get("findings")
+    if not isinstance(findings, list):
+        return True
+    if not findings:
+        return report.get("passed") is not True
+    for finding in findings:
+        if not isinstance(finding, dict) or finding.get("severity") != "medium":
+            return True
+        if finding.get("code") == "NO_TEST_FILES_CHANGED" and report.get("test_files") == []:
+            continue
+        if finding.get("code") == "SURVIVED_MUTANT" and (report.get("head") or {}).get("passed") is True:
+            continue
+        return True
+    return False
+
+
 def run_test_quality(
     store: TicketStore,
     state: TicketState,

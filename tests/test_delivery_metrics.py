@@ -98,14 +98,14 @@ def test_legacy_revision_keeps_original_publish_time(tmp_path: Path):
     assert build_scorecard(store)["engineering_seconds"] == 300
 
 
-def test_cohorts_do_not_mix_profiles_or_hide_unfinished():
+def test_cohorts_do_not_mix_schedules_or_hide_unfinished():
     from fixctl.core.scorecard import cohorts
 
     rows = [
-        {"tier": "T1", "profile": "adaptive", "verifier": "worktree", "engineering_seconds": n}
+        {"tier": "T1", "cost": "expensive", "verifier": "worktree", "engineering_seconds": n}
         for n in (10, 30, None)
     ]
-    rows.append({**rows[0], "profile": "standard", "engineering_seconds": 90})
+    rows.append({**rows[0], "cost": "fast", "engineering_seconds": 90})
     trial, control = cohorts(rows)
     assert trial["total"] == 3 and trial["completed"] == 2 and trial["p50_seconds"] == 20
     assert control["p90_seconds"] == 90

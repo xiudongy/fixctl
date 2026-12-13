@@ -29,8 +29,9 @@ from fixctl.core.engine import (
 from fixctl.core.git_ops import current_head, detect_remote_user, run_git
 from fixctl.core.harvest import collect_harvest, promote_checklists
 from fixctl.core.hook import handle_hook_event, run_hook_from_stdin
-from fixctl.core.models import GovernanceProfile, ReviewKind, Step, StopReason, Tier
+from fixctl.core.models import ReviewKind, Step, StopReason, Tier
 from fixctl.core.state import ReviewIssue, TicketStore, utc_now
+from tests.conftest import check_unchanged_tests
 
 
 def _init_repo(tmp_path: Path) -> Path:
@@ -46,7 +47,7 @@ def _init_repo(tmp_path: Path) -> Path:
     (repo / ".fixctl.toml").write_text(
         'version = 1\n\n[project]\nname = "demo"\ndefault_branch = "main"\n\n'
         '[tracker]\nprovider = "local"\n\n[forge]\nprovider = "local"\n\n'
-        '[governance]\nagent_seals = false\nrisk_gated_plan_review = true\n',
+        "[governance]\n",
         encoding="utf-8",
     )
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
@@ -63,10 +64,9 @@ def _pass_prereqs_through_scope(repo: Path, ticket: str, scope_payload: dict[str
         "ac.json",
         {"items": [{"id": "AC-1", "kind": "defect", "level": "unit", "description": "alpha works"}]},
     )
-    store.write_json(
-        "verify.json",
-        {"base_sha": base, "base": {"exit_code": 1, "acs": {"AC-1": {"status": "fail"}}}},
-    )
+    store.path("repro").mkdir(exist_ok=True)
+    store.path("repro/run.sh").write_text("python3 -c 'from src.alpha import alpha; assert alpha(1) == 3'\n")
+    assert cli_main(["--repo", str(repo), "verify", ticket, "--side", "base"]) == 0
     assert cli_main(["--repo", str(repo), "done", ticket, "repro"]) == 0
     store.write_json(
         "diagnosis.json",
@@ -116,6 +116,10 @@ def test_risk_aware_model_routing_preserves_critical_nodes() -> None:
 
 def test_stateless_rework_pack_and_fresh_session(tmp_path: Path) -> None:
     repo = _init_repo(tmp_path)
+    from fixctl.core.config import load_config
+
+    path = repo / ".fixctl.toml"
+    path.write_text(path.read_text() + '\n[verifier]\ncost="expensive"\n')
     # Add a checklist matching src/alpha.py
     cl_dir = repo / ".fixctl" / "checklists"
     cl_dir.mkdir(parents=True, exist_ok=True)
@@ -142,12 +146,13 @@ def test_stateless_rework_pack_and_fresh_session(tmp_path: Path) -> None:
     run_git(wt, "commit", "-m", "fix alpha")
     head1 = current_head(wt)
 
-    store.write_json("risk.json", {"head_sha": head1, "recommended_tier": "T1", "triggers": []})
+    store.write_json("risk.json", {"head_sha": head1, "recommended_tier": "T2", "triggers": []})
     store.write_json("related.json", {"head_sha": head1, "passed": True, "new_failures": []})
+    check_unchanged_tests(repo, "GH-101")
     assert cli_main(["--repo", str(repo), "done", "GH-101", "fix"]) == 0
 
     # Issue R1 review, write findings (F-1 fix, F-2 defer), trigger rework_fix
-    cfg = FixctlConfig(repo_root=repo)
+    cfg = load_config(repo)
     _ = compute_next(store, cfg)
     store.write_json(
         "review-R1-attack.json",
@@ -322,24 +327,20 @@ def test_pre_review_deterministic_test_quality_gate_blocks_high_findings(tmp_pat
             ],
         },
     )
-    cfg = FixctlConfig(repo_root=repo, governance=GovernanceConfig(agent_seals=False))
+    cfg = FixctlConfig(repo_root=repo, governance=GovernanceConfig())
     out_fail = run_done_gate(store, Step.FIX, cfg)
     assert not out_fail.passed
     assert any("pre-review test-quality gate failed" in r for r in out_fail.reasons)
 
-    # Strict/required mode rejects missing test-quality.json
+    # Every fix requires test quality on this head.
     store.path("test-quality.json").unlink()
-    cfg_strict = FixctlConfig(
-        repo_root=repo,
-        governance=GovernanceConfig(agent_seals=False, require_verify_tests_before_review=True),
-    )
-    out_missing = run_done_gate(store, Step.FIX, cfg_strict)
+    out_missing = run_done_gate(store, Step.FIX, cfg)
     assert not out_missing.passed
     assert any("missing test-quality.json" in r for r in out_missing.reasons)
 
     # Passing test-quality.json unblocks gate_fix
     store.write_json("test-quality.json", {"head_sha": head, "passed": True, "findings": []})
-    out_ok = run_done_gate(store, Step.FIX, cfg_strict)
+    out_ok = run_done_gate(store, Step.FIX, cfg)
     assert out_ok.passed
 
 
@@ -369,7 +370,7 @@ def test_parallel_disjoint_shards_validation_and_dispatch(tmp_path: Path) -> Non
     )
     cfg = FixctlConfig(
         repo_root=repo,
-        governance=GovernanceConfig(agent_seals=False, profile=GovernanceProfile.LEAN),
+        governance=GovernanceConfig(),
     )
     overlap_res = run_done_gate(store, Step.SCOPE, cfg)
     assert not overlap_res.passed
@@ -585,6 +586,8 @@ def test_detect_remote_user_and_intake_duplicate_pr_guard(tmp_path: Path) -> Non
 
 def test_verifier_skips_test_overlay_on_test_only_fix(tmp_path: Path) -> None:
     from fixctl.adapters.verifier import _overlay_new_tests
+    from fixctl.core.evidence import overlay_inputs
+    from fixctl.core.state import TicketState
 
     repo = _init_repo(tmp_path)
     (repo / "tests").mkdir()
@@ -603,7 +606,8 @@ def test_verifier_skips_test_overlay_on_test_only_fix(tmp_path: Path) -> None:
     run_git(repo, "worktree", "add", "--detach", str(base_wt), base_sha)
     try:
         cfg = FixctlConfig(repo_root=repo)
-        overlaid = _overlay_new_tests(repo, base_wt, base_sha, head_sha, cfg)
+        state = TicketState("GH-1", worktree=str(repo), base_sha=base_sha, head_sha=head_sha)
+        overlaid = _overlay_new_tests(base_wt, overlay_inputs(cfg, state))
         assert overlaid == []
         assert (base_wt / "tests" / "test_clock.py").read_text(encoding="utf-8") == "assert False\n"
     finally:
