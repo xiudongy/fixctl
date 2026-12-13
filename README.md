@@ -15,28 +15,25 @@
 
 </div>
 
-## Adaptive delivery pilot
+## Adaptive delivery
 
-Keep your existing Issue command. The default stays `standard`. With `profile = "adaptive"`, set verifier cost to `fast` or `expensive` to pilot independent review of actual proof. Risk determines review depth and cost determines order. See [configuration, timing, usage and rollback](docs/ADAPTIVE-DELIVERY.md).
+Start with `/fixctl <issue>`. Every project uses Adaptive. There is no workflow to select.
 
+| Who | Responsibility |
+| --- | --- |
+| Human | Define the intended outcome and authority limits. Resolve product ambiguity, consequential architecture choices and explicit risk exceptions. Set merge policy. |
+| Agent | Derive acceptance criteria (ACs) from the Issue, reproduce the failure, trace the cause, fix it and test it. Resolve routine problems autonomously. Independent reviewers challenge the full diff and the actual evidence. |
+| fixctl | Isolate work, pin the base, freeze ACs and scripts, schedule checks, verify receipts and enforce publication rules. Adapters run commands and interact with the tracker and forge. |
 
+Risk determines review depth. Verification cost determines order. Both schedules require independent review of current proof for code delivery. See [Adaptive delivery](docs/ADAPTIVE-DELIVERY.md).
 
----
-
-## Why `fixctl`?
-
-Coding agents are phenomenal at reading code, tracing root causes, and writing patches.
-**They are terrible at policing themselves under production stakes.**
-
-Left ungoverned, a coding agent fixing a production bug will happily weaken a failing test so it turns green, declare *"Fixed!"* without running the reproduction against `main`, rationalize away its own review findings, sneak risky billing/auth edits into a "minor PR tweak," leak `.env` credentials into a PR body, or burn hours looping on a stale branch.
-
-**`fixctl` makes it safe to let AI fix bugs on production systems.** It separates **judgment** (the AI agent via the `/fixctl` Skill) from **governance** (a deterministic Python control plane + runtime hooks) and **accountability** (the human engineer):
+## Delivery checks
 
 | Pillar | What `fixctl` Guarantees in Production |
 | --- | --- |
-| **Controllable** | Strict 8-step state machine, auto-escalating risk tiers (`T0`–`T3`), hard retry budgets, typed `STOP` gates, isolated `git worktree` execution, and 4-track incremental `revise` with non-bypassable Hard Floors. |
+| **Controllable** | Isolated worktrees, risk tiers, bounded retries and incremental revisions. |
 | **Auditable** | Every step writes structured, Git-verified artifacts (`ac.json`, `diagnosis.json`, `risk.json`, `related.json`, `test-quality.json`, `review-*.json`, `verify.json`, `scorecard.json`) into `.fixctl/tickets/<ID>/`. |
-| **Trustworthy** | Blind independent reviewers (`attack` + `tests`) that never read the fixer's rationalization, deterministic test quality & hunk-level mutation auditing (`verify-tests`), pre-publish `STALE_BASE` drift guard, and zero-false-positive secret scanning. |
+| **Trustworthy** | Blind independent reviewers (`combined` or `attack` + `tests`) that never read the fixer's rationalization, deterministic test quality & hunk-level mutation auditing (`verify-tests`), pre-publish `STALE_BASE` drift guard, and outbound privacy checks. |
 | **Tamper-Proof** | SHA-256 frozen acceptance criteria & repro scripts, same-script `base` (RED) vs `fix` (GREEN) proof, cryptographic **Agent Seals** on review files & fixer commits, `PreToolUse` AST shell guardrails, and code-computed verdict labels. |
 | **Clear Human–AI Authority** | AI investigates, patches, and proves in an isolated worktree. Humans exclusively hold red-line authority: `waive`, `accept`, `decide`, `architecture_choice`, and PR merge. Agents literally cannot invoke them. |
 | **Delivery efficiency** | Zero-friction `/fixctl #418` chat UX, zero interruption to your working tree, parallel blind reviews, deterministic 2-hop & Smart Delta Context Packs, base-proof reuse on `revise`, role-aware model routing, and compounding `.fixctl/checklists/`. |
@@ -60,27 +57,28 @@ Left ungoverned, a coding agent fixing a production bug will happily weaken a fa
 
 ---
 
-## How It Works: The 8-Step Deterministic Control Plane
+## Code delivery
 
 ```mermaid
-flowchart LR
-    U["Human: /fixctl #418"] --> S1["1. intake<br/>Lock base SHA + isolated worktree"]
-    S1 --> S2["2. repro<br/>Prove Base RED + SHA-256 Freeze ACs"]
-    S2 --> S3["3. diagnose<br/>Git-verified file:line@sha + L0 Check"]
-    S3 -->|"Architectural<br/>elimination?"| STOP_A["STOP: architecture_choice<br/>Human picks Option A or B"]
-    STOP_A --> S4
-    S3 --> S4["4. scope<br/>Sibling scan + blind plan review"]
-    S4 --> S5["5. fix<br/>2-hop pack + patch + risk + related + verify-tests"]
-    S5 --> S6["6. review<br/>Parallel blind attack & tests + Seals"]
-    S6 -->|"High/Critical finding"| S5
-    S6 --> S7["7. verify<br/>Same script: Base RED -> Fix GREEN"]
-    S7 --> S8["8. publish<br/>Drift guard + privacy scan + Honest Draft PR"]
-    S8 -->|"PR review / CI / QA"| REV["4-Track Incremental revise<br/>lite / unit / proof / full"]
-    REV --> S5
-    S8 --> H["harvest --promote-checklists<br/>Compounding .fixctl/checklists/"]
+flowchart TD
+    A["/fixctl #418"] --> B["Reproducer · base RED + frozen ACs"]
+    B --> C["Builder · diagnose + scope"]
+    C -->|risk| D["Independent plan review"]
+    C -->|routine| E["Fix + risk + related + verify-tests"]
+    D --> E
+    E -->|fast| F["Verify base and fix"]
+    F --> G["Independent code review"]
+    E -->|expensive| H["Independent code review"]
+    H --> I["Verify base and fix"]
+    G --> J["Independent evidence review"]
+    I --> J
+    J --> K["Check inputs, drift and privacy"]
+    K --> L["Publish"]
 ```
 
-> **T0 Non-Code Fast Track**: If reproduction/investigation proves the report is `by_design`, `config_or_data`, `fixed_on_main`, `duplicate`, or `wontfix`, `fixctl classify <TICKET> --t0 <verdict>` switches cleanly to the `T0` pipeline — an independent reviewer still blind-audits the non-code evidence (preventing lazy AI dismissal), then posts a structured comment to the issue without opening a junk PR.
+A combined or tests reviewer can audit existing proof in the same session. The review must identify the exact evidence digest. Otherwise `next` assigns a fresh evidence reviewer.
+
+For non-code conclusions, use `fixctl classify <TICKET> --t0 <verdict>`. Duplicate and wontfix go straight to publication. Other T0 conclusions require reproduction and independent review.
 
 ---
 
@@ -94,7 +92,7 @@ flowchart LR
 | **Edit `ac.json` or `repro/run.sh`** after reproduction | `gate_repro` computes canonical SHA-256 digests (`ac_digest`, `defect_digest`, `scripts_digest`). Every downstream gate (`scope`, `fix`, `verify`) re-verifies them. |
 | **Alter or forge `review-*.json`** to erase findings | `PreToolUse` blocks non-reviewer edits; `SubagentStop` hashes the reviewer's file into `state.seals.files`. Any post-exit byte change fails `gate_review`. |
 | **Commit code from the orchestrator** instead of `fixer` | `SubagentStop` records the Git HEAD left by `fixctl-fixer` in `state.seals.heads`. Unsealed commits fail `gate_fix`. |
-| **Disable seals via `FIXCTL_AGENT_SEALS=0`** | `PreToolUse` blocks inline/exported `FIXCTL_AGENT_SEALS=` overrides; in `profile = "strict"`, seals are non-bypassable even by env vars. |
+| **Disable seals via the environment** | Set `[governance].require_seals = true` to require seals even when the runtime flag is off. |
 | **Write tautological or flaky tests** | `fixctl verify-tests` runs changed tests on a detached `base` worktree (catching `TAUTOLOGY_ON_BASE` and `DEADLOCK_ON_BASE`), injects a Node `globalThis`/`unhandledRejection` leak guard, and reverse-applies each production diff hunk (`SURVIVED_MUTANT`). |
 | **Bypass Git hooks or merge its own PR** | `PreToolUse` recursively parses shell pipelines, `sh -c`, `eval`, `uv run`, `xargs`, and heredocs — refusing `--no-verify`, `-c core.hooksPath`, `git add -A/.`, `git push --force`, pushes to `main`/`master`, `gh pr merge`, and `gh api .../pulls/*/merge`. |
 | **Run `fixctl waive` / `accept` / `decide`** | `PreToolUse` blocks `fixctl waive|accept|decide|hook` (including `python -m fixctl ...`). GitHub comment ingestion verifies `user.type == "User"`, rejects bots & `agent_accounts`, checks `allowed_associations` (`OWNER`/`MEMBER`/`COLLABORATOR`), and ignores fenced code blocks & blockquotes. |
@@ -211,7 +209,7 @@ Governance shouldn't slow teams down — `fixctl` eliminates the token waste, co
 - **Parallel Blind Reviews**: When `parallel_reviews = true` (default), `fixctl next` dispatches `R1-attack` and `R1-tests` concurrently in a single turn.
 - **Deterministic 2-Hop Context Packs & Smart Delta Packs (`fixctl pack`)**: Automatically extracts modified functions & shared state keys, builds a 2-hop caller/state reference map, and switches to compact `delta` (or `expanded_delta` when new files/state keys appear) on rework rounds — slashing reviewer token usage while keeping blind reviewers strictly isolated (`--blind`).
 - **4-Track Incremental `revise` with Base-Proof Reuse**: Post-PR review/CI/QA feedback routes cleanly to `lite` (tests only), `unit` (local safe refactor), `proof` (reuses verified `base` proof, re-runs only `fix`), or `full` (Hard Floor on DB migrations, new monorepo packages, or broken Guard ACs).
-- **Role-Aware Model & Effort Routing (`[models]`)**: Route `diagnoser`, `fixer`, and full `reviewer` to high-effort models, `delta_reviewer` to medium, and `harvester` to low.
+- **Role-Aware Model & Effort Routing (`[models]`)**: Route `builder`, `fixer`, and full `reviewer` to high-effort models, `delta_reviewer` to medium, and `harvester` to low.
 - **Compounding Engineering Memory (`harvest --promote-checklists`)**: High-signal blind review findings automatically distill into compact `<= 15`-line domain checklists under `.fixctl/checklists/*.md` (matched by file globs) and get injected into future Fixer context packs so your codebase never repeats the same bug class twice.
 - **Instant Startup, Zero Dependency Bloat**: Pure Python 3.12+ standard library core (`dependencies = []`, `< 40ms` CLI startup).
 
@@ -260,7 +258,7 @@ Governance shouldn't slow teams down — `fixctl` eliminates the token waste, co
 | [**实战场景用户指南（中文完整版）**](docs/USER-GUIDE.md) | 中文团队落地指南、12 大真实生产场景、配置大全、红线指令速查与排错手册。 |
 | [**中文 README**](README.zh-CN.md) | 中文项目总览与核心理念。 |
 | [**Technical Design Document**](docs/TECH-DESIGN.md) | Hexagonal architecture, JSON schemas, adapter protocols, and security internals. |
-| [**MVP Specification**](docs/MVP-SPEC.md) | Design invariants, tier specifications, and governance profiles. |
+| [**MVP Specification**](docs/MVP-SPEC.md) | Design invariants and verification tiers. |
 | [**Bundled Universal Skill**](fixctl/skill/SKILL.md) | Exact orchestration loop and rules executed by coding agents. |
 
 ---

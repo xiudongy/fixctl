@@ -13,4 +13,5 @@ Explain the bottleneck in each change and include a reproducible test.
 People decide intent and risk. Agents own engineering judgment. The CLI records state, enforces verifiable invariants and schedules work. Adapters own platform-specific operations and report their results.
 
 Run `uv run pytest`, `uv run ruff check fixctl tests` and `uv run pyright`.
-Include tests for restart, stale inputs and the default profile when changing scheduling.
+Keep one Adaptive workflow. Test fresh projects, restart, stale inputs and both verification orders.
+Explain which human decision, engineering judgment or deterministic check each new behavior belongs to.

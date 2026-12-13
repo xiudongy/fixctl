@@ -12,7 +12,6 @@ from fixctl.adapters.tracker import GitHubForge, GitHubTracker
 from fixctl.cli import main
 from fixctl.core.config import FixctlConfig, ForgeConfig, TrackerConfig, load_config, render_config_toml
 from fixctl.core.engine import compute_next
-from fixctl.core.git_ops import current_head
 from fixctl.core.label import compute_label
 from fixctl.core.models import Tier, Verdict
 from fixctl.core.publish import (
@@ -22,7 +21,7 @@ from fixctl.core.publish import (
 )
 from fixctl.core.render import render_ticket_outputs
 from fixctl.core.state import TicketStore
-from tests.conftest import git
+from tests.conftest import check_unchanged_tests, git
 
 
 def _run_to_verified(repo: Path, ticket: str, *, auto_merge: str = "off", max_tier: str = "T1") -> TicketStore:
@@ -74,8 +73,6 @@ def _run_to_verified(repo: Path, ticket: str, *, auto_merge: str = "off", max_ti
         "scope.json",
         {"hits": [], "fix_plan": [{"file": "src/calc.py", "line": 3, "sha": base_sha, "change": "clamp"}]},
     )
-    compute_next(store, cfg)
-    store.write_json("review-P1-plan.json", {"review_id": "P1-plan", "kind": "plan", "verdict": "approve", "findings": []})
     assert main(["--repo", str(repo), "done", ticket, "scope"]) == 0
 
     wt = Path(store.read().worktree)
@@ -88,15 +85,13 @@ def _run_to_verified(repo: Path, ticket: str, *, auto_merge: str = "off", max_ti
     )
     git(wt, "add", "src/calc.py")
     git(wt, "commit", "-m", "fix: clamp")
-    head = current_head(wt)
     assert main(["--repo", str(repo), "risk", ticket]) == 0
     assert main(["--repo", str(repo), "related", ticket]) == 0
+    check_unchanged_tests(repo, ticket)
     assert main(["--repo", str(repo), "done", ticket, "fix"]) == 0
-    compute_next(store, cfg)
-    store.write_json("review-R1-attack.json", {"review_id": "R1-attack", "kind": "attack", "head": head, "verdict": "approve", "findings": []})
-    store.write_json("review-R1-tests.json", {"review_id": "R1-tests", "kind": "tests", "head": head, "verdict": "approve", "findings": []})
-    assert main(["--repo", str(repo), "done", ticket, "review"]) == 0
-    assert main(["--repo", str(repo), "verify", ticket]) == 0
+    from tests.conftest import approve_verified_change
+
+    approve_verified_change(repo, store)
     return store
 
 

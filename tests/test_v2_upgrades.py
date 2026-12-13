@@ -19,7 +19,7 @@ from fixctl.core.scan import run_pattern_scan
 from fixctl.core.scorecard import build_scorecard
 from fixctl.core.state import TicketStore
 from fixctl.core.test_quality import run_test_quality
-from tests.conftest import git
+from tests.conftest import check_unchanged_tests, git
 
 
 def _prepare_repro_passed(repo: Path, ticket: str) -> tuple[TicketStore, str]:
@@ -169,10 +169,6 @@ def test_drift_check_and_publish_blocks_stale_base(python_bug_repo: Path) -> Non
     cfg_txt = cfg_txt.replace('provider = "github"', 'provider = "local"')
     cfg_path.write_text(cfg_txt, encoding="utf-8")
 
-    # Diagnose + scope (lean T1 to move swiftly through gates)
-    cfg_txt = cfg_path.read_text(encoding="utf-8").replace('profile = "standard"', 'profile = "lean"')
-    cfg_path.write_text(cfg_txt, encoding="utf-8")
-
     store.write_json(
         "diagnosis.json",
         {
@@ -205,20 +201,12 @@ def test_drift_check_and_publish_blocks_stale_base(python_bug_repo: Path) -> Non
     git(wt, "commit", "-m", "fix: clamp")
     assert main(["--repo", str(repo), "risk", "GH-704"]) == 0
     assert main(["--repo", str(repo), "related", "GH-704"]) == 0
+    check_unchanged_tests(repo, "GH-704")
     assert main(["--repo", str(repo), "done", "GH-704", "fix"]) == 0
 
-    head = store.read().head_sha
-    assert main(["--repo", str(repo), "next", "GH-704"]) == 0
-    store.write_json(
-        "review-R1-attack.json",
-        {"review_id": "R1-attack", "kind": "attack", "head": head, "verdict": "approve", "findings": []},
-    )
-    store.write_json(
-        "review-R1-tests.json",
-        {"review_id": "R1-tests", "kind": "tests", "head": head, "verdict": "approve", "findings": []},
-    )
-    assert main(["--repo", str(repo), "done", "GH-704", "review"]) == 0
-    assert main(["--repo", str(repo), "verify", "GH-704"]) == 0
+    from tests.conftest import approve_verified_change
+
+    approve_verified_change(repo, store)
 
     # Now advance `main` on the same file `src/calc.py`!
     (repo / "src/calc.py").write_text(
@@ -335,6 +323,10 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
         "scope.json",
         {"hits": [], "fix_plan": [{"file": "src/calc.py", "line": 3, "sha": base_sha, "change": "clamp"}]},
     )
+    from fixctl.core.models import Tier
+
+    with store.transaction() as st:
+        st.tier = Tier.T2
     # Trigger plan review and approve
     assert main(["--repo", str(repo), "done", "GH-706", "scope"]) == 1
     assert main(["--repo", str(repo), "next", "GH-706"]) == 0
@@ -362,7 +354,9 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
     git(wt, "commit", "-m", "fix: clamp")
     assert main(["--repo", str(repo), "risk", "GH-706"]) == 0
     assert main(["--repo", str(repo), "related", "GH-706"]) == 0
+    check_unchanged_tests(repo, "GH-706")
     assert main(["--repo", str(repo), "done", "GH-706", "fix"]) == 0
+    assert main(["--repo", str(repo), "verify", "GH-706"]) == 0
 
     # Round 1 review: emits PARALLEL TASKS for both attack and tests with full reviewer model
     instr_r1 = compute_next(store, cfg)
@@ -405,7 +399,9 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
     git(wt, "commit", "-m", "fix: guard negative price")
     assert main(["--repo", str(repo), "risk", "GH-706"]) == 0
     assert main(["--repo", str(repo), "related", "GH-706"]) == 0
+    check_unchanged_tests(repo, "GH-706")
     assert main(["--repo", str(repo), "done", "GH-706", "fix"]) == 0
+    assert main(["--repo", str(repo), "verify", "GH-706"]) == 0
 
     instr_r2 = compute_next(store, cfg)
     assert "mode delta" in instr_r2.brief

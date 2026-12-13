@@ -1,6 +1,6 @@
 # Universal Rules for `fixctl` Agents
 
-These rules apply to the orchestrator (`main`) and every subagent (`reproducer`, `diagnoser`, `scanner`, `builder`, `fixer`, `reviewer`, `harvester`).
+These rules apply to the orchestrator (`main`) and every subagent (`reproducer`, `scanner`, `builder`, `fixer`, `reviewer`, `harvester`).
 
 ## 1. Evidence & Honesty
 - Cite code facts on locked `base` using `file:line@sha`. Every citation is verified against Git by `fixctl done diagnose` and `fixctl done scope`.
@@ -15,7 +15,7 @@ These rules apply to the orchestrator (`main`) and every subagent (`reproducer`,
 ## 3. Role Separation & Agent Seals
 - `main` never commits production code or edits `review-*.json`.
 - `reviewer` runs blind: never pass `facts.md` or the fixer's justification into a reviewer brief.
-- When `FIXCTL_AGENT_SEALS=1` is active, `SubagentStop` cryptographically seals review files and fixer commits. Any post-exit edit fails the gate.
+- When the runtime enables seals or the project requires them, wait for the host to seal review files and commits before passing the gate. Any post-exit edit fails the gate.
 
 ## 4. Context Discipline
 - Keep `facts.md` concise (aim for 60 lines or 6 KB): one concrete how-to fact per line (test command quirk, fixture setup, port, pitfall).

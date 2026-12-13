@@ -56,3 +56,44 @@ def python_bug_repo(tmp_path: Path) -> Path:
     git(repo, "add", "pyproject.toml", "src/__init__.py", "src/calc.py", "tests/test_calc.py")
     git(repo, "commit", "-m", "initial commit")
     return repo
+
+
+def approve_verified_change(repo: Path, store) -> None:
+    """Exercise the real fast verifier and bind the independent review to its proof."""
+    from fixctl.cli import main
+    from fixctl.core.config import load_config
+    from fixctl.core.engine import compute_next
+    from fixctl.core.evidence import evidence_digest
+    from fixctl.core.models import Step
+
+    ticket = store.read().ticket
+    assert main(["--repo", str(repo), "verify", ticket]) == 0
+    cfg = load_config(repo)
+    review = compute_next(store, cfg)
+    assert review.step == Step.REVIEW
+    ids = [task["review_id"] for task in review.parallel_tasks] or [review.review_id]
+    assert ids == ["R1-combined"] or sorted(ids) == ["R1-attack", "R1-tests"]
+    for rid in ids:
+        data = {
+            "review_id": rid,
+            "kind": rid.split("-")[-1],
+            "head": store.read().head_sha,
+            "verdict": "approve",
+            "findings": [],
+        }
+        if rid in ("R1-combined", "R1-tests"):
+            data["evidence_digest"] = evidence_digest(store)
+        store.write_json(f"review-{rid}.json", data)
+    assert main(["--repo", str(repo), "done", ticket, "review"]) == 0
+    assert compute_next(store, cfg).step == Step.PUBLISH
+
+
+def check_unchanged_tests(repo: Path, ticket: str) -> None:
+    """These gate fixtures deliberately edit only production code. Confirm the advisory."""
+    from fixctl.cli import main
+    from fixctl.core.config import load_config
+    from fixctl.core.state import TicketStore
+
+    assert main(["--repo", str(repo), "verify-tests", ticket]) == 0
+    receipt = TicketStore(ticket, load_config(repo).tickets_root).read_json("test-quality.json")
+    assert [f["code"] for f in receipt["findings"]] == ["NO_TEST_FILES_CHANGED"]

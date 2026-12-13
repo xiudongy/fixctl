@@ -83,6 +83,12 @@ def test_evidence_review_is_bound_to_actual_proof(tmp_path: Path, cost):
     assert not store.path("published.json").exists()
     log.write_bytes(saved)
     assert main([*args, "publish", "GH-8"]) == 0
+    revision = [*args, "revise", "GH-8", "--source", "review", "--summary", "Address comment"]
+    assert main(revision) == 0
+    assert compute_next(store, cfg).step == Step.FIX
+    assert main([*args, "publish", "GH-8"]) == 1
+    assert main(revision) == 1
+    assert store.read().active_revision
 
 
 def test_failed_business_assertion_returns_to_fix(tmp_path: Path):

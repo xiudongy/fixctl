@@ -102,7 +102,6 @@ def build_scorecard(store: TicketStore, *, timeline: bool = False) -> dict[str, 
         "generated_at": utc_now(),
         "schema": 2,
         "created_at": state.created_at,
-        "profile": state.facts.get("profile"),
         "cost": state.facts.get("cost"),
         "verifier": state.facts.get("verifier"),
         "first_published_at": finished.isoformat() if finished else None,
@@ -175,7 +174,7 @@ def cohorts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     from math import ceil
     from statistics import median
 
-    keys = ("tier", "profile", "verifier", "cost")
+    keys = ("tier", "verifier", "cost")
     groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for row in rows:
         key = tuple(row.get(k) or "unknown" for k in keys)

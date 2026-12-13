@@ -13,11 +13,10 @@ from fixctl.cli import main
 from fixctl.core.config import FixctlConfig, GovernanceConfig, TrackerConfig, find_repo_root, load_config
 from fixctl.core.git_ops import current_head, is_production_file
 from fixctl.core.hook import _extract_review_file, check_shell_command, handle_hook_event
-from fixctl.core.models import GovernanceProfile
 from fixctl.core.privacy import load_local_secrets, scan_privacy
 from fixctl.core.seals import seals_enforced
 from fixctl.core.state import ReviewIssue, TicketStore, utc_now
-from tests.conftest import git
+from tests.conftest import check_unchanged_tests, git
 
 
 def test_out_of_order_publish_and_done_publish_are_refused(python_bug_repo: Path) -> None:
@@ -71,13 +70,11 @@ def test_null_agent_type_cannot_edit_review_file(tmp_path: Path) -> None:
     assert code == 2
 
 
-def test_strict_profile_cannot_disable_seals_via_env_var(
+def test_required_seals_cannot_be_disabled_via_env_var(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FIXCTL_AGENT_SEALS", "0")
-    cfg = FixctlConfig(
-        repo_root=tmp_path, governance=GovernanceConfig(profile=GovernanceProfile.STRICT, agent_seals=True)
-    )
+    cfg = FixctlConfig(repo_root=tmp_path, governance=GovernanceConfig(require_seals=True))
     assert seals_enforced(cfg) is True
 
 
@@ -208,7 +205,14 @@ def test_freeze_catches_guard_deletion_helper_mutation_and_unproven_without_huma
 
 def test_setup_claude_installs_agents_and_refuses_corrupt_settings(tmp_path: Path) -> None:
     res = setup_runtime("claude", tmp_path, scope="project")
-    assert len(res["agents"]) == 7
+    assert {Path(agent).stem for agent in res["agents"]} == {
+        "fixctl-reproducer",
+        "fixctl-builder",
+        "fixctl-scanner",
+        "fixctl-fixer",
+        "fixctl-reviewer",
+        "fixctl-harvester",
+    }
     assert (tmp_path / ".claude" / "agents" / "fixctl-builder.md").is_file()
     assert (tmp_path / ".claude" / "agents" / "fixctl-reviewer.md").is_file()
     assert (tmp_path / ".claude" / "agents" / "fixctl-fixer.md").is_file()
@@ -251,6 +255,8 @@ def test_review_cross_reviewer_finding_collision_and_rework_reopens_fix(
     monkeypatch.setenv("FIXCTL_AGENT_SEALS", "0")
     repo = python_bug_repo
     assert main(["--repo", str(repo), "init"]) == 0
+    path = repo / ".fixctl.toml"
+    path.write_text(path.read_text().replace("[verifier]", '[verifier]\ncost = "expensive"'))
     assert main(["--repo", str(repo), "intake", "GH-305", "--offline", "--title", "Collision"]) == 0
     assert main(["--repo", str(repo), "done", "GH-305", "intake"]) == 0
     cfg = load_config(repo)
@@ -303,6 +309,11 @@ def test_review_cross_reviewer_finding_collision_and_rework_reopens_fix(
             "not_verified": [],
         },
     )
+    from fixctl.core.models import Tier
+
+    with store.transaction() as st:
+        st.tier = Tier.T2
+    check_unchanged_tests(repo, "GH-305")
     assert main(["--repo", str(repo), "done", "GH-305", "fix"]) == 0
 
     with store.transaction() as st:
@@ -551,7 +562,7 @@ def test_subagent_stop_only_seals_head_for_actual_fixer(python_bug_repo: Path) -
     git(wt, "commit", "-m", "unauthorized commit")
 
     # Non-fixer `fixctl-*` subagents MUST NOT seal commits even though their names contain `fix`
-    for non_fixer in ("fixctl-reproducer", "fixctl-diagnoser", "fixctl-scanner", "fixctl-harvester"):
+    for non_fixer in ("fixctl-reproducer", "fixctl-scanner", "fixctl-harvester"):
         code, _ = handle_hook_event(
             {
                 "hook_event_name": "SubagentStop",

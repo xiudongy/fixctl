@@ -174,7 +174,8 @@ Each ticket lives in `<ticket_dir>/<TICKET_ID>/`:
   ]
 }
 ```
-- **Seal Verification**: When `agent_seals` is enabled, `review` gate verifies `sha256(review_file) == state.seals.files[name].sha256`. Any edit after the reviewer subagent exited fails the gate immediately.
+- **Evidence identity**. For fast verification, a combined or tests reviewer can include the SHA-256 of the reviewed `verify.json` as `evidence_digest`. Without a matching approval, the engine issues an independent evidence task. The publish check compares the digest, input identity, raw log hashes and review artifacts again.
+- **Seal Verification**: When the runtime enables seals or the project requires them via `require_seals`, `review` gate verifies `sha256(review_file) == state.seals.files[name].sha256`. Any edit after the reviewer subagent exited fails the gate immediately.
 - **Dispositions**: Every non-`note` finding must have a disposition in `dispositions-<round>.json`:
   - `fix` → triggers a new `fix` commit on `worktree`.
   - `defer` → allowed for `low`/`medium` (surfaced as an acceptable item for human sign-off); **refused** for `high`/`critical` unless a verified human `waive` exists.
@@ -277,8 +278,8 @@ Runs before every `render` and `publish`. Never uses lossy entropy/Luhn guessing
 `fixctl/skill/` is packaged directly inside the Python wheel (`pyproject.toml` package-data) and exposed via `importlib.resources`:
 - `SKILL.md` — concise orchestrator contract (runtime-agnostic)
 - `rules.md` — universal engineering rules (evidence, worktree, context discipline, human boundaries)
-- `steps/{intake,repro,diagnose,scope,fix,review,verify,publish}.md`
-- `roles/{reproducer,diagnoser,scanner,fixer,reviewer,harvester}.md`
+- `steps/{intake,repro,diagnose,scope,fix,review,verify,evidence,publish}.md`
+- `roles/{reproducer,builder,scanner,fixer,reviewer,harvester}.md`
 - `runtimes/{claude,codex,antigravity}.md`
 
 `fixctl setup <claude|codex|antigravity> [--scope project|user]`:

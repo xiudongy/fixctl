@@ -32,25 +32,24 @@
 
 ---
 
-## 3. Verification Tiers & Profiles
+## 3. Adaptive delivery
 
-### 3.1 Governance Profiles (Progressive Adoption)
-Configured in `.fixctl.toml` under `[governance].profile`:
+### 3.1 Scheduling
 
-| Profile | Target Audience | Scope Plan Review | Independent Code Review | Agent Seals |
-| --- | --- | --- | --- | --- |
-| `lean` | Small repos / fast iteration | Skipped on `T1`; enabled on `T2+` | Single combined review (`T1`), split on `T2+` | Optional (warn if unset) |
-| `standard` *(default)* | Production single-repo & monorepos | Enabled (`T1–T3`) | Attack + Tests blind review | Enforced when hook installed |
-| `strict` | Regulated / high-stakes production | Full plan challenge (`T1–T3`) | Attack + Tests + Evidence review | Strictly required |
+Ordinary T1 gets one independent `combined` review covering code and tests. T2, T3 and escalated reviews split into `attack` and `tests`. A risky plan triggers independent review before edits.
+
+Worktree checks normally run before review. Browser and ephemeral checks run after review. A maintainer can override the cost estimate with `[verifier].cost` (`fast` or `expensive`). Check the selected order with `fixctl doctor --json`. A different order never reduces the required proof level.
+
+The runtime can activate seals via `FIXCTL_AGENT_SEALS=1`. Set `require_seals = true` under `[governance]` to enforce them independently of the environment. Configure a runtime that records seals first.
 
 ### 3.2 Ticket Verification Tiers (`T0`–`T3`)
 
 | Tier | Meaning | Required Steps |
 | --- | --- | --- |
-| **T0** | Validated non-code conclusion (`by_design`, `config_or_data`, `fixed_on_main`, `duplicate`, `wontfix`) | `intake → repro?(if needed) → review(conclusion) → publish` |
-| **T1** | Local, low-risk code fix (≤ 2 prod files, ≤ 50 changed prod lines, no risk triggers) | `intake → repro → diagnose → scope → fix → review → verify → publish` |
+| **T0** | Non-code conclusion | Duplicate and wontfix require intake and publish. Other conclusions also require repro and conclusion review. |
+| **T1** | Local low-risk code fix | Frozen repro, diagnosis, scope, fix, verification, combined review, evidence and publication |
 | **T2** | Elevated risk (risk pattern hit, contract/API/schema touch, diff size threshold exceeded, or sibling defect fixed) | Adds caller/related impact checks, mandatory split blind review (`attack` + `tests`) |
-| **T3** | High-blast-radius change (database migration, concurrency/locking, multi-package coordinated change in monorepo, or injected-only repro) | Adds full plan challenge, guard checks, mandatory `verify` proof comparison & evidence review |
+| **T3** | High-impact change such as migration or coordinated changes across packages | Plan review, guards, split review and independently reviewed verification |
 
 ### 3.3 Auto-Escalation Rules (Language-Agnostic)
 Evaluated after `diagnose`, `scope`, and every new `fix` HEAD:
@@ -59,23 +58,15 @@ Evaluated after `diagnose`, `scope`, and every new `fix` HEAD:
 
 ---
 
-## 4. State Machine & 7-Step Core Pipeline
-
-```text
-intake ──▶ repro ──▶ diagnose ──▶ scope ──▶ fix ──▶ review ──▶ verify ──▶ publish
-             │          ▲           │        ▲        │           │
-             │(T0)      │(counter-  │        └────────┴───────────┘
-             ▼          │ evidence) │         (rework within budget)
-         [T0 path]      └───────────┘
-```
+## 4. Code delivery
 
 1. **`intake`** (`actor: main`): Validate git repo, fetch base commit (`origin/<default_branch>`), fetch issue metadata via `TrackerAdapter`, create isolated worktree `.fixctl/worktrees/<ticket>`, initialize `state.json` and `preflight.json`.
 2. **`repro`** (`actor: reproducer`): Author `ac.json` (Acceptance Criteria) and executable verification script/tests; run against locked `base` via `VerifierBackend`; prove every defect AC fails (`RED`) on `base`; freeze `ac.json` + check digest.
-3. **`diagnose`** (`actor: diagnoser`): Record evidence-backed root cause in `diagnosis.json` with exact `file:line@sha` citations verified on `base` (supports counter-evidence loop if fixer disproves diagnosis via `diagnosis-wrong.json`).
-4. **`scope`** (`actor: scanner` + `fixer` + `reviewer`): Run language-agnostic `rg` same-defect scan across repo/affected packages, classify hits (`same`, `related`, `false_positive`), draft `scope.json` (`fix_plan` + guard ACs), and obtain independent plan review (per governance profile/tier).
-5. **`fix`** (`actor: fixer`): Implement minimum root-cause fix inside the ticket worktree, add regression tests, commit cleanly, run `fixctl verify --red` (base RED vs head GREEN), `fixctl risk`, and `fixctl related`.
-6. **`review`** (`actor: reviewer` + `main`): Independent blind reviewer(s) produce sealed `review-*.json` (`attack` + `tests`, or `combined` on lean T1). Main records disposition for every finding (`fix`, `defer`, `dispute`); `high`/`critical` findings cannot be deferred without a verified human `waive`.
-7. **`verify` & `publish`** (`actor: script` + `publisher`): Execute full `base` vs `fix` verification (unit or ephemeral environment) + read Forge CI status + run privacy secret scan + deterministically render PR body & honest evidence table + create/update Draft PR and post summary comment on the issue.
+3. The Builder traces the first incorrect decision to `src/billing/pricing.ts:42` on the locked base. It records the citation in `diagnosis.json` and checks for sibling defects in `scope.json`. Billing risk triggers independent plan review.
+4. The Builder or assigned Fixer commits the patch and regression tests. The Agent runs `risk`, `related` and `verify-tests` on that commit.
+5. With the default worktree, `verify` runs the frozen script on both sides. AC-1 must change from fail to pass. AC-2 must stay green.
+6. For this T2 change, independent `attack` and `tests` reviewers inspect the complete diff. The tests reviewer checks the original RED, coverage and logs. Without a matching evidence digest, `next` schedules a fresh evidence review. A new commit needs fresh checks.
+7. Publish after verifying current evidence identity, drift and privacy. Record the actual outcome.
 
 ### 4.1 Post-Publish Incremental Revision (`fixctl revise`)
 When PR Review, CI, or QA requests changes after `publish`, lock `baseline_head` and route only the delta (`baseline_head..head`):
@@ -84,7 +75,7 @@ When PR Review, CI, or QA requests changes after `publish`, lock `baseline_head`
 | --- | --- | --- |
 | **`lite`** | Test/docs/non-production files only | Delta tests GREEN → CI → incremental publish |
 | **`unit`** | Scoped refactor/cleanup (no Hard/Soft floor hit, or human `--no-proof`) | Delta `fix` + `related` → optional delta review → CI → publish |
-| **`proof`** | Scoped production behavior change or Soft Floor hit (auth/concurrency/billing) | Delta `fix` → delta blind review → `verify` (reusing cached `base` evidence) → CI → publish |
+| **`proof`** | Scoped production behavior change or Soft Floor hit (auth/concurrency/billing) | Delta fix, independent review and verification in scheduled order, evidence review and publication |
 | **`full`** | Hard Floor hit (schema/migration, new monorepo package outside baseline, broken guard, or `--escalate`) | Reopens `scope` while preserving cached `base` evidence where inputs did not change |
 
 ---
@@ -126,8 +117,7 @@ human_command_prefix = "/fixctl"
 agent_accounts = []                  # bot usernames disallowed from human authority commands
 
 [governance]
-profile = "standard"                 # lean | standard | strict
-agent_seals = true
+# require_seals = true
 max_gate_failures = 3
 max_review_rounds = 5
 max_fix_attempts = 2

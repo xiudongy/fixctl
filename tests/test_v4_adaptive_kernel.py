@@ -7,16 +7,16 @@ from pathlib import Path
 
 from fixctl.adapters.runtime import setup_runtime
 from fixctl.cli import main as cli_main
-from fixctl.core.config import FixctlConfig, GovernanceConfig, VerifierConfig, load_config
+from fixctl.core.config import load_config
 from fixctl.core.engine import compute_next, run_done_gate, steps_for_state
 from fixctl.core.gates import _scope_hits_risk_signal, plan_review_required, required_review_kinds
 from fixctl.core.git_ops import current_head, run_git
 from fixctl.core.hook import handle_hook_event
-from fixctl.core.models import GovernanceProfile, ReviewKind, Step
+from fixctl.core.models import ReviewKind, Step
 from fixctl.core.state import TicketStore
 
 
-def _init_adaptive_repo(tmp_path: Path, *, profile: str = "adaptive", verifier_mode: str = "worktree") -> Path:
+def _init_adaptive_repo(tmp_path: Path, *, verifier_mode: str = "worktree") -> Path:
     repo = tmp_path / "repo"
     repo.mkdir(parents=True, exist_ok=True)
     run_git(repo, "init", "-b", "main")
@@ -40,8 +40,6 @@ def _init_adaptive_repo(tmp_path: Path, *, profile: str = "adaptive", verifier_m
         "[forge]\n"
         'provider = "local"\n\n'
         "[governance]\n"
-        f'profile = "{profile}"\n'
-        "agent_seals = false\n"
         "drift_check = false\n\n"
         "[verifier]\n"
         f'mode = "{verifier_mode}"\n\n'
@@ -75,42 +73,8 @@ def _write_repro_script(store: TicketStore) -> None:
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
 
 
-def test_adaptive_profile_effective_flags_and_ephemeral_mode(tmp_path: Path) -> None:
-    repo_wt = _init_adaptive_repo(tmp_path / "wt", profile="adaptive", verifier_mode="worktree")
-    cfg_wt = load_config(repo_wt)
-    assert cfg_wt.governance.profile == GovernanceProfile.ADAPTIVE
-    assert cfg_wt.effective_builder_mode is True
-    assert cfg_wt.effective_combine_diagnose_scope is True
-    assert cfg_wt.effective_risk_gated_plan_review is True
-    assert cfg_wt.effective_require_verify_tests is True
-    assert cfg_wt.effective_verify_before_review is True
-
-    # Ephemeral container verifiers default to post-review verify even under adaptive profile
-    repo_eph = _init_adaptive_repo(tmp_path / "eph", profile="adaptive", verifier_mode="ephemeral")
-    cfg_eph = load_config(repo_eph)
-    assert cfg_eph.effective_builder_mode is True
-    assert cfg_eph.effective_require_verify_tests is True
-    assert cfg_eph.effective_verify_before_review is False
-
-    # Standard profile remains backwards-compatible by default
-    repo_std = _init_adaptive_repo(tmp_path / "std", profile="standard", verifier_mode="worktree")
-    cfg_std = load_config(repo_std)
-    assert cfg_std.effective_builder_mode is False
-    assert cfg_std.effective_risk_gated_plan_review is False
-    assert cfg_std.effective_verify_before_review is False
-
-    # Strict profile forces non-builder and full gates
-    cfg_strict = FixctlConfig(
-        repo_root=repo_std,
-        governance=GovernanceConfig(profile=GovernanceProfile.STRICT, builder_mode=True),
-        verifier=VerifierConfig(mode="worktree"),
-    )
-    assert cfg_strict.effective_builder_mode is False
-    assert cfg_strict.effective_require_verify_tests is True
-
-
 def test_scope_risk_signal_ignores_test_files_but_catches_prod_files(tmp_path: Path) -> None:
-    repo = _init_adaptive_repo(tmp_path, profile="adaptive")
+    repo = _init_adaptive_repo(tmp_path)
     cfg = load_config(repo)
     assert cli_main(["--repo", str(repo), "intake", "GH-501", "--title", "Flaky clock test"]) == 0
     store = TicketStore("GH-501", cfg.tickets_root)
@@ -150,7 +114,7 @@ def test_scope_risk_signal_ignores_test_files_but_catches_prod_files(tmp_path: P
 
 
 def test_three_role_adaptive_e2e_hook_gate_verify_first_and_escalation(tmp_path: Path) -> None:
-    repo = _init_adaptive_repo(tmp_path, profile="adaptive", verifier_mode="worktree")
+    repo = _init_adaptive_repo(tmp_path, verifier_mode="worktree")
     cfg = load_config(repo)
     assert cli_main(["--repo", str(repo), "intake", "GH-502", "--title", "add subtracts instead of adding"]) == 0
     store = TicketStore("GH-502", cfg.tickets_root)
@@ -284,6 +248,7 @@ def test_three_role_adaptive_e2e_hook_gate_verify_first_and_escalation(tmp_path:
         Step.FIX,
         Step.VERIFY,
         Step.REVIEW,
+        Step.EVIDENCE,
         Step.PUBLISH,
     )
     n_ver = compute_next(store, cfg)
@@ -337,7 +302,7 @@ def test_three_role_adaptive_e2e_hook_gate_verify_first_and_escalation(tmp_path:
 
 
 def test_subagent_stop_seals_builder_commits_and_setup_installs_builder_role(tmp_path: Path) -> None:
-    repo = _init_adaptive_repo(tmp_path, profile="adaptive")
+    repo = _init_adaptive_repo(tmp_path)
     cfg = load_config(repo)
     assert cli_main(["--repo", str(repo), "intake", "GH-503", "--title", "Seal test"]) == 0
     store = TicketStore("GH-503", cfg.tickets_root)

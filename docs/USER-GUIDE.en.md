@@ -2,22 +2,30 @@
 
 > **Let AI fix production bugs safely: controllable, auditable, trustworthy, tamper-proof, clear human–AI authority, and measurable delivery time.**
 >
-> This playbook is the end-to-end operational manual for engineering teams adopting `fixctl` — from a 5-minute solo pilot to regulated core repositories, polyglot monorepos, and full-stack container E2E verification.
+> This guide covers setup, daily use, monorepos and full-stack E2E verification.
 >
 > **Navigation**: [English Playbook (current)](USER-GUIDE.en.md) · [中文实战指南](USER-GUIDE.md) · [English README](../README.md) · [中文 README](../README.zh-CN.md)
 
 
 
-## Adaptive delivery pilot
+## Adaptive delivery
 
-Keep your existing Issue command. The default stays `standard`. With `profile = "adaptive"`, set verifier cost to `fast` or `expensive` to pilot independent review of actual proof. Risk determines review depth and cost determines order. See [configuration, timing, usage and rollback](ADAPTIVE-DELIVERY.md).
+Start with `/fixctl <issue>`. Every project uses Adaptive. There is no workflow to select.
+
+| Who | Responsibility |
+| --- | --- |
+| Human | Define the intended outcome and authority limits. Resolve product ambiguity, consequential architecture choices and explicit risk exceptions. Set merge policy. |
+| Agent | Derive acceptance criteria (ACs) from the Issue, reproduce the failure, trace the cause, fix it and test it. Resolve routine problems autonomously. Independent reviewers challenge the full diff and the actual evidence. |
+| fixctl | Isolate work, pin the base, freeze ACs and scripts, schedule checks, verify receipts and enforce publication rules. Adapters run commands and interact with the tracker and forge. |
+
+Risk determines review depth. Verification cost determines order. Both schedules require independent review of current proof for code delivery. See [Adaptive delivery](ADAPTIVE-DELIVERY.md).
 
 ---
 
 ## Table of Contents
 
 1. [The Mental Model: Why You Can Finally Trust AI on Production Bugs](#1-the-mental-model-why-you-can-finally-trust-ai-on-production-bugs)
-2. [Day-0 Team Rollout Guide (5-Minute Setup & 3-Week Adoption Path)](#2-day-0-team-rollout-guide-5-minute-setup--3-week-adoption-path)
+2. [Project setup](#2-project-setup)
 3. [Zero-Memorization Daily UX (Natural Language & `/` Entrypoints)](#3-zero-memorization-daily-ux-natural-language---entrypoints)
 4. [12 Real-World Production Scenarios](#4-12-real-world-production-scenarios)
    - [Scenario 1: Standard GitHub Issue End-to-End Fix (Intake to Honest Draft PR)](#scenario-1-standard-github-issue-end-to-end-fix-intake-to-honest-draft-pr)
@@ -44,8 +52,8 @@ Keep your existing Issue command. The default stays `standard`. With `profile = 
 Three rules explain the entire operating model:
 
 1. **Configure once per repo**: Run `fixctl init` + `fixctl setup <runtime>` + `fixctl doctor`, commit `.fixctl.toml` and runtime hooks, and every developer on the team shares identical production guardrails.
-2. **AI does judgment; deterministic code enforces law**: In daily work, you trigger `/fixctl #418` (or ask in plain language). The bundled Skill orchestrates **6 isolated subagent roles** (`reproducer`, `diagnoser`, `scanner`, `fixer`, `reviewer`, `harvester`) while `fixctl` enforces gates in pure Python. **Agents cannot edit `state.json`, loosen frozen ACs, alter blind reviews, or fabricate a `Fixed` label.**
-3. **Zero interruption until a real red-line decision (`STOP`)**: Every ticket executes inside `.fixctl/worktrees/<TICKET>`, leaving your current branch untouched. Humans only step in for genuine accountability boundaries — architectural choices, waiving High/Critical review findings, accepting unverified gaps, resolving main-branch drift, and merging the Draft PR.
+2. **Agents make engineering decisions.** The Reproducer derives ACs independently. The Builder investigates, scopes and fixes. Independent reviewers check the diff and evidence. Dispatch the Scanner, Fixer and Harvester as needed.
+3. **Handle exceptions within authority.** Agents recover from routine failures. Escalate decisions about intent, access, risk acceptance and merge authority to a human.
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
@@ -55,7 +63,7 @@ Three rules explain the entire operating model:
                                 ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
 │  /fixctl Skill Orchestrator + 6 Isolated Subagent Roles                    │
-│  reproducer · diagnoser · scanner · fixer · blind reviewer · harvester     │
+│  reproducer · builder   · scanner · fixer · blind reviewer · harvester     │
 └───────────────────────────────┬────────────────────────────────────────────┘
                                 │ Governed by deterministic gates + hooks
                                 ▼
@@ -72,7 +80,7 @@ Three rules explain the entire operating model:
 
 ---
 
-## 2. Day-0 Team Rollout Guide (5-Minute Setup & 3-Week Adoption Path)
+## 2. Project setup
 
 ### 2.1 One-Time Setup
 
@@ -109,13 +117,9 @@ fixctl doctor
 > # worktree_setup_cmd = "uv sync --frozen --offline"
 > ```
 
-### 2.3 Progressive 3-Week Team Rollout
+### 2.3 First Issue
 
-| Week | Governance Profile | What to Turn On | Immediate Win |
-| --- | --- | --- | --- |
-| **Week 1 (Pilot)** | `profile = "lean"` | Run 3–5 low-risk bugs end-to-end | Zero-friction confidence in worktree isolation & `base RED → fix GREEN` proof |
-| **Week 2 (Standard)** | `profile = "standard"` *(default)* | Commit `.fixctl.toml` + runtime hooks; enable parallel blind reviews & Agent Seals | Eliminates self-review bias and fake tests; cuts PR review time dramatically |
-| **Week 3+ (Core Prod)** | `profile = "strict"` + `ephemeral` | Lock non-bypassable seals on billing/auth repos; add custom `extra_risk_patterns`; run weekly `harvest --promote-checklists` | Audit-ready compliance + compounding domain checklists that prevent repeat bug classes |
+Run `fixctl doctor` once after setup. Give the Agent `/fixctl #418`. Check the AC table and outstanding risks in the Draft PR. Use `fixctl scorecard GH-418 --timeline` for timing details.
 
 ---
 
@@ -125,7 +129,7 @@ You never need to memorize control-plane CLI flags. Speak naturally or use `/` s
 
 | Goal | Plain-Language Request | `/` Shortcut | Orchestrated Behind the Scenes |
 | --- | --- | --- | --- |
-| **Fix a production issue** | *"Use fixctl to fix https://github.com/org/repo/issues/418 and open a Draft PR once verified."* | `/fixctl https://github.com/org/repo/issues/418` | `intake → repro → diagnose → scope → fix → parallel blind review → verify → publish` |
+| **Fix a production issue** | *"Use fixctl to fix https://github.com/org/repo/issues/418 and open a Draft PR once verified."* | `/fixctl https://github.com/org/repo/issues/418` | `intake → repro → diagnose → scope → fix → review + verify → evidence → publish` |
 | **Address PR review / QA** | *"A reviewer on PR #419 asked to handle empty carts and negative tax rates. Run an incremental fixctl revise."* | `/fixctl revise GH-418 Handle empty cart & negative tax` | `revise --source review` (4-track floor + base-proof reuse) → `next` → `publish` |
 | **Resume after GitHub reply** | *"I replied with `/fixctl accept NV-a1b2` on PR #419 (URL). Resume GH-418."* | `/fixctl resume GH-418 <comment-url>` | `resume --reply <url>` (verified human check) → `next` → `publish` |
 | **Inspect progress** | *"Where is GH-418 right now? Any open review findings or blockers waiting on me?"* | — | `status GH-418` + summary of `state.json` / `review-*.json` |
@@ -149,12 +153,11 @@ You never need to memorize control-plane CLI flags. Speak naturally or use `/` s
 **What happens autonomously (with full audit trail)**:
 1. **`intake`**: Fetches `#418` into `preflight.json`, locks `origin/main` as `base_sha`, creates `.fixctl/worktrees/GH-418` on `fix/gh-418`, and runs `worktree_setup_cmd` if configured. Your primary working tree is untouched.
 2. **`repro`**: `fixctl-reproducer` authors `ac.json` (`AC-1` defect + `AC-2` normal checkout guard) and repro checks, proves `AC-1 = fail` and `AC-2 = pass` on `base`, and **SHA-256 freezes** `ac.json` and `repro/`.
-3. **`diagnose`**: `fixctl-diagnoser` writes `diagnosis.json` with `first_wrong_decision` (`src/billing/pricing.ts:42@a9f31c2`). `gate_diagnose` runs `git show` to verify the file and line exist on locked `base`.
-4. **`scope`**: `fixctl-scanner` runs `fixctl scan` for sibling discount sites, classifies every hit (`same` / `related` / `false_positive`), writes `scope.json`, and gets a sealed blind `P1-plan` review (`standard`/`strict`).
-5. **`fix`**: Engine generates `context-pack-fix.md` (2-hop callers + matched `.fixctl/checklists/`). `fixctl-fixer` commits the minimal fix + tests (`SubagentStop` seals the commit SHA), then runs `fixctl risk` (hits `money_billing` → escalates to `T2`), `fixctl related` (runs related tests with base comparison to filter pre-existing flakes), and `fixctl verify-tests`.
-6. **`review`**: Dispatches **`R1-attack`** and **`R1-tests`** blind reviewers in parallel — neither reads fixer prose or `facts.md`. Any `High`/`Critical` finding forces a new fixer commit (cannot be deferred without human `waive`).
-7. **`verify`**: Runs the **exact same frozen script** against detached `base` (`RED`) and `fix` (`GREEN`), confirming `AC-1: fail → pass` and `AC-2: pass → pass`.
-8. **`publish`**: Checks `origin/main` for overlapping file drift (`STALE_BASE`), scans outbound text against `.env` secrets + token regexes (`fixctl render`), pushes the branch, opens a **Draft PR**, posts the verified Issue summary, and runs `harvest`.
+3. The Builder traces the first incorrect decision to `src/billing/pricing.ts:42` on the locked base. It records the citation in `diagnosis.json` and checks for sibling defects in `scope.json`. Billing risk triggers independent plan review.
+4. The Builder or assigned Fixer commits the patch and regression tests. The Agent runs `risk`, `related` and `verify-tests` on that commit.
+5. With the default worktree, `verify` runs the frozen script on both sides. AC-1 must change from fail to pass. AC-2 must stay green.
+6. For this T2 change, independent `attack` and `tests` reviewers inspect the complete diff. The tests reviewer checks the original RED, coverage and logs. Without a matching evidence digest, `next` schedules a fresh evidence review. A new commit needs fresh checks.
+7. **`publish`**: Checks `origin/main` for overlapping file drift (`STALE_BASE`), scans outbound text against `.env` secrets + token regexes (`fixctl render`), pushes the branch, opens a **Draft PR**, posts the verified Issue summary, and runs `harvest`.
 
 **Result**: You review a concise Draft PR stamped **`Fixed`** with machine-verified evidence, then click **Merge** yourself.
 
@@ -185,8 +188,8 @@ You paste the comment URL in chat:
 | --- | --- | --- | --- |
 | **`lite`** | Test files only (`0` prod files changed) | `fix → publish` (inherits baseline `Fixed` proof) | Touching any prod file escalates to `unit+` |
 | **`unit`** | Non-sensitive prod refactor inside existing `baseline_packages` | `fix → review (recheck) → publish` (`--no-ai-review` optional for humans) | **Soft Floor**: touching `auth_permission`, `money_billing`, `concurrency_lock`, `destructive_delete`, or contracts escalates to `proof` (unless human explicitly passes `--no-proof`) |
-| **`proof`** *(default)* | Business logic or sensitive-domain changes | `fix → review → verify → publish` (**reuses SHA-256 verified `base` proof**, re-runs only `fix`!) | Breaking any Guard AC trips Hard Floor → `full` |
-| **`full`** | **Hard Floor (non-bypassable)** | Reopens `scope → fix → review → verify → publish` | Triggered by DB migrations, touching a new monorepo package outside `baseline_packages`, breaking a Guard AC, or `--escalate` |
+| **`proof`** *(default)* | Business logic or sensitive-domain changes | Fix, schedule review and verification by cost, audit evidence and publish. Reuse base proof only for matching inputs. | Breaking any Guard AC trips Hard Floor → `full` |
+| **`full`** | **Hard Floor (non-bypassable)** | Reopen scope and run the proof workflow. | Triggered by DB migrations, touching a new monorepo package outside `baseline_packages`, breaking a Guard AC, or `--escalate` |
 
 ---
 
@@ -195,7 +198,7 @@ You paste the comment URL in chat:
 **Situation**: Many production bugs stem from a fragile legacy shim even though a clean standard utility already exists elsewhere in the repo. Ungoverned agents either slap a band-aid on the shim or perform an unauthorized mega-refactor.
 
 **How `fixctl` handles it cleanly before a single line of code is edited**:
-1. During `diagnose`, if `fixctl-diagnoser` finds concrete in-repo evidence for eliminating the root mechanism, it populates `premise_check` in `diagnosis.json` with `elimination_viable: true`, `existing_alternative`, `option_a_local`, and `option_b_architectural`.
+1. During `diagnose`, if `fixctl-builder` finds concrete in-repo evidence for eliminating the root mechanism, it populates `premise_check` in `diagnosis.json` with `elimination_viable: true`, `existing_alternative`, `option_a_local`, and `option_b_architectural`.
 2. `gate_diagnose` verifies all three fields are concrete, then pauses cleanly with **`STOP: architecture_choice`** — laying out Option A (local fix) vs. Option B (architectural elimination).
 3. **You decide** in your terminal (or via GitHub comment):
    ```bash
@@ -212,8 +215,10 @@ You paste the comment URL in chat:
 **Deterministic 3-layer audit (`fixctl verify-tests <TICKET>`)**:
 ```bash
 fixctl verify-tests GH-418
-# VERIFY-TESTS: GH-418 passed=True (tests=2, base_fast_fail=True, mutants_killed=3/3) -> .fixctl/tickets/GH-418/test-quality.json
+# VERIFY-TESTS: GH-418 blocking=False (tests=2, base_fast_fail=True, mutants_killed=3/3) -> .fixctl/tickets/GH-418/test-quality.json
 ```
+
+The command exit code and FIX gate use the same rule. Failed tests, timeouts, leaks and failed project hygiene checks block progress. Unchanged tests and surviving mutants prompt an audit of coverage. Add missing tests before approval.
 1. **Head Run + JS Leak Guard**: Executes changed tests on `head`; automatically injects a Node `--import` leak guard to flag **`GLOBAL_LEAK`** and **`UNHANDLED_REJECTION`**.
 2. **Base Fast-Fail Check**: Overlays changed tests onto a detached `base` worktree under a strict timeout (`verify_tests_timeout_seconds = 15`):
    - Passes on `base` → **`TAUTOLOGY_ON_BASE`** (High severity: test never exercised the defect!)
@@ -355,7 +360,7 @@ Need full governance on a flight, inside an air-gapped network, or before filing
 
 - **Deterministic 2-Hop Context Packs (`fixctl pack`)**: Extracts modified function names and shared state keys (`state.x`, `store.x`, `self.x`), builds a 2-hop caller/state map + recent Git history + `test-quality.json` summary. Fixer packs include matched `.fixctl/checklists/*.md`; reviewer packs use `--blind` to omit fixer notes and checklists.
 - **Smart Delta Packs (`delta` vs. `expanded_delta`)**: On rework rounds (`R2+`), `fixctl` generates a compact delta pack scoped to `prev_head..head` — and automatically expands to `expanded_delta` if rework touched new production files or new shared state keys.
-- **Role-Aware Model Routing (`[models]`)**: Assign high effort to `diagnoser`, `fixer`, and full `reviewer`; medium effort to `delta_reviewer`; low effort to `harvester`.
+- **Role-Aware Model Routing (`[models]`)**: Assign high effort to `builder`, `fixer`, and full `reviewer`; medium effort to `delta_reviewer`; low effort to `harvester`.
 
 ---
 
@@ -399,8 +404,8 @@ Each `scorecard.json` tracks `first_round_pass`, `rework_count`, `failed_gate_co
 | `state.json` | **`fixctl` only** | Authoritative state, locked SHAs, gate log, AC freeze digests, Agent Seals, waivers/acceptances (write-blocked by hook) |
 | `preflight.json` | `intake` | Issue metadata, locked base ref, worktree path, package list |
 | `ac.json` + `repro/` | `reproducer` | Acceptance criteria & repro scripts (SHA-256 frozen after `repro` gate) |
-| `facts.md` | `reproducer` / `diagnoser` | Operational notes (60 lines or 6 KB suggested, indexed when longer) |
-| `diagnosis.json` | `diagnoser` | Git-verified `file:line@sha` root cause + optional L0 `premise_check` |
+| `facts.md` | `reproducer` / `builder` | Operational notes (60 lines or 6 KB suggested, indexed when longer) |
+| `diagnosis.json` | `builder` | Git-verified `file:line@sha` root cause + optional L0 `premise_check` |
 | `scan.json` + `scope.json` | `scanner` | Sibling site scan hits & minimal `fix_plan` |
 | `context-pack-*.md/.json` | `fixctl pack` | 2-hop callers, shared state map, delta expansion & checklists |
 | `risk.json` + `related.json` | `fixctl` | Objective diff risk escalation & base-compared related test results |
@@ -416,13 +421,13 @@ Each `scorecard.json` tracks `first_round_pass`, `rework_count`, `failed_gate_co
 
 ## 6. `.fixctl.toml` Configuration Cookbook
 
-### Governance Profiles
+### Review depth and order
 
-| Profile | Plan Review | Code Review | Agent Seals | Best For |
-| --- | --- | --- | --- | --- |
-| **`lean`** | Skipped on `T1`; enabled on `T2+` | Single `combined` review (`T1`); split on `T2+` | Enforced if `FIXCTL_AGENT_SEALS=1` | Solo repos, internal tools, Week-1 pilots |
-| **`standard`** *(default)* | Enabled (`T1`–`T3`) | Parallel blind `attack` + `tests` | Enforced when hooks set `FIXCTL_AGENT_SEALS=1` | Production services & open-source core repos |
-| **`strict`** | Enabled (`T1`–`T3`) | Parallel blind `attack` + `tests` | **Hard-locked in code** (`FIXCTL_AGENT_SEALS=0` ignored!) | Finance, payments, auth, healthcare, regulated systems |
+Ordinary T1 gets one independent `combined` review covering code and tests. T2, T3 and escalated reviews split into `attack` and `tests`. A risky plan triggers independent review before edits.
+
+Worktree checks normally run before review. Browser and ephemeral checks run after review. A maintainer can override the cost estimate with `[verifier].cost` (`fast` or `expensive`). Check the selected order with `fixctl doctor --json`. A different order never reduces the required proof level.
+
+The runtime can activate seals via `FIXCTL_AGENT_SEALS=1`. Set `require_seals = true` under `[governance]` to enforce them independently of the environment. Configure a runtime that records seals first.
 
 ### Annotated Reference `.fixctl.toml`
 
@@ -453,8 +458,7 @@ agent_accounts = ["acme-bot-user"]
 allowed_associations = ["OWNER", "MEMBER", "COLLABORATOR"]
 
 [governance]
-profile = "standard"         # lean | standard | strict
-agent_seals = true
+# require_seals = true
 max_gate_failures = 3
 max_review_rounds = 5
 max_plan_rechecks = 5
@@ -477,7 +481,7 @@ ledger_settlement = "\\b(settle|reconcile|payout|clearing_batch)\\b"
 [models]
 main = "main model=inherit effort=medium"
 reproducer = "fixctl-reproducer model=inherit effort=medium"
-diagnoser = "fixctl-diagnoser model=inherit effort=high"
+builder = "fixctl-builder model=inherit effort=high"
 scanner = "fixctl-scanner model=inherit effort=medium"
 fixer = "fixctl-fixer model=inherit effort=high"
 reviewer = "fixctl-reviewer model=inherit effort=high"
@@ -538,7 +542,7 @@ Post on a top-level line (outside fenced code blocks and `>` blockquotes), then 
 | **`GATE FAIL: cannot pass <step> out of order`** | Attempted to skip a prerequisite step. | Run `fixctl next <TICKET>` and complete the required preceding step. |
 | **`missing fixer seal` / `modified after the reviewer finished`** | Main agent committed code or edited `review-*.json` outside the isolated subagent lifecycle. | Verify `fixctl setup <runtime>` installed subagents & hooks, then re-run that role cleanly. |
 | **`ac.json changed after repro freeze`** | Acceptance criteria or `repro/` scripts were modified after `repro` passed. | If ACs genuinely need revision, reopen explicitly with `fixctl resume <TICKET> --redo repro`. |
-| **`STOP: architecture_choice`** | Diagnoser surfaced an evidence-backed architectural elimination option (L0). | Review Option A vs Option B, run `fixctl accept <T> architecture --reason "option_a|option_b: ..."`, then `/fixctl resume <T>`. |
+| **`STOP: architecture_choice`** | Builder surfaced an evidence-backed architectural elimination option (L0). | Review Option A vs Option B, run `fixctl accept <T> architecture --reason "option_a|option_b: ..."`, then `/fixctl resume <T>`. |
 | **`STOP: stale_base`** | `origin/<default_branch>` modified overlapping files since `base_sha`. | Rebase worktree onto latest default branch and re-verify (or override with `fixctl publish <T> --allow-drift` if verified safe). |
 | **`VERIFY-TESTS: TAUTOLOGY_ON_BASE` / `SURVIVED_MUTANT`** | Changed tests pass on unfixed `base`, or reverting a prod diff hunk doesn't fail any test. | Strengthen test assertions so every defect fails fast on `base` and kills every production diff hunk. |
 | **`PRIVACY BLOCKED` (exit `3`)** | Rendered PR/comment matched a local `.env` secret value or known credential pattern. | Scrub sensitive strings from `summary.json` / repro evidence and re-run `fixctl render`. |
