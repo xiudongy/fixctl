@@ -17,7 +17,7 @@ from fixctl.adapters.stack import detect_repo_config
 from fixctl.adapters.tracker import get_channel, get_forge, get_tracker, resolve_gh_env
 from fixctl.adapters.verifier import run_verification
 from fixctl.core.config import CONFIG_FILENAME, FixctlConfig, find_repo_root, load_config, render_config_toml
-from fixctl.core.context_pack import build_context_pack, build_ticket_summary
+from fixctl.core.context_pack import build_context_pack, build_ticket_summary, proof_summary
 from fixctl.core.engine import (
     compute_next,
     escalate_revision,
@@ -311,6 +311,11 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     store = _store(cfg, args.ticket)
     state = store.read()
     digest = build_ticket_summary(store, state, cfg)
+    if args.ac or args.failed:
+        rec=store.read_json("verify.json")
+        digest["proof_head"]=rec.get("head_sha")
+        digest["proof_base"]=rec.get("base_sha")
+        digest["observations"]=proof_summary(store,ac=args.ac,failed=args.failed)
     if args.json:
         _out_json(digest)
     else:
@@ -321,6 +326,11 @@ def _cmd_summary(args: argparse.Namespace) -> int:
             f"  passed={','.join(digest['passed_steps']) or '-'} | "
             f"scope={digest['scope_bytes']}/{digest['scope_limit_bytes']}B"
         )
+        if "observations" in digest:
+            print(f"  verify.json base={digest['proof_base']} head={digest['proof_head']}")
+            for row in digest["observations"]:
+                print(f"  {row['ac']} {row['kind']} base={row['base']} fix={row['fix']} {row['detail']}")
+                print(f"    logs: {', '.join(row['logs']) or 'see verify.json'}")
         if digest["test_quality"]:
             tq = digest["test_quality"]
             print(
@@ -364,6 +374,8 @@ def _cmd_done(args: argparse.Namespace) -> int:
             print(f"  - {r}")
         if outcome.next_action:
             print(f"GATE NEXT: {outcome.next_action}")
+    if not args.json and outcome.details.get("facts_entry"):
+        print("  Long facts preserved. Start with facts-index.md.")
     return 0 if outcome.passed else 1
 
 
@@ -437,7 +449,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             if isinstance(entry, dict):
                 acs = entry.get("acs") or {}
                 summary = ", ".join(f"{k}={v.get('status')}" for k, v in sorted(acs.items()))
-                print(f"  {s:4s}: exit={entry.get('exit_code')} acs=[{summary}]")
+                print(f"  {s:4s}: exit={entry.get('exit_code')} acs=[{summary[:240]}] log={entry.get('log','-')}")
         if rec.get("reused_base"):
             print("  note: reused verified base-side proof from prior run")
         if gate_outcome is not None:
@@ -447,6 +459,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                 print(f"GATE FAIL: {store.ticket} verify")
                 for r in gate_outcome.reasons:
                     print(f"  - {r}")
+    if any(isinstance(rec.get(side),dict) and rec[side].get("ran") is False for side in ("base","fix")):
+        return 1
     return 0 if (gate_outcome is None or gate_outcome.passed) else 1
 
 
@@ -1309,6 +1323,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sum.add_argument("ticket")
     p_sum.add_argument("--json", action="store_true")
+    p_sum.add_argument("--ac",help="Inspect an AC with local evidence paths")
+    p_sum.add_argument("--failed", action="store_true",help="Show unmet ACs only")
     p_sum.set_defaults(func=_cmd_summary)
 
     p_st = sub.add_parser("status", help="Inspect ticket classification, gates, and verdict preview")

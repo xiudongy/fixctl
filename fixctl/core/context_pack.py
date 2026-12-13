@@ -722,3 +722,43 @@ def build_ticket_summary(store: TicketStore, state: TicketState, cfg: FixctlConf
         "test_quality": tq_short,
         "active_ticket_overlaps": overlaps,
     }
+
+
+def facts_entry(store: TicketStore, cfg: FixctlConfig) -> str:
+    """Bound the initial read, keeping the authoritative facts and their line numbers intact."""
+    source = store.path("facts.md")
+    if not source.is_file():
+        return "facts.md"
+    content = source.read_bytes()
+    lines = content.decode(errors="replace").splitlines()
+    if len(content) <= cfg.governance.facts_max_bytes and len(lines) <= cfg.governance.facts_max_lines:
+        return "facts.md"
+    index = store.path("facts-index.md")
+    preview = [f"Excerpt of facts.md ({len(lines)} lines). Read original ranges as needed."]
+    for n, line in enumerate(lines, 1):
+        if line.strip():
+            preview.append(f"L{n} {line[:120]}")
+        if len(preview) >= 15:
+            break
+    try:
+        index.write_text("\n".join(preview)+"\n", encoding="utf-8")
+    except OSError:
+        return "facts.md"
+    return index.name
+
+
+def proof_summary(store: TicketStore, *, ac: str | None, failed: bool) -> list[dict[str, Any]]:
+    """Expose short per-AC observations. A defect failing on base is expected."""
+    from fixctl.core.acceptance import evaluate_rows, load_acs
+    items, _ = load_acs(store)
+    record = store.read_json("verify.json")
+    base, fix = record.get("base") or {}, record.get("fix") or {}
+    observations = []
+    for row in evaluate_rows(items,base.get("acs",{}),fix.get("acs",{})):
+        if (ac and ac != row.ac.id) or (failed and row.met):
+            continue
+        detail = (fix.get("acs",{}).get(row.ac.id) or {}).get("detail","")
+        observations.append({"ac":row.ac.id,"kind":row.ac.kind,"base":row.base_status,
+                             "fix":row.fix_status,"met":row.met,"detail":str(detail)[:180],
+                             "logs":[side["log"] for side in (base,fix) if side.get("log")]})
+    return observations

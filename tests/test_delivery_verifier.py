@@ -1,0 +1,45 @@
+from pathlib import Path
+
+from test_v4_adaptive_kernel import _init_adaptive_repo, _write_repro_script
+
+from fixctl.cli import main
+from fixctl.core.config import load_config
+from fixctl.core.state import TicketStore
+
+
+def prepare(tmp_path: Path, options: str = "", mode: str = "worktree") -> tuple[Path, TicketStore]:
+    repo = _init_adaptive_repo(tmp_path, verifier_mode=mode)
+    config = repo / ".fixctl.toml"
+    config.write_text(config.read_text().replace("[verifier]", "[verifier]\n" + options))
+    assert main(["--repo", str(repo), "intake", "GH-8"]) == 0
+    store = TicketStore("GH-8", load_config(repo).tickets_root)
+    _write_repro_script(store)
+    store.write_json("ac.json", {"items": [{"id": "AC-1", "kind": "defect", "description": "sum"}]})
+    return repo, store
+
+
+def test_large_facts_are_indexed_and_evidence_retained(tmp_path: Path, capsys):
+    repo, store = prepare(tmp_path)
+    store.path("facts.md").write_text("复现数据\n" * 2000)
+    run = store.path("repro/run.sh")
+    run.write_text("echo actual=-1 expected=5\n" + run.read_text())
+    cmd = ["--repo", str(repo)]
+    assert main([*cmd, "verify", "GH-8", "--side", "base"]) == 0
+    assert main([*cmd, "done", "GH-8", "repro"]) == 0
+    assert len(store.path("facts.md").read_text().splitlines()) == 2000
+    assert len(store.path("facts-index.md").read_bytes()) < 6000
+    assert "facts-index.md" in str(store.read().last_gate("repro"))
+    base = store.read_json("verify.json")["base"]
+    assert "actual=-1" in store.path(base["log"]).read_text()
+    capsys.readouterr()
+    assert main([*cmd, "summary", "GH-8", "--ac", "AC-1"]) == 0
+    assert base["log"] in capsys.readouterr().out
+
+
+def test_broken_shell_is_never_a_defect_red(tmp_path: Path):
+    repo, store = prepare(tmp_path)
+    store.path("repro/run.sh").write_text("exit 127")
+    cmd = ["--repo", str(repo)]
+    assert main([*cmd, "verify", "GH-8", "--side", "base"]) == 1
+    assert main([*cmd, "done", "GH-8", "repro"]) == 1
+    assert store.read_json("verify.json")["base"]["ran"] is False

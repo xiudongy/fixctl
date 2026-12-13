@@ -72,7 +72,9 @@ Drive the ticket autonomously by looping `fixctl next` until `STOP`:
 5. If `GATE FAIL`, read every failure reason:
    - Fix the underlying defect or artifact (never edit `state.json` or tamper with `review-*.json` / frozen `ac.json`).
    - If `GATE NEXT` says `rework_fix`, call `fixctl next <TICKET>` to generate `rework-pack-R<n>.md` and launch a **fresh** short-context `fixer` subagent for a new commit on the ticket worktree.
-   - Repeat step 3 until `GATE PASS` or a `STOP` is issued.
+   - Retry after correcting an input or observing a real state change. If the same failure repeats, change the diagnostic method. Respect the retry budget.
+   - Use `fixctl summary <TICKET> --failed` or `fixctl summary <TICKET> --ac AC-1` before opening raw logs. Read originals whenever the excerpt is inconclusive.
+   - Report the PR link, outcome, evidence and remaining risk in the user's language. Keep raw logs local.
 
 ## Human Authority Boundaries & Feature Triage
 

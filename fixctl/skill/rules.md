@@ -18,7 +18,7 @@ These rules apply to the orchestrator (`main`) and every subagent (`reproducer`,
 - When `FIXCTL_AGENT_SEALS=1` is active, `SubagentStop` cryptographically seals review files and fixer commits. Any post-exit edit fails the gate.
 
 ## 4. Context Discipline
-- Keep `facts.md` concise (`<= 60` lines, `<= 6 KB`): one concrete how-to fact per line (test command quirk, fixture setup, port, pitfall).
+- Keep `facts.md` concise (aim for 60 lines or 6 KB): one concrete how-to fact per line (test command quirk, fixture setup, port, pitfall).
 - Store all temporary probes, logs, and screenshots inside the ticket directory (`.fixctl/tickets/<TICKET>/`).
 
 ## 5. Privacy & Secrets

@@ -156,20 +156,6 @@ def _has_human_acceptance(state: TicketState, item: str) -> bool:
     return False
 
 
-def _check_facts_limits(store: TicketStore, cfg: FixctlConfig) -> list[str]:
-    p = store.path("facts.md")
-    if not p.is_file():
-        return []
-    raw = p.read_bytes()
-    lines = raw.decode("utf-8", errors="replace").splitlines()
-    errs: list[str] = []
-    if len(lines) > cfg.governance.facts_max_lines:
-        errs.append(f"facts.md has {len(lines)} lines (limit {cfg.governance.facts_max_lines})")
-    if len(raw) > cfg.governance.facts_max_bytes:
-        errs.append(f"facts.md is {len(raw)} bytes (limit {cfg.governance.facts_max_bytes})")
-    return errs
-
-
 def _has_human_unproven_decision(state: TicketState, ac_id: str) -> bool:
     for d in reversed(state.decisions):
         if str(d.get("ac", "")).upper() == ac_id.upper() and d.get("limit") == "unproven":
@@ -191,7 +177,6 @@ def gate_intake(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
 
 def gate_repro(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateOutcome:
     reasons: list[str] = []
-    reasons.extend(_check_facts_limits(store, cfg))
 
     if state.tier == Tier.T0:
         if state.conclusion is None:

@@ -17,6 +17,7 @@ from fixctl.core.context_pack import (
     build_context_pack,
     build_rework_pack,
     build_shard_context_pack,
+    facts_entry,
 )
 from fixctl.core.gates import GATES, merge_tier, plan_review_required, required_review_kinds
 from fixctl.core.git_ops import (
@@ -457,12 +458,20 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
             is_rework = False
             step_high_risk = _is_high_risk_ticket(store, state)
             result_file = str(store.path(RESULT_FILES[step]))
+            facts = facts_entry(store, cfg) if step in (Step.DIAGNOSE, Step.SCOPE, Step.FIX) else "facts.md"
             brief = (
                 f"ticket {state.ticket}; ticket dir {store.dir}; "
                 f"worktree {state.worktree}; base {state.base_sha}; "
                 + (f"head {state.head_sha}; " if state.head_sha else "")
-                + f"read facts.md first if present; write {result_file}"
+                + f"read {facts} first if present; write {result_file}"
             )
+
+            if step == Step.REPRO:
+                brief = (
+                    f"ticket {state.ticket}; ticket dir {store.dir}; worktree {state.worktree}; "
+                    f"base {state.base_sha}; derive ACs from preflight.json and original attachments. "
+                    f"Confirm the exact failure before freezing. Write {result_file}"
+                )
 
             # 3-Role Adaptive Warm Builder: independent Reproducer already froze ac.json;
             # one warm Builder runs diagnose -> scope -> (direct fix if low-risk & unsharded,
@@ -473,7 +482,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 brief = (
                     f"ticket {state.ticket}; ticket dir {store.dir}; "
                     f"worktree {state.worktree}; base {state.base_sha}; "
-                    f"read facts.md, preflight.json, and frozen ac.json (never edit ac.json); "
+                    f"read {facts}, preflight.json, and frozen ac.json (never edit ac.json); "
                     f"1) trace root cause on locked base, write {store.path('diagnosis.json')}, "
                     f"and run `fixctl done {state.ticket} diagnose` (stop immediately if architecture_choice); "
                     f"2) in this same warm session, run `fixctl scan {state.ticket}` for sibling sites, "
@@ -881,6 +890,8 @@ def run_done_gate(
             )
 
         outcome = gate_fn(store, state, cfg)
+        if step == Step.REPRO and facts_entry(store,cfg) == "facts-index.md":
+            outcome.details["facts_entry"] = "facts-index.md"
         state.gates.append(
             GateRecord(
                 step=step.value,
