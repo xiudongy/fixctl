@@ -6,6 +6,16 @@
 >
 > **语言导航**：[简体中文（当前）](USER-GUIDE.md) · [English Production Playbook](USER-GUIDE.en.md) · [中文 README](../README.zh-CN.md) · [English README](../README.md)
 
+
+
+## 试用 Adaptive 交付流程
+
+普通开发者继续使用原来的 Issue 入口。默认配置为 `standard`。维护者可以在现有 `.fixctl.toml` 的 `[governance]` 中设置 `profile = "adaptive"`，并在 `[verifier]` 中设置 `cost = "fast"` 或 `"expensive"`。
+
+`fast` 先执行双侧验证，独立 Reviewer 可以一次审查代码和实际证据。`expensive` 先审代码，验证完成后再独立审查证据。风险等级决定审查深度。两条路径均保留原始 AC 要求。默认的 `auto` 沿用原有顺序。
+
+用 `fixctl scorecard GH-42 --timeline` 查看时间线，用 `fixctl scorecard --all --last 20 --cohorts` 分组查看耗时和未完成数量。Token 数据需要宿主按工单导出，缺失时显示未知。仅在确认两侧环境隔离后开启并行或自动恢复。详见 [配置、统计口径与回退说明](ADAPTIVE-DELIVERY.md)。
+
 ---
 
 ## 目录
@@ -515,7 +525,7 @@ fixctl harvest --all
 | `state.json` | **仅 `fixctl` 引擎** | 唯一真相源：锁定 `base_sha`/`head_sha`、门禁流水、AC 冻结哈希、Agent Seals、修订轨与人类签字记录（Hook 严禁 Agent 直接写） |
 | `preflight.json` | `intake` | Issue 原文、锁定主干、worktree 路径与包清单 |
 | `ac.json` + `repro/` | `reproducer` | 验收条件与复现脚本，`repro` 过门禁后 SHA-256 冻结 |
-| `facts.md` | `reproducer` / `diagnoser` | 精简操作事实备忘（硬限 `<= 60` 行 / `<= 6 KB`），杜绝上下文膨胀 |
+| `facts.md` | `reproducer` / `diagnoser` | 精简操作事实备忘（建议 60 行或 6 KB，超出后提供索引并保留原文），杜绝上下文膨胀 |
 | `diagnosis.json` | `diagnoser` | 经 `git show` 核验的 `file:line@sha` 根因证据 + 可选 L0 `premise_check` |
 | `scan.json` + `scope.json` | `scanner` | 同类缺陷全仓扫描结果与最小修改计划 |
 | `context-pack-*.md/.json` | `fixctl pack` | 确定性 2-Hop 调用者/状态导航包与 Smart Delta 增量包 |

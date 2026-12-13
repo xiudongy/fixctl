@@ -15,6 +15,16 @@
 
 </div>
 
+## 试用 Adaptive 交付流程
+
+普通开发者继续使用原来的 Issue 入口。默认配置为 `standard`。维护者可以在现有 `.fixctl.toml` 的 `[governance]` 中设置 `profile = "adaptive"`，并在 `[verifier]` 中设置 `cost = "fast"` 或 `"expensive"`。
+
+`fast` 先执行双侧验证，独立 Reviewer 可以一次审查代码和实际证据。`expensive` 先审代码，验证完成后再独立审查证据。风险等级决定审查深度。两条路径均保留原始 AC 要求。默认的 `auto` 沿用原有顺序。
+
+用 `fixctl scorecard GH-42 --timeline` 查看时间线，用 `fixctl scorecard --all --last 20 --cohorts` 分组查看耗时和未完成数量。Token 数据需要宿主按工单导出，缺失时显示未知。仅在确认两侧环境隔离后开启并行或自动恢复。详见 [配置、统计口径与回退说明](docs/ADAPTIVE-DELIVERY.md)。
+
+
+
 ---
 
 ## 为什么生产系统不敢直接把修 Bug 交给裸跑的 AI？
@@ -40,7 +50,7 @@
 | **可信任（Trustworthy）** | 盲审 Reviewer（`attack` + `tests`）隔离运行且永不读 Fixer 的辩解；确定性 `verify-tests` 自动抓永真测试、死锁、全局泄漏与 Hunk 级变异逃逸；发布前 `STALE_BASE` 漂移拦截 + 零误报密钥脱敏扫描。 |
 | **不造假（Tamper-Proof）** | 复现后 SHA-256 冻结 `ac.json` 与复现脚本；同脚本 `base (RED)` vs `fix (GREEN)` 对照证明；`SubagentStop` 密码学 **Agent Seals** 签封审查文件与 Fixer Commit；`PreToolUse` AST 级 Shell 护栏禁止篡改状态、禁用印章或跳过门禁；最终结论标签由代码纯确定性计算。 |
 | **人机权责清晰（Clear Authority）** | AI 负责隔离区内的排查、编码、测试与举证；`fixctl` 负责确定性执法；**人类独占一切红线拍板权**（`waive`、`accept`、`decide`、`architecture_choice` 与最终合并 PR），Agent 从技术上无法越权代签。 |
-| **极大提升效率（10x Velocity）** | 对话里一句 `/fixctl #418` 或自然语言即可跑完全流程；绝不打断你当前分支开发；`attack + tests` 并行盲审；确定性 2-Hop 上下文包与 Smart Delta Pack 大幅省 Token；`revise` 复用 `base` 证明；`harvest --promote-checklists` 让每次修 Bug 沉淀为领域 Checklist 自动反哺下一次修复。 |
+| **极大提升效率（Delivery efficiency）** | 对话里一句 `/fixctl #418` 或自然语言即可跑完全流程；绝不打断你当前分支开发；`attack + tests` 并行盲审；确定性 2-Hop 上下文包与 Smart Delta Pack 大幅省 Token；`revise` 复用 `base` 证明；`harvest --promote-checklists` 让每次修 Bug 沉淀为领域 Checklist 自动反哺下一次修复。 |
 
 ---
 
@@ -202,16 +212,16 @@ fixctl doctor
 
 ---
 
-## 为什么治理越严，团队反而快 10 倍？
+## 如何减少等待和重复工作
 
-严格的确定性控制面不是官僚负担，而是直接消灭了 AI 瞎猜、死循环返工和人工兜底的时间黑洞：
+以下能力可以减少等待和重复执行。用真实工单的 Scorecard 评估收益。
 
 - **零工作区打断**：每单都在 `.fixctl/worktrees/<TICKET>` 独立运行（支持 `worktree_setup_cmd` 自动装依赖），你继续在主工作区写业务，AI 在后台并行修 Bug。
-- **双盲审并行提速**：默认 `parallel_reviews = true`，同一轮并发拉起 `R1-attack` 与 `R1-tests`，审查耗时直接减半。
+- **双盲审并行提速**：默认 `parallel_reviews = true`，同一轮并发拉起 `R1-attack` 与 `R1-tests`，实际节省时间取决于两项任务的耗时。
 - **确定性 2-Hop 上下文导航包 & Smart Delta Pack（`fixctl pack`）**：自动提取修改函数与共享状态键、生成 2-Hop 调用者/状态读写地图；返工轮自动切换 `delta`（新增文件或状态键时自动扩为 `expanded_delta`），大幅降低 Reviewer Token 消耗且对盲审严格隐藏 Fixer 解释（`--blind`）。
 - **四轨增量 `revise` + `base` 证据复用**：PR 打回时无需从头重跑，按改动风险自动路由至 `lite / unit / proof / full`，且复用 SHA-256 匹配的 `base` 侧证明。
 - **按角色分层路由模型与推理力度（`[models]`）**：`diagnoser`、`fixer`、全量 `reviewer` 用高推理档位，`delta_reviewer` 用中档，`harvester` 用低档，质量与成本兼得。
-- **工程记忆自动复利（`harvest --promote-checklists`）**：每单高价值盲审发现自动提炼为 `<= 15` 行的领域 Checklist 写入 `.fixctl/checklists/*.md`（按文件 glob 精准匹配），后续修同类代码自动注入 Fixer 上下文，**同类 Bug 绝不再踩第二次**。
+- **工程记忆自动复利（`harvest --promote-checklists`）**：每单高价值盲审发现自动提炼为 `<= 15` 行的领域 Checklist 写入 `.fixctl/checklists/*.md`（按文件 glob 精准匹配），后续修同类代码自动注入 Fixer 上下文，**帮助发现同类问题**。
 - **纯标准库极速启动**：Python 3.12+ 零外部依赖（`dependencies = []`），CLI 启动 `< 40ms`。
 
 ---
