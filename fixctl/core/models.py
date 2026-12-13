@@ -76,6 +76,7 @@ class ReviewKind(StrEnum):
 class GovernanceProfile(StrEnum):
     LEAN = "lean"
     STANDARD = "standard"
+    ADAPTIVE = "adaptive"
     STRICT = "strict"
 
 

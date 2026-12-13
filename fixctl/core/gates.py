@@ -48,6 +48,12 @@ def required_review_kinds(cfg: FixctlConfig, state: TicketState) -> tuple[Review
             return (ReviewKind.RECHECK,)
     if cfg.governance.profile == GovernanceProfile.LEAN and state.tier == Tier.T1:
         return (ReviewKind.COMBINED,)
+    if (
+        cfg.governance.profile == GovernanceProfile.ADAPTIVE
+        and state.tier == Tier.T1
+        and not state.facts.get("review_escalated")
+    ):
+        return (ReviewKind.COMBINED,)
     return (ReviewKind.ATTACK, ReviewKind.TESTS)
 
 
@@ -98,6 +104,12 @@ def _scope_hits_risk_signal(scope: dict[str, Any], cfg: FixctlConfig) -> bool:
         if not isinstance(site, dict):
             continue
         fpath = strip_dot_slash(str(site.get("file", "")).strip())
+        if not fpath:
+            continue
+        # Align with analyze_risk(): risk keywords, contracts, and migrations apply to production files only,
+        # never to test files (which routinely mention tokens, fetch, status, utc, etc.).
+        if not is_production_file(fpath, cfg.package_for_file(fpath).test_globs):
+            continue
         change = str(site.get("change", ""))
         if CONTRACT_PATH_RE.search(fpath) or MIGRATION_PATH_RE.search(fpath):
             return True
@@ -116,7 +128,7 @@ def plan_review_required(
         return True
     if cfg.governance.profile == GovernanceProfile.LEAN and state.tier == Tier.T1:
         return False
-    if cfg.governance.risk_gated_plan_review and store is not None:
+    if cfg.effective_risk_gated_plan_review and store is not None:
         if state.tier == Tier.T2 or state.facts.get("l0_elimination_triggered"):
             return True
         scope = store.read_json("scope.json")
@@ -521,10 +533,7 @@ def gate_fix(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateO
     # Pre-review deterministic test-quality gate: catch tautologies, non-failing base tests,
     # unhandled rejections, and hygiene failures BEFORE launching expensive LLM reviewers.
     tq = store.read_json("test-quality.json")
-    require_tq = (
-        cfg.governance.require_verify_tests_before_review
-        or cfg.governance.profile == GovernanceProfile.STRICT
-    )
+    require_tq = cfg.effective_require_verify_tests
     if require_tq and (not tq or tq.get("head_sha") != head):
         reasons.append(
             f"missing test-quality.json for head {head[:10]} (run `fixctl verify-tests {state.ticket}` before review)"

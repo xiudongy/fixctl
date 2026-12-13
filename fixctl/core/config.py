@@ -86,8 +86,10 @@ class GovernanceConfig:
     drift_max_commits: int = 0
     parallel_reviews: bool = True
     parallel_fix_shards: bool = True
+    builder_mode: bool = False
     combine_diagnose_scope: bool = False
     risk_gated_plan_review: bool = False
+    verify_before_review: str = ""  # "" (profile default) | "off" | "auto" | "always"
     auto_harvest_on_publish: bool = True
     require_verify_tests_before_review: bool = False
     verify_tests_timeout_seconds: int = 15
@@ -104,6 +106,7 @@ class ModelsConfig:
     reproducer_high: str = "fixctl-reproducer model=inherit effort=high"
     diagnoser: str = "fixctl-diagnoser model=inherit effort=high"
     scanner: str = "fixctl-scanner model=inherit effort=medium"
+    builder: str = "fixctl-builder model=inherit effort=high"
     fixer: str = "fixctl-fixer model=inherit effort=high"
     rework_fixer: str = "fixctl-fixer model=inherit effort=high"
     fast_fixer: str = "fixctl-fixer model=inherit effort=medium"
@@ -151,6 +154,7 @@ class ModelsConfig:
             "main": self.main,
             "diagnoser": self.diagnoser,
             "scanner": self.scanner,
+            "builder": self.builder,
             "harvester": self.harvester,
             "script": "script",
         }.get(actor, actor)
@@ -233,6 +237,42 @@ class FixctlConfig:
     def cache_root(self) -> Path:
         p = Path(self.cache_dir).expanduser()
         return p if p.is_absolute() else (self.repo_root / p).resolve()
+
+    @property
+    def effective_builder_mode(self) -> bool:
+        if self.governance.profile == GovernanceProfile.STRICT:
+            return False
+        return self.governance.builder_mode or self.governance.profile == GovernanceProfile.ADAPTIVE
+
+    @property
+    def effective_combine_diagnose_scope(self) -> bool:
+        if self.governance.profile == GovernanceProfile.STRICT:
+            return False
+        return self.governance.combine_diagnose_scope or self.effective_builder_mode
+
+    @property
+    def effective_risk_gated_plan_review(self) -> bool:
+        if self.governance.profile == GovernanceProfile.STRICT:
+            return False
+        return self.governance.risk_gated_plan_review or self.governance.profile == GovernanceProfile.ADAPTIVE
+
+    @property
+    def effective_require_verify_tests(self) -> bool:
+        return self.governance.require_verify_tests_before_review or self.governance.profile in (
+            GovernanceProfile.ADAPTIVE,
+            GovernanceProfile.STRICT,
+        )
+
+    @property
+    def effective_verify_before_review(self) -> bool:
+        raw = self.governance.verify_before_review.strip().lower()
+        if not raw:
+            raw = "auto" if self.governance.profile == GovernanceProfile.ADAPTIVE else "off"
+        if raw == "always":
+            return True
+        if raw == "auto":
+            return self.verifier.mode == "worktree"
+        return False
 
     def package_for_file(self, rel_path: str) -> PackageConfig:
         """Return the most specific configured package owning `rel_path`."""
@@ -323,8 +363,14 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
         profile = GovernanceProfile(profile_str)
     except ValueError as exc:
         raise ValueError(
-            f"governance.profile must be one of lean, standard, strict (got {profile_str!r})"
+            f"governance.profile must be one of lean, standard, adaptive, strict (got {profile_str!r})"
         ) from exc
+
+    vbr_str = str(gov_raw.get("verify_before_review", "")).strip().lower()
+    if vbr_str not in ("", "off", "auto", "always"):
+        raise ValueError(
+            f"governance.verify_before_review must be one of off, auto, always (got {vbr_str!r})"
+        )
 
     mode = str(ver_raw.get("mode", "worktree")).strip().lower()
     if mode not in ("worktree", "ephemeral"):
@@ -426,8 +472,10 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             drift_max_commits=int(gov_raw.get("drift_max_commits", 0)),
             parallel_reviews=bool(gov_raw.get("parallel_reviews", True)),
             parallel_fix_shards=bool(gov_raw.get("parallel_fix_shards", True)),
+            builder_mode=bool(gov_raw.get("builder_mode", False)),
             combine_diagnose_scope=bool(gov_raw.get("combine_diagnose_scope", False)),
             risk_gated_plan_review=bool(gov_raw.get("risk_gated_plan_review", False)),
+            verify_before_review=vbr_str,
             auto_harvest_on_publish=bool(gov_raw.get("auto_harvest_on_publish", True)),
             require_verify_tests_before_review=bool(gov_raw.get("require_verify_tests_before_review", False)),
             verify_tests_timeout_seconds=int(gov_raw.get("verify_tests_timeout_seconds", 15)),
@@ -442,6 +490,7 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             reproducer_high=str(models_raw.get("reproducer_high", ModelsConfig.reproducer_high)),
             diagnoser=str(models_raw.get("diagnoser", ModelsConfig.diagnoser)),
             scanner=str(models_raw.get("scanner", ModelsConfig.scanner)),
+            builder=str(models_raw.get("builder", ModelsConfig.builder)),
             fixer=str(models_raw.get("fixer", ModelsConfig.fixer)),
             rework_fixer=str(models_raw.get("rework_fixer", ModelsConfig.rework_fixer)),
             fast_fixer=str(models_raw.get("fast_fixer", ModelsConfig.fast_fixer)),
@@ -519,7 +568,7 @@ def render_config_toml(cfg: FixctlConfig) -> str:
         f"agent_accounts = [{', '.join(_toml_str(a) for a in cfg.channel.agent_accounts)}]",
         "",
         "[governance]",
-        f"profile = {_toml_str(cfg.governance.profile.value)}  # lean | standard | strict",
+        f"profile = {_toml_str(cfg.governance.profile.value)}  # lean | standard | adaptive | strict",
         f"agent_seals = {'true' if cfg.governance.agent_seals else 'false'}",
         f"max_gate_failures = {cfg.governance.max_gate_failures}",
         f"max_review_rounds = {cfg.governance.max_review_rounds}",
@@ -528,8 +577,15 @@ def render_config_toml(cfg: FixctlConfig) -> str:
         f"size_review_files = {cfg.governance.size_review_files}",
         f"size_review_lines = {cfg.governance.size_review_lines}",
         f"scope_max_bytes = {cfg.governance.scope_max_bytes}",
+        *(["builder_mode = true"] if cfg.governance.builder_mode else []),
         *(["combine_diagnose_scope = true"] if cfg.governance.combine_diagnose_scope else []),
         *(["risk_gated_plan_review = true"] if cfg.governance.risk_gated_plan_review else []),
+        *(
+            [f"verify_before_review = {_toml_str(cfg.governance.verify_before_review)}"]
+            if cfg.governance.verify_before_review
+            else []
+        ),
+        *(["require_verify_tests_before_review = true"] if cfg.governance.require_verify_tests_before_review else []),
         *(["auto_harvest_on_publish = false"] if not cfg.governance.auto_harvest_on_publish else []),
         "",
         "[privacy]",

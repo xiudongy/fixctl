@@ -24,6 +24,11 @@ CLAUDE_AGENT_ROLES: dict[str, dict[str, str]] = {
         "description": "Scan repository for sibling defect sites and draft scope.json fix plan.",
         "tools": "Read, Grep, Glob, Write, Bash",
     },
+    "fixctl-builder": {
+        "role_file": "builder.md",
+        "description": "Warm 3-role Builder executing diagnose -> scope -> direct fix (or pausing on P1-plan / shards) after independent repro.",
+        "tools": "Read, Grep, Glob, Edit, Write, Bash",
+    },
     "fixctl-fixer": {
         "role_file": "fixer.md",
         "description": "Implement the minimal root-cause fix and regression tests inside the isolated ticket worktree.",
