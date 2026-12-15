@@ -7,16 +7,6 @@ from enum import StrEnum
 from typing import Any
 
 
-class Tier(StrEnum):
-    T0 = "T0"
-    T1 = "T1"
-    T2 = "T2"
-    T3 = "T3"
-
-
-TIER_RANK: dict[Tier, int] = {Tier.T0: 0, Tier.T1: 1, Tier.T2: 2, Tier.T3: 3}
-
-
 class Step(StrEnum):
     INTAKE = "intake"
     REPRO = "repro"
@@ -117,7 +107,6 @@ class NextInstruction:
     kind: str  # "STEP" | "STOP" | "ERROR"
     step: Step | None = None
     actor: str = ""
-    tier: Tier = Tier.T1
     step_file: str = ""
     result_file: str = ""
     brief: str = ""
@@ -143,7 +132,6 @@ class NextInstruction:
         if self.kind == "STOP":
             lines = [
                 f"STOP: {self.stop_reason.value if self.stop_reason else 'blocked'}",
-                f"TIER: {self.tier.value}",
             ]
             if self.detail:
                 lines.append(f"DETAIL: {self.detail}")
@@ -155,7 +143,6 @@ class NextInstruction:
             f"STEP: {self.step.value if self.step else ''}",
             f"PHASE: {self.phase}",
             f"ACTOR: {self.actor}",
-            f"TIER: {self.tier.value}",
         ]
         if self.action:
             lines.append(f"ACTION: {self.action}")

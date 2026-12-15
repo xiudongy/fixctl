@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
 
 from fixctl import __version__
-from fixctl.core.models import HEAD_BOUND, ReviewKind, Step, StopReason, Tier, Verdict
+from fixctl.core.models import HEAD_BOUND, ReviewKind, Step, StopReason, Verdict
 
 SAFE_TICKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -101,7 +101,7 @@ class TicketState:
     head_sha: str = ""
     branch: str = ""
     worktree: str = ""
-    tier: Tier = Tier.T1
+    review_reasons: list[str] = field(default_factory=list)
     conclusion: Verdict | None = None
     version: str = __version__
     created_at: str = field(default_factory=utc_now)
@@ -184,6 +184,14 @@ class TicketState:
         seals.setdefault("files", {})
         seals.setdefault("heads", [])
         raw_conc = d.get("conclusion")
+        # Read legacy tickets conservatively. Persist only the decision and its reasons.
+        reasons = list(d.get("review_reasons", []))
+        if "tier" in d and d["tier"] not in ("T0", "T1", "T2", "T3"):
+            raise ValueError("Unknown legacy ticket tier")
+        if d.get("tier") == "T0" and not raw_conc:
+            raise ValueError("Legacy non-code ticket has no conclusion")
+        if d.get("tier") in ("T2", "T3"):
+            reasons.append("independent reviews required by previous version")
         return TicketState(
             version=str(d.get("version", __version__)),
             ticket=str(d["ticket"]),
@@ -193,7 +201,7 @@ class TicketState:
             head_sha=str(d.get("head_sha", "")),
             branch=str(d.get("branch", "")),
             worktree=str(d.get("worktree", "")),
-            tier=Tier(str(d.get("tier", "T1"))),
+            review_reasons=reasons,
             conclusion=Verdict(str(raw_conc)) if raw_conc else None,
             created_at=str(d.get("created_at", utc_now())),
             updated_at=str(d.get("updated_at", utc_now())),

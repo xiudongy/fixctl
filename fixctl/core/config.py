@@ -9,8 +9,6 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
-from fixctl.core.models import Tier
-
 CONFIG_FILENAME = ".fixctl.toml"
 
 # Boundary-aware test globs (never match production files like `latest.py`, `attestation.py`, `openapi_spec.yaml`)
@@ -120,7 +118,6 @@ class ModelsConfig:
     builder: str = "fixctl-builder model=inherit effort=high"
     fixer: str = "fixctl-fixer model=inherit effort=high"
     rework_fixer: str = "fixctl-fixer model=inherit effort=high"
-    fast_fixer: str = "fixctl-fixer model=inherit effort=medium"
     reviewer: str = "fixctl-reviewer model=inherit effort=high"
     tests_reviewer: str = "fixctl-reviewer model=inherit effort=medium"
     delta_reviewer: str = "fixctl-reviewer model=inherit effort=medium"
@@ -130,41 +127,26 @@ class ModelsConfig:
         self,
         actor: str,
         *,
-        tier: Tier = Tier.T1,
         delta: bool = False,
         review_kind: str = "",
         high_risk: bool = False,
         failed_attempts: int = 0,
         rework: bool = False,
-        shard_tier: str = "",
     ) -> str:
-        """Select model/effort profile by role, ticket risk tier, and failure escalation.
-
-        Quality-critical judgment nodes (`builder`, T2+/retried `reproducer`, core/rework `fixer`,
-        full `attack` review, and high-risk/T3 `delta` reviews) stay on high reasoning profiles.
-        """
         if actor == "reviewer":
             if review_kind == "tests":
                 return self.reviewer if failed_attempts > 0 else self.tests_reviewer
             if delta:
-                if high_risk or tier == Tier.T3 or failed_attempts > 0:
+                if high_risk or failed_attempts > 0:
                     return self.reviewer
                 return self.delta_reviewer
             return self.reviewer
         if actor == "reproducer":
-            if tier in (Tier.T2, Tier.T3) or high_risk or failed_attempts > 0:
+            if high_risk or failed_attempts > 0:
                 return self.reproducer_high
             return self.reproducer
         if actor == "fixer":
-            if rework:
-                return self.rework_fixer
-            if (
-                shard_tier.strip().lower() in ("medium", "fast", "low")
-                and not high_risk
-                and failed_attempts == 0
-            ):
-                return self.fast_fixer
-            return self.fixer
+            return self.rework_fixer if rework else self.fixer
         return {
             "main": self.main,
             "scanner": self.scanner,
@@ -181,7 +163,7 @@ class TrackerConfig:
     team: str = ""
     gh_user: str = ""
     close_issue_on_merge: bool = True
-    close_t0_issue: str = "off"  # "off" | "fixed_on_main" | "all"
+    close_noncode_issue: str = "off"  # "off" | "fixed_on_main" | "all"
 
 
 @dataclass(frozen=True)
@@ -193,7 +175,6 @@ class ForgeConfig:
     auto_merge: str = "off"  # "off" | "github-auto" | "merge"
     merge_method: str = "squash"  # "squash" | "merge" | "rebase"
     delete_branch_on_merge: bool = True
-    auto_merge_max_tier: str = "T1"  # "T1" | "T2" | "T3"
     auto_merge_require_ci: bool = True
     auto_merge_ci_timeout_seconds: int = 600
 
@@ -397,10 +378,12 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
     tracker_repo = str(tracker_raw.get("repo", ""))
     forge_repo = str(forge_raw.get("repo", "") or tracker_repo)
 
-    close_t0_issue = str(tracker_raw.get("close_t0_issue", "off")).strip().lower()
-    if close_t0_issue not in ("off", "fixed_on_main", "all"):
+    close_noncode_issue = (
+        str(tracker_raw.get("close_noncode_issue", tracker_raw.get("close_t0_issue", "off"))).strip().lower()
+    )
+    if close_noncode_issue not in ("off", "fixed_on_main", "all"):
         raise ValueError(
-            f"tracker.close_t0_issue must be one of off, fixed_on_main, all (got {close_t0_issue!r})"
+            f"tracker.close_noncode_issue must be one of off, fixed_on_main, all (got {close_noncode_issue!r})"
         )
     auto_merge = str(forge_raw.get("auto_merge", "off")).strip().lower()
     if auto_merge not in ("off", "github-auto", "merge"):
@@ -425,7 +408,7 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
         tracker=_section(
             TrackerConfig(),
             tracker_raw,
-            close_t0_issue=close_t0_issue,
+            close_noncode_issue=close_noncode_issue,
             gh_user=str(tracker_raw.get("gh_user") or forge_raw.get("gh_user", "")),
         ),
         forge=_section(
@@ -434,7 +417,6 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
             repo=forge_repo,
             auto_merge=auto_merge,
             merge_method=merge_method,
-            auto_merge_max_tier=auto_merge_max_tier,
             gh_user=str(forge_raw.get("gh_user") or tracker_raw.get("gh_user", "")),
         ),
         channel=_section(ChannelConfig(), channel_raw),

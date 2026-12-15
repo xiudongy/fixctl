@@ -71,13 +71,18 @@ def exercise(folder: Path, case: str) -> dict:
             folder, risk=case == "T3", options=f'environment_id="fixture-v1"\ncost="{cost}"'
         )
     assert cfg.forge.provider == "local" and cfg.tracker.provider == "local"
+    legacy = "tier" in store.read_json("state.json")
+    if legacy and case == "T3":
+        store.write_json("state.json", {**store.read_json("state.json"), "tier": "T3"})
 
     def run(command, *flags):
         if main([*args, command, "GH-8", *flags]):
             raise RuntimeError((case, command, flags))
 
     def deliver():
-        for name in ("risk", "related", "verify-tests"):
+        if legacy:
+            run("risk")
+        for name in ("related", "verify-tests"):
             run(name)
         if case == "resume":
             run("verify-tests")
@@ -118,7 +123,7 @@ def exercise(folder: Path, case: str) -> dict:
 
     first = compute_next(store, cfg)
     if case == "T0":
-        run("classify", "--t0", "duplicate")
+        run("classify", "--t0" if legacy else "--conclusion", "duplicate")
     else:
         if first.action == "investigate":
             run("done", "investigate")

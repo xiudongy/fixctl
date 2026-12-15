@@ -33,7 +33,7 @@ Risk determines review depth. Verification cost determines order. Both schedules
 
 | Pillar | What `fixctl` Guarantees in Production |
 | --- | --- |
-| **Controllable** | Isolated worktrees, risk tiers, bounded retries and incremental revisions. |
+| **Controllable** | Isolated worktrees, review requirements, bounded retries and incremental revisions. |
 | **Auditable** | Every step writes structured, Git-verified artifacts (`ac.json`, `diagnosis.json`, `risk.json`, `related.json`, `test-quality.json`, `review-*.json`, `verify.json`, `scorecard.json`) into `.fixctl/tickets/<ID>/`. |
 | **Trustworthy** | Blind independent reviewers (`combined` or `attack` + `tests`) that never read the fixer's rationalization, deterministic test quality & hunk-level mutation auditing (`verify-tests`), pre-publish `STALE_BASE` drift guard, and outbound privacy checks. |
 | **Tamper-Proof** | SHA-256 frozen acceptance criteria & repro scripts, same-script `base` (RED) vs `fix` (GREEN) proof, cryptographic **Agent Seals** on review files & fixer commits, `PreToolUse` AST shell guardrails, and code-computed verdict labels. |
@@ -50,7 +50,7 @@ Risk determines review depth. Verification cost determines order. Both schedules
 | **"Trust me, it's fixed"** | Claims victory from code inspection or a one-sided test run. | Runs the **exact same frozen script** on detached `base` (**RED**) and `fix` (**GREEN**). |
 | **Fake / tautological tests** | Writes tests that pass even before the bug is fixed, hang forever, or leak globals. | `fixctl verify-tests` enforces **base fast-fail**, deadlock timeouts, JS `globalThis`/rejection guards, and **hunk-level mutation testing**. |
 | **Self-review bias** | Same context window writes the fix and approves its own PR. | Spawns **isolated blind reviewers** (`attack` + `tests`) who never see fixer prose or `facts.md`, sealed via `SubagentStop` SHA-256 hashes. |
-| **Risky diff creep** | "One-line fix" quietly mutates auth, billing, SQL, or DB migrations. | `fixctl risk` scans diff lines & paths and **auto-escalates `T1 → T2 → T3`** objectively. |
+| **Risky diff creep** | "One-line fix" quietly mutates auth, billing, SQL, or DB migrations. | `fixctl risk` scans diff lines & paths and reports concrete review triggers. |
 | **Sneaky PR review rework** | "Small review fix" breaks unrelated packages or skips re-verification. | `fixctl revise` enforces 4 tracks (`lite`/`unit`/`proof`/`full`) with **Hard/Soft Floors** while reusing verified `base` proof. |
 | **Dirty workspace / bad Git ops** | Edits your uncommitted checkout, runs `git add .`, `--no-verify`, or force-pushes. | Isolates every ticket in `.fixctl/worktrees/<ID>`; `PreToolUse` hook blocks `git add .`, `--force`, `--no-verify`, direct push to `main`, and `gh pr merge`. |
 | **Hallucinated root causes** | Cites nonexistent files or wrong line numbers. | `gate_diagnose` & `gate_scope` run `git show` to verify every `file:line@sha` citation against locked `base`. |
@@ -81,7 +81,7 @@ flowchart TD
 
 A combined or tests reviewer can audit existing proof in the same session. The review must identify the exact evidence digest. Otherwise `next` assigns a fresh evidence reviewer.
 
-For non-code conclusions, use `fixctl classify <TICKET> --t0 <verdict>`. Duplicate and wontfix go straight to publication. Other T0 conclusions require reproduction and independent review.
+For non-code conclusions, use `fixctl classify <TICKET> --conclusion <verdict>`. Duplicate and wontfix go straight to publication. Other non-code conclusions require reproduction and independent review.
 
 ---
 
@@ -111,7 +111,7 @@ No ambiguity about who owns what in production:
 | Responsibility | AI Agent (`/fixctl` Skill) | `fixctl` Control Plane | Human Engineer |
 | --- | :---: | :---: | :---: |
 | Reproduce bug, diagnose root cause, scan siblings, write fix & tests | **Owns** *(in isolated worktree)* | Verifies citations, freezes ACs, runs gates | — |
-| Classify risk tier (`T0`–`T3`), run `base` vs `fix` proof, audit test quality | Executes when instructed | **Owns** *(deterministic, non-negotiable)* | Configures `.fixctl.toml` |
+| Identify review requirements, run `base` vs `fix` proof, audit test quality | Executes when instructed | **Owns** *(deterministic, non-negotiable)* | Configures `.fixctl.toml` |
 | Blind code & plan review (`attack`, `tests`, `plan`, `conclusion`) | **Isolated reviewer subagent** | Enforces blindness & SHA-256 Agent Seals | — |
 | Compute final honesty verdict (`Fixed`, `Partly fixed`, `Not proven`, …) | Never touches | **Owns** *(pure function of gate records)* | Audits in PR body |
 | Choose between local patch vs. architectural elimination (`ARCHITECTURE_CHOICE`) | Surfaces evidence-backed options | Enforces `STOP` before coding | **Exclusive Owner** |
@@ -127,7 +127,7 @@ Every PR description is rendered deterministically by `fixctl render` from verif
 ```markdown
 ## GH-418: Coupon exceeding subtotal produces negative checkout total
 
-**Verdict:** `Fixed` · **Verification Tier:** `T2` · **Head:** `d4e89b1c2a`
+**Verdict:** `Fixed` · **Head:** `d4e89b1c2a`
 
 ### Root Cause
 - **First wrong decision:** `src/billing/pricing.ts:42@a9f31c2e80` — `applyCoupon()` subtracted fixed discount without clamping floor at `0`.
@@ -218,7 +218,7 @@ Governance shouldn't slow teams down — `fixctl` eliminates the token waste, co
 
 ---
 
-## Honest Verdicts & Objective Risk Tiers
+## Verdicts and review decisions
 
 ### Honest Epistemic Verdict Labels (Computed Strictly by Code)
 
@@ -230,23 +230,18 @@ Governance shouldn't slow teams down — `fixctl` eliminates the token waste, co
 | **`Partly fixed`** | Core proof ran, but a gate was waived, an AC is `unproven`, a guard failed, or CI is still `pending`. |
 | **`Not proven`** | Same-script `base` vs `fix` proof was not completed or did not satisfy defect ACs. **Do not merge.** |
 
-*(Non-code `T0` verdicts: `Not a defect: works as designed` · `Not a code defect: configuration or data` · `Already fixed on main` · `Duplicate of an existing issue` · `Won't fix`.)*
+*(Non-code verdicts: `Not a defect: works as designed` · `Not a code defect: configuration or data` · `Already fixed on main` · `Duplicate of an existing issue` · `Won't fix`.)*
 
-### Automatic Risk Tier Escalation (`T0`–`T3`)
+### When to split a review
 
-| Tier | Triggered Automatically When… |
-| --- | --- |
-| **`T0`** | Verified non-code conclusion (`by_design`, `config_or_data`, `fixed_on_main`, `duplicate`, `wontfix`). |
-| **`T1`** | Small, local patch (`<= 2` prod files, `<= 50` changed prod lines, 0 risk triggers, 1 package). |
-| **`T2`** | Prod diff exceeds size threshold; OR matches built-in/custom risk patterns (`auth_permission`, `money_billing`, `destructive_delete`, `concurrency_lock`, `sql_query_mutation`, `external_network`, `time_timezone`, `state_transition`); OR touches API/schema contracts (`openapi*`, `*.proto`, `*.graphql`, `schema/`); OR fixes sibling sites. |
-| **`T3`** | Modifies DB migrations (`migrations/`, `alembic/`, `flyway/`, `liquibase/`, `prisma/migrations/`, `*.sql`); OR spans `>= 2` monorepo packages; OR relies on an `injected` defect AC. |
+One independent reviewer normally checks both code and tests. Sensitive changes, contracts, migrations, multiple packages or sibling sites, large diffs and injected conditions require separate `attack` and `tests` reviews and manual merge. See `fixctl status` for the reasons. Review rework also triggers separate reviews.
 
 ---
 
 ## Language, Stack & Verifier Support
 
 - **Out-of-the-Box Presets (`fixctl init`)**: **TypeScript / JavaScript** (`vitest`, `jest`, `pnpm`/`yarn`/`npm`), **Python** (`pytest`, `uv`), **Go** (`go test -json`), **Java** (`maven` / `gradle` Surefire JUnit XML), **Monorepos** (`pnpm-workspace.yaml`, `package.json workspaces`, `go.work`, `apps/*`, `packages/*`, `services/*`), plus custom commands for Rust, Ruby, C#, PHP, etc.
-- **Two-Tier Verification (`[verifier]`)**:
+- **Verification backends (`[verifier]`)**:
   - `mode = "worktree"` *(default, zero-config)*: Detached `base` worktree vs. ticket `fix` worktree with automatic overlay of newly added tests.
   - `mode = "ephemeral"`: Container / Docker Compose lifecycle (`up` → `health` polling → frozen checks → **guaranteed `try/finally` `down -v` teardown**) with isolated `{run_id}` and dynamic `{port}`.
 - **Trackers & Forges**: **GitHub Issues / PRs / Actions** built in via `gh`; **Local / Air-Gapped** mode built in (`--offline` / `provider = "local"`); clean hexagonal adapter protocols (`TrackerAdapter`, `ForgeAdapter`, `ChannelAdapter`) for **Linear**, **Jira**, and **GitLab**.
@@ -261,7 +256,7 @@ Governance shouldn't slow teams down — `fixctl` eliminates the token waste, co
 | [**实战场景用户指南（中文完整版）**](docs/USER-GUIDE.md) | 中文团队落地指南、12 大真实生产场景、配置大全、红线指令速查与排错手册。 |
 | [**中文 README**](README.zh-CN.md) | 中文项目总览与核心理念。 |
 | [**Technical Design Document**](docs/TECH-DESIGN.md) | Hexagonal architecture, JSON schemas, adapter protocols, and security internals. |
-| [**MVP Specification**](docs/MVP-SPEC.md) | Design invariants and verification tiers. |
+| [**MVP Specification**](docs/MVP-SPEC.md) | Design invariants and evidence requirements. |
 | [**Bundled Universal Skill**](fixctl/skill/SKILL.md) | Exact orchestration loop and rules executed by coding agents. |
 
 ---

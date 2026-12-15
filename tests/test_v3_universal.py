@@ -112,10 +112,9 @@ def test_scope_size_cap_new_file_and_delta_plan_review(python_bug_repo: Path) ->
             ],
         },
     )
-    from fixctl.core.models import Tier
 
     with store.transaction() as st:
-        st.tier = Tier.T2
+        st.review_reasons = ["authorization rules changed"]
     # `lint` shows review_plan needed without incrementing attempts
     assert main(["--repo", str(repo), "lint", "GH-801", "scope"]) == 1
     assert store.read().failed_attempts("scope") == 0
@@ -468,10 +467,9 @@ def test_proof_level_honesty_t0_git_ancestor_and_matrix_validation(python_bug_re
         "scope.json",
         {"hits": [], "fix_plan": [{"file": "src/calc.py", "line": 3, "sha": bm, "change": "clamp"}]},
     )
-    from fixctl.core.models import Tier
 
     with store_m.transaction() as st:
-        st.tier = Tier.T2
+        st.review_reasons = ["authorization rules changed"]
     compute_next(store_m, cfg)
     store_m.write_json("review-P1-plan.json", {"review_id": "P1-plan", "kind": "plan", "verdict": "approve", "findings": []})
     assert main(["--repo", str(repo), "done", "GH-809", "scope"]) == 0
@@ -670,10 +668,9 @@ def test_surgical_drift_invalidates_stale_plan_review_and_normalizes_dot_slash(p
             ],
         },
     )
-    from fixctl.core.models import Tier
 
     with store.transaction() as st:
-        st.tier = Tier.T2
+        st.review_reasons = ["authorization rules changed"]
     compute_next(store, cfg)
     store.write_json("review-P1-plan.json", {"review_id": "P1-plan", "kind": "plan", "verdict": "approve", "findings": []})
     assert main(["--repo", str(repo), "done", "GH-812", "scope"]) == 0
@@ -956,10 +953,9 @@ def test_matrix_edge_cases_t0_empty_sha_doctor_ascii_models_and_scorecard(python
         "scope.json",
         {"hits": [], "fix_plan": [{"file": "src/calc.py", "line": 3, "sha": bm, "change": "clamp"}]},
     )
-    from fixctl.core.models import Tier
 
     with store.transaction() as st:
-        st.tier = Tier.T2
+        st.review_reasons = ["authorization rules changed"]
     compute_next(store, cfg)
     store.write_json("review-P1-plan.json", {"review_id": "P1-plan", "kind": "plan", "verdict": "approve", "findings": []})
     assert main(["--repo", str(repo), "done", "GH-818", "scope"]) == 0

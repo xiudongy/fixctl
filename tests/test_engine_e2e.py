@@ -126,10 +126,9 @@ def test_full_e2e_python_bugfix_and_incremental_revise(
             "hits": [{"file": "src/calc.py", "line": 3, "label": "same", "action": "fix_here"}],
         },
     )
-    from fixctl.core.models import Tier
 
     with store.transaction() as st:
-        st.tier = Tier.T2
+        st.review_reasons = ["authorization rules changed"]
     # `next` issues plan review P1-plan
     assert main(["--repo", str(repo), "next", "GH-418"]) == 0
     store.write_json(

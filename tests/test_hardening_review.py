@@ -309,10 +309,9 @@ def test_review_cross_reviewer_finding_collision_and_rework_reopens_fix(
             "not_verified": [],
         },
     )
-    from fixctl.core.models import Tier
 
     with store.transaction() as st:
-        st.tier = Tier.T2
+        st.review_reasons = ["authorization rules changed"]
     check_unchanged_tests(repo, "GH-305")
     assert main(["--repo", str(repo), "done", "GH-305", "fix"]) == 0
 

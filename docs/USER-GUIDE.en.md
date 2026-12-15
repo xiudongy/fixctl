@@ -36,7 +36,7 @@ Risk determines review depth. Verification cost determines order. Both schedules
    - [Scenario 6: Full-Stack E2E Verification with Postgres / Redis / Browser (`ephemeral` Mode)](#scenario-6-full-stack-e2e-verification-with-postgres--redis--browser-ephemeral-mode)
    - [Scenario 7: Handling `STOP` & Human Red-Line Authority (`waive` / `accept` / `decide`)](#scenario-7-handling-stop--human-red-line-authority-waive--accept--decide)
    - [Scenario 8: High-Velocity Main Branches — Automatic Drift Protection (`base_drift` & `STALE_BASE`)](#scenario-8-high-velocity-main-branches--automatic-drift-protection-base_drift--stale_base)
-   - [Scenario 9: Validating "Not a Bug / Fixed on Main / By Design" (`T0` Non-Code Fast Track)](#scenario-9-validating-not-a-bug--fixed-on-main--by-design-t0-non-code-fast-track)
+   - [Scenario 9: Validating "Not a Bug / Fixed on Main / By Design"](#scenario-9-validating-not-a-bug--fixed-on-main--by-design)
    - [Scenario 10: Air-Gapped / Offline / Pre-Issue Local Debugging (`--offline`)](#scenario-10-air-gapped--offline--pre-issue-local-debugging---offline)
    - [Scenario 11: Slashing Latency & Token Cost — 2-Hop Context Packs, Smart Delta Packs & Role Routing (`pack` & `[models]`)](#scenario-11-slashing-latency--token-cost--2-hop-context-packs-smart-delta-packs--role-routing-pack--models)
    - [Scenario 12: Compounding Engineering Memory & Objective Telemetry (`harvest --promote-checklists` & `scorecard`)](#scenario-12-compounding-engineering-memory--objective-telemetry-harvest---promote-checklists--scorecard)
@@ -71,7 +71,7 @@ Three rules explain the entire operating model:
 │  fixctl Deterministic Control Plane (Python 3.12+ stdlib, <40ms startup)   │
 │  • Atomic state.json engine        • SHA-256 frozen ACs & repro scripts    │
 │  • Git-verified file:line@sha      • Cryptographic Agent Seals             │
-│  • Objective T0–T3 risk escalation • verify-tests mutation & leak auditor  │
+│  • Diff review requirements • verify-tests mutation & leak auditor  │
 │  • Same-script Base RED -> Fix GRN • Drift guard + zero-FP privacy scanner │
 └───────────────────────────────┬────────────────────────────────────────────┘
                                 ▼
@@ -133,7 +133,7 @@ You never need to memorize control-plane CLI flags. Speak naturally or use `/` s
 | **Address PR review / QA** | *"A reviewer on PR #419 asked to handle empty carts and negative tax rates. Run an incremental fixctl revise."* | `/fixctl revise GH-418 Handle empty cart & negative tax` | `revise --source review` (4-track floor + base-proof reuse) → `next` → `publish` |
 | **Resume after GitHub reply** | *"I replied with `/fixctl accept NV-a1b2` on PR #419 (URL). Resume GH-418."* | `/fixctl resume GH-418 <comment-url>` | `resume --reply <url>` (verified human check) → `next` → `publish` |
 | **Inspect progress** | *"Where is GH-418 right now? Any open review findings or blockers waiting on me?"* | — | `status GH-418` + summary of `state.json` / `review-*.json` |
-| **Verify non-bug (`T0`)** | *"Check if #502 is already fixed on main or works as designed — don't edit code, post verified evidence."* | `/fixctl #502` | `intake → repro → classify --t0 → blind conclusion review → issue comment` |
+| **Verify non-bug** | *"Check if #502 is already fixed on main or works as designed — don't edit code, post verified evidence."* | `/fixctl #502` | `intake → repro → classify --conclusion → blind conclusion review → issue comment` |
 | **Offline local bugfix** | *"Fix a local bug offline with fixctl: average() divides by zero on empty arrays."* | `/fixctl BUG-101 --offline Fix divide-by-zero on empty array` | `intake --offline` → full governed loop → local `render/pr_body.md` |
 | **Metrics & retrospectives** | *"Summarize recent fixctl scorecards, mutation kill rates, and promote recurring patterns to checklists."* | — | `scorecard --all` + `harvest --all` + `harvest <T> --promote-checklists` |
 
@@ -156,7 +156,7 @@ You never need to memorize control-plane CLI flags. Speak naturally or use `/` s
 3. The Builder traces the first incorrect decision to `src/billing/pricing.ts:42` on the locked base. It records the citation in `diagnosis.json` and checks for sibling defects in `scope.json`. Billing risk triggers independent plan review.
 4. The Builder or assigned Fixer commits the patch and regression tests. The Agent runs `risk`, `related` and `verify-tests` on that commit.
 5. With the default worktree, `verify` runs the frozen script on both sides. AC-1 must change from fail to pass. AC-2 must stay green.
-6. For this T2 change, independent `attack` and `tests` reviewers inspect the complete diff. The tests reviewer checks the original RED, coverage and logs. Without a matching evidence digest, `next` schedules a fresh evidence review. A new commit needs fresh checks.
+6. For this change, independent `attack` and `tests` reviewers inspect the complete diff. The tests reviewer checks the original RED, coverage and logs. Without a matching evidence digest, `next` schedules a fresh evidence review. A new commit needs fresh checks.
 7. **`publish`**: Checks `origin/main` for overlapping file drift (`STALE_BASE`), scans outbound text against `.env` secrets + token regexes (`fixctl render`), pushes the branch, opens a **Draft PR**, posts the verified Issue summary, and runs `harvest`.
 
 **Result**: You review a concise Draft PR stamped **`Fixed`** with machine-verified evidence, then click **Merge** yourself.
@@ -262,7 +262,7 @@ test_cmd = "uv run pytest -q --junitxml={junit}"
 related_cmd = "uv run pytest -q --junitxml={junit} {files}"
 ```
 - **Scoped regression speed**: Editing only `services/api` runs related Go tests exclusively in `services/api` with package-relative paths.
-- **Cross-package `T3` escalation**: Production changes spanning **`>= 2` packages** automatically escalate to **`T3`**.
+- Changes across two or more production packages require separate code and test reviews.
 - **Hard Floor on revision**: Expanding a `revise` patch into a package outside `baseline_packages` trips the Hard Floor and reopens `scope`.
 
 ---
@@ -335,11 +335,11 @@ On busy repositories where `main` advances dozens of times a day, `fixctl` prote
 
 ---
 
-### Scenario 9: Validating "Not a Bug / Fixed on Main / By Design" (`T0` Non-Code Fast Track)
+### Scenario 9: Validating "Not a Bug / Fixed on Main / By Design"
 
-When investigation proves no code change should be made, classify the ticket into `T0` using one of the **5 valid `Verdict` values**:
+When investigation proves no code change should be made, record the conclusion using one of the **5 valid `Verdict` values**:
 ```bash
-fixctl classify GH-502 --t0 fixed_on_main
+fixctl classify GH-502 --conclusion fixed_on_main
 # Valid values: by_design | config_or_data | fixed_on_main | duplicate | wontfix
 ```
 - For `by_design`, `config_or_data`, and `fixed_on_main`, `fixctl` still runs an **independent blind `conclusion` review** so an agent cannot lazily dismiss real bugs — then posts a structured evidence comment to the issue without opening an unnecessary PR.
@@ -373,8 +373,8 @@ fixctl harvest GH-418 --promote-checklists
 
 # 2. View objective engineering telemetry across all tickets
 fixctl scorecard --all
-# GH-418      tier=T2  label=Fixed                     fails=1  rework=1  sec=412
-# GH-425      tier=T1  label=Fixed                     fails=0  rework=0  sec=168
+# GH-418      label=Fixed                     fails=1  rework=1  sec=412
+# GH-425      label=Fixed                     fails=0  rework=0  sec=168
 
 # 3. Aggregate cross-ticket facts, recurring defect shapes, and documentation/test gaps
 fixctl harvest --all
@@ -395,7 +395,7 @@ Each `scorecard.json` tracks `first_round_pass`, `rework_count`, `failed_gate_co
 | **`Partly fixed`** | Proof ran, but a gate was waived, an AC is `unproven`, a guard failed, or CI is `pending` | Inspect `Not Verified / Open Points` & CI before merging |
 | **`Not proven`** | Same-script `base` vs `fix` proof missing or failed | **Do not merge** — inspect `verify.json` |
 
-*(Non-code `T0` labels: `Not a defect: works as designed` · `Not a code defect: configuration or data` · `Already fixed on main` · `Duplicate of an existing issue` · `Won't fix`.)*
+*(Non-code labels: `Not a defect: works as designed` · `Not a code defect: configuration or data` · `Already fixed on main` · `Duplicate of an existing issue` · `Won't fix`.)*
 
 ### 5.2 Ticket Workspace Anatomy (`.fixctl/tickets/<TICKET>/`)
 
@@ -423,7 +423,7 @@ Each `scorecard.json` tracks `first_round_pass`, `rework_count`, `failed_gate_co
 
 ### Review depth and order
 
-Ordinary T1 gets one independent `combined` review covering code and tests. T2, T3 and escalated reviews split into `attack` and `tests`. A risky plan triggers independent review before edits.
+An ordinary change gets one independent `combined` review covering code and tests. Changes with review triggers and rework split into `attack` and `tests`. A risky plan triggers independent review before edits.
 
 Worktree checks normally run before review. Browser and ephemeral checks run after review. A maintainer can override the cost estimate with `[verifier].cost` (`fast` or `expensive`). Check the selected order with `fixctl doctor --json`. A different order never reduces the required proof level.
 
@@ -527,8 +527,8 @@ Post on a top-level line (outside fenced code blocks and `>` blockquotes), then 
 | Category | Commands | Purpose |
 | --- | --- | --- |
 | **Setup & Health** | `init` · `setup <claude\|codex\|antigravity>` · `doctor` | Auto-detect repo, install Skill/roles/hooks, verify readiness |
-| **Control Plane** *(composed by Skill)* | `intake` · `classify` · `next` · `done` · `status` · `stop` · `resume` · `revise` | State machine, gates, T0 classification, 4-track revisions |
-| **Deterministic Audits** | `verify` · `verify-tests` · `risk` · `related` · `scan` · `drift` · `pack` | Base-vs-fix proof, mutation/leak test audit, risk tiering, drift & 2-hop packs |
+| **Control Plane** *(composed by Skill)* | `intake` · `classify` · `next` · `done` · `status` · `stop` · `resume` · `revise` | State machine, gates, non-code conclusions, 4-track revisions |
+| **Deterministic Audits** | `verify` · `verify-tests` · `risk` · `related` · `scan` · `drift` · `pack` | Base-vs-fix proof, mutation/leak test audit, review triggers, drift & 2-hop packs |
 | **Output & Publishing** | `render` · `publish [--dry-run] [--allow-drift]` | Privacy scan, deterministic PR/comment render, Draft PR creation |
 | **Human-Only Red Lines** *(hook-blocked for AI)* | `waive` · `accept` · `decide` | Scoped review waivers, NV/OP/architecture acceptance, AC reachability decisions |
 | **Memory & Telemetry** | `harvest [--all] [--promote-checklists]` · `scorecard [--all]` | Promote domain checklists & track engineering quality scorecards |

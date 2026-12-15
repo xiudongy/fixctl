@@ -33,7 +33,7 @@
 
 | 六大核心价值 | `fixctl` 在生产系统中的硬保障 |
 | --- | --- |
-| **可控** | 独立 worktree、风险分级、有限重试与增量返修。 |
+| **可控** | 独立 worktree、风险识别、有限重试与增量返修。 |
 | **可审计（Auditable）** | 每一步都落盘结构化、经 Git 核验的证据（`preflight.json`、`ac.json`、`diagnosis.json`、`risk.json`、`related.json`、`test-quality.json`、`review-*.json`、`verify.json`、`scorecard.json`），所有人类签字严格绑定 `head_sha`、发现项 ID、操作者与时间戳。 |
 | **可信任（Trustworthy）** | 独立 Reviewer（`combined` 或 `attack` + `tests`）隔离运行且永不读 Fixer 的辩解；确定性 `verify-tests` 自动抓永真测试、死锁、全局泄漏与 Hunk 级变异逃逸；发布前 `STALE_BASE` 漂移拦截 + 隐私检查。 |
 | **不造假（Tamper-Proof）** | 复现后 SHA-256 冻结 `ac.json` 与复现脚本；同脚本 `base (RED)` vs `fix (GREEN)` 对照证明；`SubagentStop` 密码学 **Agent Seals** 签封审查文件与 Fixer Commit；`PreToolUse` AST 级 Shell 护栏禁止篡改状态、禁用印章或跳过门禁；最终结论标签由代码纯确定性计算。 |
@@ -50,7 +50,7 @@
 | **口头宣称“已修复”** | 看一眼代码或只跑一遍单侧测试就报喜 | 强制用**同一份冻结脚本**在 detached `base`（**RED**）与 `fix`（**GREEN**）双侧实测对照 |
 | **假测试 / 永真测试 / 死锁** | 写出在 `base` 上也能过的“水测试”或泄漏全局状态 | `fixctl verify-tests` 确定性审计：**base 快速失败校验 + 死锁超时 + JS 全局泄漏守卫 + Hunk 级变异测试** |
 | **自写自审（确认偏误）** | 同一个上下文自己写补丁、自己夸自己没问题 | 独立派发**盲审 Subagent**（`attack` + `tests`），不看 Fixer 辩解；`SubagentStop` 落盘 SHA-256 印章 |
-| **高危改动隐身** | “只改一行”悄悄碰了鉴权、计费、锁、SQL 或数据库迁移 | `fixctl risk` 客观扫描 Diff 内容与路径，自动升档 **`T1 → T2 → T3`** |
+| **高危改动隐身** | “只改一行”悄悄碰了鉴权、计费、锁、SQL 或数据库迁移 | `fixctl risk` 客观扫描 Diff 内容与路径，列出需要独立审查的原因 |
 | **Review 返工夹带私货** | 同事提个小意见，返工时改坏别的模块还跳过验证 | `fixctl revise` 按客观 Diff 定轨（`lite / unit / proof / full`），**Hard/Soft 地板不可绕过**且自动复用 `base` 证据 |
 | **弄脏工作区 / 危险 Git 操作** | 直接改你手头的未提交代码，`git add .`、`--no-verify`、强推 | 每单独立 `.fixctl/worktrees/<ID>`；`PreToolUse` Hook 拦截 `git add .`、`--force`、`--no-verify`、直推 `main`、`gh pr merge` |
 | **编造根因行号** | 凭记忆瞎写文件名和行号 | `gate_diagnose` / `gate_scope` 调用 `git show` 在锁定 `base` 上实验每一条 `file:line@sha` 引用 |
@@ -81,7 +81,7 @@ flowchart TD
 
 已有实测结果时，`combined` 或 `tests` Reviewer 可在同一会话审查证据并记录对应的 digest。没有匹配的审查记录时，`next` 会派发独立的 Evidence Review。
 
-非代码结论可用 `fixctl classify <TICKET> --t0 <verdict>`。Duplicate 和 wontfix 直接进入发布，其他 T0 结论需要复现与独立审查。
+非代码结论可用 `fixctl classify <TICKET> --conclusion <verdict>`。Duplicate 和 wontfix 直接进入发布，其他非代码结论需要复现与独立审查。
 
 ---
 
@@ -109,7 +109,7 @@ flowchart TD
 | 环节 / 权力 | AI Agent（`/fixctl` Skill） | `fixctl` 确定性控制面 | 人类工程师 |
 | --- | :---: | :---: | :---: |
 | 复现问题、根因定位、同类扫描、编码与补单测 | **负责执行** *(隔离 worktree 内)* | 核验 Git 引用、冻结 AC、跑门禁 | — |
-| 风险定级（`T0`–`T3`）、`base vs fix` 实测、测试质量变异审计 | 按指令触发 | **独占判定** *(确定性，不可讨价还价)* | 通过 `.fixctl.toml` 定义红线 |
+| 识别审查条件、`base vs fix` 实测、测试质量变异审计 | 按指令触发 | **独占判定** *(确定性，不可讨价还价)* | 通过 `.fixctl.toml` 定义红线 |
 | 独立盲审（`attack`、`tests`、`plan`、`conclusion`） | **隔离 Reviewer 子 Agent** | 强制盲审隔离 + SHA-256 印章校验 | — |
 | 计算最终诚实结论标签（`Fixed` / `Partly fixed` / `Not proven`…） | 无权修改 | **独占计算** *(严格来自门禁记录)* | 在 PR 中一眼审阅 |
 | 局部修补 vs 架构级消除方案选择（`ARCHITECTURE_CHOICE`） | 提供有仓库证据支撑的选项 | 编码前强制 `STOP` 等待确认 | **独占拍板权** |
@@ -125,7 +125,7 @@ PR 正文由 `fixctl render` 根据真实门禁 JSON **确定性渲染**（并�
 ```markdown
 ## GH-418: Coupon exceeding subtotal produces negative checkout total
 
-**Verdict:** `Fixed` · **Verification Tier:** `T2` · **Head:** `d4e89b1c2a`
+**Verdict:** `Fixed` · **Head:** `d4e89b1c2a`
 
 ### Root Cause
 - **First wrong decision:** `src/billing/pricing.ts:42@a9f31c2e80` — `applyCoupon()` subtracted fixed discount without clamping floor at `0`.
@@ -228,16 +228,11 @@ fixctl doctor
 | **`Partly fixed`** | 核心证明已跑，但存在人类豁免（`waive`）、`unproven` AC、Guard 未全绿或 CI 仍处于 `pending`。 |
 | **`Not proven`** | 未完成同脚本 `base vs fix` 实测或未满足 defect AC。**严禁直接合并。** |
 
-*（`T0` 非代码结论共 5 种：`Not a defect: works as designed` · `Not a code defect: configuration or data` · `Already fixed on main` · `Duplicate of an existing issue` · `Won't fix`。）*
+*（非代码结论共 5 种：`Not a defect: works as designed` · `Not a code defect: configuration or data` · `Already fixed on main` · `Duplicate of an existing issue` · `Won't fix`。）*
 
-### 风险等级自动升档规则（`T0`–`T3`）
+### 什么情况下需要分开审查
 
-| 等级 | 自动触发条件 |
-| --- | --- |
-| **`T0`** | 经盲审确认的非代码结论（`by_design`、`config_or_data`、`fixed_on_main`、`duplicate`、`wontfix`）。 |
-| **`T1`** | 局部低风险补丁（`<= 2` 个生产文件、`<= 50` 行生产改动、0 风险命中、单包内）。 |
-| **`T2`** | 超过体量阈值；或命中内置/自定义高危模式（`auth_permission`、`money_billing`、`destructive_delete`、`concurrency_lock`、`sql_query_mutation`、`external_network`、`time_timezone`、`state_transition`）；或修改契约文件（`openapi*`、`*.proto`、`*.graphql`、`schema/`）；或同时修复多个同类缺陷点。 |
-| **`T3`** | 修改数据库 Migration（`migrations/`、`alembic/`、`flyway/`、`liquibase/`、`prisma/migrations/`、`*.sql`）；或跨 `>= 2` 个 Monorepo 子包协同改动；或 defect AC 依赖故障注入（`injected`）。 |
+默认由同一位独立 Reviewer 检查代码与测试。改动触及敏感逻辑、契约、迁移、多个包、多个同类缺陷点，超过配置的规模阈值，或复现依赖注入条件时，分别执行 `attack` 和 `tests`。`fixctl status` 显示触发原因，这类修改由人工合并。普通返工也会加强审查。
 
 ---
 
@@ -259,7 +254,7 @@ fixctl doctor
 | [**Production Playbook & 12 Scenarios (English)**](docs/USER-GUIDE.en.md) | 英文版完整生产落地手册与 12 大场景实战。 |
 | [**English README**](README.md) | 英文项目首页。 |
 | [**技术设计文档（Tech Design）**](docs/TECH-DESIGN.md) | 六边形架构、JSON 数据契约、适配器协议与安全实现细节。 |
-| [**MVP 规范**](docs/MVP-SPEC.md) | 设计原则与风险分级。 |
+| [**MVP 规范**](docs/MVP-SPEC.md) | 设计原则与风险识别。 |
 | [**内置通用 Skill**](fixctl/skill/SKILL.md) | Agent 实际执行的控制面编排循环与规则。 |
 
 ---

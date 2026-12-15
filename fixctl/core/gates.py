@@ -25,16 +25,14 @@ from fixctl.core.git_ops import (
     verify_citation,
 )
 from fixctl.core.models import (
-    TIER_RANK,
     GateOutcome,
     ReviewKind,
     RevisionTrack,
     Step,
-    Tier,
     Verdict,
 )
 from fixctl.core.privacy import load_local_secrets, scan_privacy
-from fixctl.core.risk import BUILTIN_RISK_PATTERNS, CONTRACT_PATH_RE, MIGRATION_PATH_RE
+from fixctl.core.risk import BUILTIN_RISK_PATTERNS, CONTRACT_PATH_RE, MIGRATION_PATH_RE, ticket_risk
 from fixctl.core.seals import seals_enforced, sha256_file, verify_file_seal, verify_head_seal
 from fixctl.core.state import TicketState, TicketStore
 from fixctl.core.test_quality import quality_blocked
@@ -44,7 +42,7 @@ VALID_MATRIX_STATUSES = frozenset({"checked", "ok", "na", "finding"})
 
 
 def required_review_kinds(cfg: FixctlConfig, state: TicketState) -> tuple[ReviewKind, ...]:
-    if state.tier == Tier.T0:
+    if state.conclusion is not None:
         return (ReviewKind.CONCLUSION,)
     if state.active_revision:
         track = RevisionTrack(str(state.active_revision.get("effective_track", "proof")))
@@ -54,7 +52,7 @@ def required_review_kinds(cfg: FixctlConfig, state: TicketState) -> tuple[Review
             return ()
         if track == RevisionTrack.UNIT:
             return (ReviewKind.RECHECK,)
-    if state.tier == Tier.T1 and not state.facts.get("review_escalated"):
+    if not state.review_reasons and not state.facts.get("review_escalated"):
         return (ReviewKind.COMBINED,)
     return (ReviewKind.ATTACK, ReviewKind.TESTS)
 
@@ -122,11 +120,11 @@ def _scope_hits_risk_signal(scope: dict[str, Any], cfg: FixctlConfig) -> bool:
 
 
 def plan_review_required(cfg: FixctlConfig, state: TicketState, store: TicketStore | None = None) -> bool:
-    if state.tier == Tier.T0:
+    if state.conclusion is not None:
         return False
     if (
         store is None
-        or state.tier in (Tier.T2, Tier.T3)
+        or state.review_reasons
         or state.facts.get("l0_elimination_triggered")
         or state.facts.get("capacity_exceeded")
     ):
@@ -167,7 +165,7 @@ def gate_intake(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
         reasons.append("missing preflight.json (run `fixctl intake <ticket>`)")
     if not state.base_sha:
         reasons.append("state.base_sha is empty")
-    if state.tier != Tier.T0 and (not state.worktree or not Path(state.worktree).is_dir()):
+    if state.conclusion is None and (not state.worktree or not Path(state.worktree).is_dir()):
         reasons.append(f"ticket worktree missing at {state.worktree!r}")
     return GateOutcome(passed=not reasons, reasons=tuple(reasons))
 
@@ -175,17 +173,15 @@ def gate_intake(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
 def gate_repro(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateOutcome:
     reasons: list[str] = []
 
-    if state.tier == Tier.T0:
-        if state.conclusion is None:
-            reasons.append("T0 ticket requires an explicit conclusion verdict")
-        elif state.conclusion == Verdict.FIXED_ON_MAIN:
+    if state.conclusion is not None:
+        if state.conclusion == Verdict.FIXED_ON_MAIN:
             # Verify `fixed_by_sha` is a true Git ancestor whenever conclusion.json or diagnosis.json exists
             conc = store.read_json("conclusion.json")
             diag = store.read_json("diagnosis.json")
             src = conc or diag
             fixed_sha = str(src.get("fixed_by_sha", "")).strip() if isinstance(src, dict) else ""
             if conc and not fixed_sha:
-                reasons.append("conclusion.json for T0 fixed_on_main requires non-empty 'fixed_by_sha'")
+                reasons.append("conclusion.json for non-code fixed_on_main requires non-empty 'fixed_by_sha'")
             elif fixed_sha and state.base_sha and not is_ancestor(cfg.repo_root, fixed_sha, state.base_sha):
                 reasons.append(
                     f"fixed_by_sha {fixed_sha[:10]} is not a Git ancestor of locked base {state.base_sha[:10]}"
@@ -445,7 +441,7 @@ def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
             if label == "same" and action == "fix_here":
                 sibling_sites += 1
 
-    # Validate optional parallel file-ownership shards (`shards: [{ id, files, contract?, tier? }]`)
+    # Validate optional parallel file-ownership shards (`shards: [{ id, files, contract? }]`)
     shards = scope.get("shards")
     if shards is not None:
         if not isinstance(shards, list):
@@ -554,10 +550,6 @@ def gate_fix(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateO
         if not ok_seal:
             reasons.append(seal_err)
 
-    risk = store.read_json("risk.json")
-    if not risk or risk.get("head_sha") != head:
-        reasons.append(f"missing risk.json for head {head[:10]} (run `fixctl risk {state.ticket}`)")
-
     related = store.read_json("related.json")
     if not related or related.get("head_sha") != head:
         reasons.append(f"missing related.json for head {head[:10]} (run `fixctl related {state.ticket}`)")
@@ -581,15 +573,8 @@ def gate_fix(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateO
     if reasons:
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
-    recommended = Tier(str(risk.get("recommended_tier", "T1")))
-    return GateOutcome(
-        passed=True,
-        details={
-            "head_sha": head,
-            "recommended_tier": recommended.value,
-            "affected_packages": risk.get("affected_packages", []),
-        },
-    )
+    risk = ticket_risk(store, state, cfg, head)
+    return GateOutcome(True, details={"head_sha": head, "risk": risk.to_dict()})
 
 
 def _has_scoped_waiver(state: TicketState, gate: str, head: str | None, finding_id: str = "") -> bool:
@@ -612,7 +597,7 @@ def gate_review(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
     if not kinds:
         return GateOutcome(passed=True, details={"skipped_by_track": True})
 
-    head = None if state.tier == Tier.T0 else state.head_sha
+    head = None if state.conclusion is not None else state.head_sha
     matching = [
         r
         for r in state.reviews
@@ -717,7 +702,7 @@ def gate_review(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
         return GateOutcome(passed=True, details={"round": current_round, "findings": 0})
 
     linked = [(rid, f) for rid, f in actionable if "ac" in f]
-    if linked and state.tier != Tier.T0:
+    if linked and state.conclusion is None:
         active = {ac.id for ac in load_acs(store)[0] if not ac.withdrawn}
         if any(not isinstance(f["ac"], str) or f["ac"] not in active for _, f in linked):
             return GateOutcome(False, ("Invalid AC reference in review findings",))
@@ -768,9 +753,9 @@ def gate_review(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
             reasons.append(f"finding {scoped}: invalid disposition action {action!r}")
             continue
         if action == "fix":
-            if state.tier == Tier.T0:
+            if state.conclusion is not None:
                 reasons.append(
-                    f"T0 conclusion finding {scoped} cannot use 'fix' (no code step); update evidence or reclassify"
+                    f"non-code conclusion finding {scoped} cannot use 'fix' (no code step); update evidence or reclassify"
                 )
             else:
                 needs_fix.append(scoped)
@@ -895,7 +880,7 @@ def gate_publish(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> G
     published = store.read_json("published.json")
     if not published:
         reasons.append(f"missing published.json receipt (run `fixctl publish {state.ticket}`)")
-    elif state.tier != Tier.T0 and published.get("head_sha") != state.head_sha:
+    elif state.conclusion is None and published.get("head_sha") != state.head_sha:
         reasons.append(
             f"published.json is for {str(published.get('head_sha', ''))[:10]}, not current head {state.head_sha[:10]}"
         )
@@ -914,9 +899,3 @@ GATES = {
     Step.EVIDENCE: gate_evidence,
     Step.PUBLISH: gate_publish,
 }
-
-
-def merge_tier(current: Tier, candidate: Tier) -> Tier:
-    if current == Tier.T0:
-        return Tier.T0
-    return candidate if TIER_RANK[candidate] > TIER_RANK[current] else current

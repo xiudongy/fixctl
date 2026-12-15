@@ -14,7 +14,7 @@
 ├──────────────────────────────────────────────────────────────────────┤
 │  Core Control Plane Kernel (`fixctl/core/`) — Pure Stdlib            │
 │  ┌──────────┐ ┌──────────┐ ┌───────────┐ ┌──────────┐ ┌───────────┐  │
-│  │  config  │ │  state   │ │  engine   │ │  gates   │ │  tiers    │  │
+│  │  config  │ │  state   │ │  engine   │ │  gates   │ │  risk     │  │
 │  ├──────────┤ ├──────────┤ ├───────────┤ ├──────────┤ ├───────────┤  │
 │  │acceptance│ │   risk   │ │  related  │ │  seals   │ │  revise   │  │
 │  ├──────────┤ ├──────────┤ ├───────────┤ ├──────────┤ ├───────────┤  │
@@ -86,7 +86,7 @@ Each ticket lives in `<ticket_dir>/<TICKET_ID>/`:
   "head_sha": "d4e89b1...",
   "branch": "fix/gh-418",
   "worktree": "/abs/path/.fixctl/worktrees/GH-418",
-  "tier": "T2",
+  "review_reasons": ["contract change"],
   "conclusion": null,
   "run": { "id": "session-123", "claimed_at": "2026-12-05T00:00:00Z" },
   "stopped": null,

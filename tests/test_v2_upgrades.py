@@ -323,10 +323,9 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
         "scope.json",
         {"hits": [], "fix_plan": [{"file": "src/calc.py", "line": 3, "sha": base_sha, "change": "clamp"}]},
     )
-    from fixctl.core.models import Tier
 
     with store.transaction() as st:
-        st.tier = Tier.T2
+        st.review_reasons = ["authorization rules changed"]
     # Trigger plan review and approve
     assert main(["--repo", str(repo), "done", "GH-706", "scope"]) == 1
     assert main(["--repo", str(repo), "next", "GH-706"]) == 0

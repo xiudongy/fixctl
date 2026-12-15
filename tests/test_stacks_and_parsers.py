@@ -9,7 +9,7 @@ from fixctl.adapters.runtime import setup_runtime
 from fixctl.adapters.stack import detect_repo_config
 from fixctl.adapters.tracker import GitHubCommentChannel
 from fixctl.core.config import load_config
-from fixctl.core.models import RevisionTrack, Tier
+from fixctl.core.models import RevisionTrack
 from fixctl.core.revise import assess_revision_delta
 from fixctl.core.risk import analyze_risk
 from fixctl.core.test_parser import parse_go_test_json, parse_junit_xml
@@ -107,7 +107,7 @@ def test_risk_escalation_and_revise_hard_floors(tmp_path: Path) -> None:
 
     cfg = load_config(repo)
     r1 = analyze_risk(repo, base, h1, cfg)
-    assert r1.recommended_tier == Tier.T2
+    assert any("auth_permission" in reason for reason in r1.reasons)
     assert "auth_permission" in r1.risk_hits
 
     # Schema migration escalates to T3 AND forces revise Hard Floor = FULL even with human_no_proof=True
@@ -120,7 +120,7 @@ def test_risk_escalation_and_revise_hard_floors(tmp_path: Path) -> None:
     h2 = git(repo, "rev-parse", "HEAD")
 
     r2 = analyze_risk(repo, base, h2, cfg)
-    assert r2.recommended_tier == Tier.T3
+    assert any("migration" in reason for reason in r2.reasons)
 
     rev_assess = assess_revision_delta(
         repo,

@@ -8,7 +8,6 @@ from typing import Any
 
 from fixctl.core.config import FixctlConfig
 from fixctl.core.label import compute_label
-from fixctl.core.models import Tier
 from fixctl.core.privacy import load_local_secrets, scan_privacy
 from fixctl.core.publish import blocking_unaccepted_items
 from fixctl.core.state import TicketState, TicketStore, utc_now
@@ -48,7 +47,7 @@ def _extract_github_issue_num(issue_ref: str, ticket: str) -> str:
 def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, Any]:
     """Render deterministic `render/pr_body.md`, `render/issue_comment.md`, and `render/manifest.json`."""
     state = store.read()
-    report = compute_label(store, state)
+    report = compute_label(store, state, cfg)
     diag = store.read_json("diagnosis.json")
     risk = store.read_json("risk.json")
     related = store.read_json("related.json")
@@ -56,7 +55,7 @@ def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, An
 
     closes_issue = ""
     if (
-        state.tier != Tier.T0
+        state.conclusion is None
         and cfg.tracker.provider == "github"
         and cfg.tracker.close_issue_on_merge
         and report.label == "Fixed"
@@ -70,8 +69,8 @@ def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, An
         f"## {state.ticket}: {state.title or 'Bugfix'}",
         "",
         *([f"Closes {closes_issue}", ""] if closes_issue else []),
-        f"**Verdict:** `{report.label}` · **Verification Tier:** `{report.tier.value}`"
-        + (f" · **Head:** `{state.head_sha[:10]}`" if state.tier != Tier.T0 and state.head_sha else ""),
+        f"**Verdict:** `{report.label}`"
+        + (f" · **Head:** `{state.head_sha[:10]}`" if state.conclusion is None and state.head_sha else ""),
         "",
     ]
 
@@ -128,7 +127,7 @@ def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, An
             lines.append(f"- [{box}] `{key}`")
         lines.append("")
 
-    if risk and state.tier != Tier.T0:
+    if risk and state.conclusion is None:
         lines.append("### Diff & Regression Scope")
         lines.append(
             f"- Production diff: **{len(risk.get('prod_files', []))}** file(s), "
@@ -169,17 +168,17 @@ def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, An
     lines.append("*Generated deterministically by `fixctl` from verified gate records.*")
 
     pr_body = "\n".join(lines) + "\n"
-    if state.tier == Tier.T0:
+    if state.conclusion is not None:
         issue_comment = (
             f"### `fixctl` Triage Conclusion · {state.ticket}\n\n"
-            f"- **Verdict:** `{report.label}` (`T0` — no code change)\n"
+            f"- **Verdict:** `{report.label}` (`non-code` — no code change)\n"
         )
         if summary.get("notes"):
             issue_comment += f"- **Summary:** {summary['notes']}\n"
     else:
         issue_comment = (
             f"### `fixctl` Verification Update · {state.ticket}\n\n"
-            f"- **Verdict:** `{report.label}` (`{report.tier.value}`)\n"
+            f"- **Verdict:** `{report.label}`\n"
             f"- **Branch:** `{state.branch}` (`{state.head_sha[:10] if state.head_sha else 'n/a'}`)\n"
             f"- **Criteria met:** {sum(1 for v in report.criteria.values() if v)}/{len(report.criteria)}\n"
         )
@@ -205,7 +204,6 @@ def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, An
         "head_sha": state.head_sha,
         "rendered_at": utc_now(),
         "label": report.label,
-        "tier": report.tier.value,
         "closes_issue": closes_issue,
         "files": ["render/pr_body.md", "render/issue_comment.md"],
         "privacy_checked": True,
@@ -220,7 +218,7 @@ def render_partial_draft(store: TicketStore, state: TicketState, cfg: FixctlConf
     title = f"[Draft] {state.ticket} — review requested"
     lines = [
         "**Partly fixed. Review only. Delivery gates remain open.**",
-        f"Head `{state.head_sha}` · {state.tier.value} · {stop.get('reason')}",
+        f"Head `{state.head_sha}` ·  {stop.get('reason')}",
         str(stop.get("detail") or "A decision is required."),
         "### Findings on this commit",
     ]
@@ -238,7 +236,7 @@ def render_partial_draft(store: TicketStore, state: TicketState, cfg: FixctlConf
             )
     if not current:
         lines.append("Review pending.")
-    report = compute_label(store, state)
+    report = compute_label(store, state, cfg)
     lines.extend(f"- {k} — {v}" for k, v in {**report.not_verified, **report.open_points}.items())
     lines.extend(f"- Unaccepted blocker — {k}" for k in report.unaccepted_blockers)
     lines.append(f"### Observations for Oracle v{state.facts.get('oracle_version', 1)}")

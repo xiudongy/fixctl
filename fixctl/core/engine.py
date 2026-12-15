@@ -26,7 +26,6 @@ from fixctl.core.context_pack import (
 from fixctl.core.evidence import approval, evidence_digest, invalidate_stale, overlay_inputs, requires_proof
 from fixctl.core.gates import (
     GATES,
-    merge_tier,
     pending_architecture,
     plan_review_required,
     required_review_kinds,
@@ -52,14 +51,13 @@ from fixctl.core.models import (
     RevisionTrack,
     Step,
     StopReason,
-    Tier,
     Verdict,
 )
 from fixctl.core.revise import assess_revision_delta
 from fixctl.core.scorecard import reporting_transaction
 from fixctl.core.state import GateRecord, ReviewIssue, TicketState, TicketStore, utc_now
 
-T0_STEPS: tuple[Step, ...] = (Step.INTAKE, Step.REPRO, Step.REVIEW, Step.PUBLISH)
+CONCLUSION_STEPS: tuple[Step, ...] = (Step.INTAKE, Step.REPRO, Step.REVIEW, Step.PUBLISH)
 RESULT_FILES: dict[Step, str] = {
     Step.INTAKE: "preflight.json",
     Step.REPRO: "ac.json",
@@ -73,10 +71,10 @@ RESULT_FILES: dict[Step, str] = {
 }
 
 def steps_for_state(state: TicketState, cfg: FixctlConfig | None = None) -> tuple[Step, ...]:
-    if state.tier == Tier.T0:
+    if state.conclusion is not None:
         if state.conclusion in (Verdict.DUPLICATE, Verdict.WONTFIX):
             return (Step.INTAKE, Step.PUBLISH)
-        return T0_STEPS
+        return CONCLUSION_STEPS
     prefix: tuple[Step, ...] = (Step.INTAKE, Step.REPRO, Step.DIAGNOSE, Step.SCOPE)
     if state.active_revision:
         track = RevisionTrack(str(state.active_revision.get("effective_track", "proof")))
@@ -103,7 +101,7 @@ def missing_prerequisites(
     missing: list[str] = []
     idx = steps.index(target)
     for prev in steps[:idx]:
-        head_req = state.head_sha if prev in HEAD_BOUND and state.tier != Tier.T0 else None
+        head_req = state.head_sha if prev in HEAD_BOUND and state.conclusion is None else None
         if state.passed_gate(prev, head=head_req) is None:
             missing.append(prev.value)
     return missing
@@ -127,7 +125,7 @@ def _sync_worktree_head(state: TicketState) -> None:
 def _check_base_drift(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> bool:
     """Before the first fix commit, check if default branch moved over cited diagnosis/scope lines.
     Syncs the worktree cleanly to `latest_ref` and surgically reopens only affected steps."""
-    if state.tier == Tier.T0 or (state.head_sha and state.head_sha != state.base_sha):
+    if state.conclusion is not None or (state.head_sha and state.head_sha != state.base_sha):
         return False
     latest_ref = resolve_ref(cfg.repo_root, f"origin/{cfg.default_branch}") or resolve_ref(
         cfg.repo_root, cfg.default_branch
@@ -302,7 +300,7 @@ def _ensure_code_review_issues(
     store: TicketStore, state: TicketState, cfg: FixctlConfig
 ) -> list[ReviewIssue]:
     kinds = required_review_kinds(cfg, state)
-    head = None if state.tier == Tier.T0 else state.head_sha
+    head = None if state.conclusion is not None else state.head_sha
     existing = [
         r
         for r in state.reviews
@@ -334,11 +332,13 @@ def _ensure_code_review_issues(
 
 
 def _is_high_risk_ticket(store: TicketStore, state: TicketState) -> bool:
-    """Return True if the ticket is T3, has risk triggers in `risk.json`, or had high/critical findings."""
-    if state.tier == Tier.T3:
-        return True
     risk = store.read_json("risk.json")
-    if isinstance(risk, dict) and risk.get("triggers"):
+    repro = state.passed_gate(Step.REPRO)
+    if (
+        risk.get("migration_files")
+        or len(risk.get("affected_packages", [])) > 1
+        or (repro and repro.details.get("has_injected"))
+    ):
         return True
     for rev in state.reviews:
         if rev.kind == ReviewKind.PLAN.value:
@@ -396,7 +396,6 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 )
             return NextInstruction(
                 kind="STOP",
-                tier=state.tier,
                 stop_reason=reason,
                 detail=str(state.stopped.get("detail", "")),
                 brief=brief,
@@ -406,7 +405,6 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
         if state.stopped:
             return NextInstruction(
                 kind="STOP",
-                tier=state.tier,
                 stop_reason=StopReason(str(state.stopped.get("reason", "blocked"))),
                 detail=str(state.stopped.get("detail", "")),
             )
@@ -423,7 +421,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
         invalidate_stale(store, state, cfg)
 
         for step in steps_for_state(state, cfg):
-            head_req = state.head_sha if step in HEAD_BOUND and state.tier != Tier.T0 else None
+            head_req = state.head_sha if step in HEAD_BOUND and state.conclusion is None else None
             if state.passed_gate(step, head=head_req) is not None:
                 continue
 
@@ -445,7 +443,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
 
             if step == Step.REPRO:
                 brief = location + "Read preflight.json and original attachments. "
-                if state.tier == Tier.T0:
+                if state.conclusion is not None:
                     brief += f"Verify the non-code conclusion independently. Write {result_file}"
                 else:
                     action = "investigate"
@@ -494,7 +492,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                         summary = "; ".join(map(str, failures[:4] + current_failures(store, state)))
                         brief += (
                             f"{reason}: {summary[:600]}. Check all failures via fixctl summary {state.ticket} --failed. "
-                            "Inspect verify.json and ac.json. Fix failing ACs and run risk/related/verify-tests."
+                            "Inspect verify.json and ac.json. Fix failing ACs and run related/verify-tests."
                         )
                     else:
                         last = max(
@@ -518,7 +516,6 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                         shard_tasks: list[dict[str, Any]] = []
                         for shard in shards:
                             sid = str(shard.get("id", "shard")).strip()
-                            stier = str(shard.get("tier", "")).strip()
                             try:
                                 sh_pack = build_shard_context_pack(store, state, cfg, shard, shards)
                                 sh_note = f"; read shard pack {sh_pack['markdown_file']}"
@@ -548,10 +545,8 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                                     "brief": sh_brief,
                                     "agent_line": cfg.models.for_role(
                                         "fixer",
-                                        tier=state.tier,
                                         high_risk=step_high_risk,
                                         failed_attempts=state.failed_attempts(step),
-                                        shard_tier=stier,
                                     ),
                                 }
                             )
@@ -582,7 +577,6 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     )
                     return NextInstruction(
                         kind="STOP",
-                        tier=state.tier,
                         stop_reason=StopReason.PLAN_REVIEW_LIMIT,
                         detail=str(state.stopped["detail"]) if state.stopped else "",
                     )
@@ -640,7 +634,6 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     )
                     return NextInstruction(
                         kind="STOP",
-                        tier=state.tier,
                         stop_reason=StopReason.GATE_STUCK,
                         detail=str(state.stopped["detail"]) if state.stopped else "",
                     )
@@ -659,7 +652,7 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                     prev_head = prev_heads[-1] if prev_heads else ""
                     pack_note = ""
                     delta_mode = "full"
-                    if state.tier != Tier.T0 and state.worktree and Path(state.worktree).is_dir():
+                    if state.conclusion is None and state.worktree and Path(state.worktree).is_dir():
                         try:
                             rpack = build_context_pack(
                                 store,
@@ -718,7 +711,6 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                                 "brief": _review_brief(item),
                                 "agent_line": cfg.models.for_role(
                                     "reviewer",
-                                    tier=state.tier,
                                     delta=use_delta_model,
                                     review_kind=item.kind,
                                     high_risk=review_high_risk,
@@ -775,13 +767,11 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
                 kind="STEP",
                 step=step,
                 actor=actor,
-                tier=state.tier,
                 step_file=_skill_step_file(step),
                 result_file=result_file,
                 brief=brief,
                 agent_line=cfg.models.for_role(
                     actor,
-                    tier=state.tier,
                     delta=use_delta_model,
                     review_kind=primary_review_kind,
                     high_risk=step_high_risk,
@@ -803,7 +793,6 @@ def compute_next(store: TicketStore, cfg: FixctlConfig) -> NextInstruction:
             state.active_revision = None
         return NextInstruction(
             kind="STOP",
-            tier=state.tier,
             stop_reason=StopReason.DONE,
             detail="Publish complete.",
             brief=(
@@ -852,7 +841,7 @@ def investigate(store: TicketStore, cfg: FixctlConfig) -> GateOutcome:
         for step in (Step.REPRO, Step.DIAGNOSE, Step.SCOPE):
             if step not in steps or state.passed_gate(step):
                 continue
-            if step == Step.REPRO and state.tier != Tier.T0:
+            if step == Step.REPRO and state.conclusion is None:
                 diagnosis = GATES[Step.DIAGNOSE](store, state, cfg)
                 if not diagnosis.passed:
                     return diagnosis
@@ -883,7 +872,7 @@ def run_done_gate(
     transaction = nullcontext(investigation) if investigation is not None else reporting_transaction(store)
     with transaction as state:
         _sync_worktree_head(state)
-        head_rec = state.head_sha if step in HEAD_BOUND and state.tier != Tier.T0 else None
+        head_rec = state.head_sha if step in HEAD_BOUND and state.conclusion is None else None
         if step == Step.EVIDENCE:
             invalidate_stale(store, state, cfg)
         if (
@@ -904,6 +893,11 @@ def run_done_gate(
             )
 
         outcome = gate_fn(store, state, cfg)
+        if step == Step.FIX and outcome.passed:
+            risk = outcome.details.pop("risk")
+            store.write_json("risk.json", risk)
+            outcome.details["affected_packages"] = list(risk["affected_packages"])
+            state.review_reasons = list(dict.fromkeys([*state.review_reasons, *risk["reasons"]]))
         if investigation is not None and outcome.next_action == "review_plan":
             return GateOutcome(True, next_action="review_plan")
         if step == Step.EVIDENCE and not outcome.passed:
@@ -978,7 +972,7 @@ def run_done_gate(
                     _snapshot_oracle(store, state, cfg)
                 state.facts["ac_freeze"] = outcome.details["ac_freeze"]
                 if outcome.details.get("has_injected"):
-                    state.tier = merge_tier(state.tier, Tier.T3)
+                    state.review_reasons.append("defect reproduction relies on an injected condition")
             elif step == Step.DIAGNOSE and outcome.details.get("architecture_choice_needed"):
                 pc = outcome.details.get("premise_check") or {}
                 if outcome.details.get("capacity_exceeded"):
@@ -998,14 +992,12 @@ def run_done_gate(
             elif step == Step.SCOPE:
                 state.facts.pop("plan_rejected_digest", None)
                 if int(outcome.details.get("sibling_sites", 0)) > 0:
-                    state.tier = merge_tier(state.tier, Tier.T2)
+                    state.review_reasons.append("multiple defect sites in scope")
             elif step == Step.FIX:
                 state.facts.pop("rework_required_from_head", None)
                 state.facts.pop("verify_failed_reasons", None)
                 if outcome.details.get("head_sha"):
                     state.head_sha = str(outcome.details["head_sha"])
-                if outcome.details.get("recommended_tier"):
-                    state.tier = merge_tier(state.tier, Tier(str(outcome.details["recommended_tier"])))
 
                 # Only record baseline_packages outside an active revision (never overwrite revision baseline!)
                 if not state.active_revision and outcome.details.get("affected_packages"):
@@ -1129,7 +1121,7 @@ def start_revision(
     with store.transaction() as state:
         if state.active_revision:
             raise ValueError("Finish the active revision before opening another one")
-        if state.tier == Tier.T0 or not state.passed_gate(Step.PUBLISH, head=state.head_sha):
+        if state.conclusion is not None or not state.passed_gate(Step.PUBLISH, head=state.head_sha):
             raise ValueError("Finish initial evidence review and publish before opening a revision")
         if not state.head_sha:
             raise ValueError("Cannot open a revision before a fix head exists")

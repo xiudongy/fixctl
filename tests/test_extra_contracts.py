@@ -301,4 +301,4 @@ def test_t0_conclusion_full_offline_flow(python_bug_repo: Path) -> None:
     assert main(["--repo", str(repo), "done", "GH-204", "publish"]) == 0
     sc = store.read_json("scorecard.json")
     assert sc["label"] == "Not a defect: works as designed"
-    assert sc["tier"] == "T0"
+    assert sc["conclusion"] == "by_design" and "tier" not in sc

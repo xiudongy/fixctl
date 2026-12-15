@@ -29,7 +29,7 @@ from fixctl.core.engine import (
 from fixctl.core.git_ops import current_head, detect_remote_user, run_git
 from fixctl.core.harvest import collect_harvest, promote_checklists
 from fixctl.core.hook import handle_hook_event, run_hook_from_stdin
-from fixctl.core.models import ReviewKind, Step, StopReason, Tier
+from fixctl.core.models import ReviewKind, Step, StopReason
 from fixctl.core.state import ReviewIssue, TicketStore, utc_now
 from tests.conftest import check_unchanged_tests
 
@@ -95,23 +95,21 @@ def _pass_prereqs_through_scope(repo: Path, ticket: str, scope_payload: dict[str
 def test_risk_aware_model_routing_preserves_critical_nodes() -> None:
     models = ModelsConfig()
     # Repro: T1 stays medium, T2/T3 or retried repro escalates to high
-    assert "effort=medium" in models.for_role("reproducer", tier=Tier.T1)
-    assert "effort=high" in models.for_role("reproducer", tier=Tier.T2)
-    assert "effort=high" in models.for_role("reproducer", tier=Tier.T3)
-    assert "effort=high" in models.for_role("reproducer", tier=Tier.T1, failed_attempts=1)
+    assert "effort=medium" in models.for_role("reproducer", high_risk=False)
+    assert "effort=high" in models.for_role("reproducer", high_risk=True)
+    assert "effort=high" in models.for_role("reproducer", failed_attempts=1)
 
     # Reviewer: full attack is high; bounded low-risk delta is medium; high-risk or T3 delta stays high!
-    assert "effort=high" in models.for_role("reviewer", tier=Tier.T1, delta=False, review_kind="attack")
-    assert "effort=medium" in models.for_role("reviewer", tier=Tier.T1, delta=True, review_kind="attack", high_risk=False)
-    assert "effort=high" in models.for_role("reviewer", tier=Tier.T2, delta=True, review_kind="attack", high_risk=True)
-    assert "effort=high" in models.for_role("reviewer", tier=Tier.T3, delta=True, review_kind="attack", high_risk=False)
-    assert "effort=medium" in models.for_role("reviewer", tier=Tier.T1, review_kind="tests")
-    assert "effort=high" in models.for_role("reviewer", tier=Tier.T1, review_kind="tests", failed_attempts=1)
+    assert "effort=high" in models.for_role("reviewer", delta=False, review_kind="attack")
+    assert "effort=medium" in models.for_role("reviewer", delta=True, review_kind="attack", high_risk=False)
+    assert "effort=high" in models.for_role("reviewer", delta=True, review_kind="attack", high_risk=True)
+    assert "effort=medium" in models.for_role("reviewer", review_kind="tests")
+    assert "effort=high" in models.for_role("reviewer", review_kind="tests", failed_attempts=1)
 
-    # Fixer: core/rework stays high; low-risk non-core shard may use medium
-    assert "effort=high" in models.for_role("fixer", tier=Tier.T2, rework=True)
-    assert "effort=medium" in models.for_role("fixer", tier=Tier.T2, shard_tier="medium", high_risk=False)
-    assert "effort=high" in models.for_role("fixer", tier=Tier.T2, shard_tier="medium", high_risk=True)
+    # Fixer: core/rework stays high; all shards use the configured fixer
+    assert "effort=high" in models.for_role("fixer", rework=True)
+    assert "effort=high" in models.for_role("fixer", high_risk=False)
+    assert "effort=high" in models.for_role("fixer", high_risk=True)
 
 
 def test_stateless_rework_pack_and_fresh_session(tmp_path: Path) -> None:
@@ -146,7 +144,8 @@ def test_stateless_rework_pack_and_fresh_session(tmp_path: Path) -> None:
     run_git(wt, "commit", "-m", "fix alpha")
     head1 = current_head(wt)
 
-    store.write_json("risk.json", {"head_sha": head1, "recommended_tier": "T2", "triggers": []})
+    with store.transaction() as st:
+        st.review_reasons = ["contract change"]
     store.write_json("related.json", {"head_sha": head1, "passed": True, "new_failures": []})
     check_unchanged_tests(repo, "GH-101")
     assert cli_main(["--repo", str(repo), "done", "GH-101", "fix"]) == 0
@@ -313,7 +312,7 @@ def test_pre_review_deterministic_test_quality_gate_blocks_high_findings(tmp_pat
     run_git(wt, "commit", "-m", "fix alpha")
     head = current_head(wt)
 
-    store.write_json("risk.json", {"head_sha": head, "recommended_tier": "T1", "triggers": []})
+    store.write_json("risk.json", {"head_sha": head, "reasons": []})
     store.write_json("related.json", {"head_sha": head, "passed": True, "new_failures": []})
 
     # Write a blocking high-severity test-quality finding for `head`
@@ -386,8 +385,8 @@ def test_parallel_disjoint_shards_validation_and_dispatch(tmp_path: Path) -> Non
                 {"file": "src/beta.py", "line": 2, "sha": base, "change": "fix beta"},
             ],
             "shards": [
-                {"id": "alpha", "files": ["src/alpha.py"], "contract": "alpha(x) returns x+2", "tier": "high"},
-                {"id": "beta", "files": ["src/beta.py"], "contract": "beta(y) calls alpha", "tier": "medium"},
+                {"id": "alpha", "files": ["src/alpha.py"], "contract": "alpha(x) returns x+2"},
+                {"id": "beta", "files": ["src/beta.py"], "contract": "beta(y) calls alpha"},
             ],
         },
     )
@@ -402,7 +401,7 @@ def test_parallel_disjoint_shards_validation_and_dispatch(tmp_path: Path) -> Non
     assert nxt.parallel_tasks[0]["id"] == "fix-alpha"
     assert "effort=high" in nxt.parallel_tasks[0]["agent_line"]
     assert nxt.parallel_tasks[1]["id"] == "fix-beta"
-    assert "effort=medium" in nxt.parallel_tasks[1]["agent_line"]
+    assert "effort=high" in nxt.parallel_tasks[1]["agent_line"]
     assert store.path("context-pack-fix-alpha.md").is_file()
     assert "DO NOT edit these files" in store.path("context-pack-fix-alpha.md").read_text(encoding="utf-8")
 

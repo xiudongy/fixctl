@@ -715,7 +715,7 @@ def build_ticket_summary(store: TicketStore, state: TicketState, cfg: FixctlConf
     return {
         "ticket": state.ticket,
         "title": state.title,
-        "tier": state.tier.value,
+        "review_reasons": state.review_reasons,
         "base_sha": state.base_sha[:12],
         "head_sha": state.head_sha[:12] if state.head_sha else "",
         "stopped": state.stopped,
@@ -751,7 +751,9 @@ def facts_entry(store: TicketStore, cfg: FixctlConfig) -> str:
     return index.name
 
 
-def proof_summary(store: TicketStore, *, ac: str | None, failed: bool) -> list[dict[str, Any]]:
+def proof_summary(
+    store: TicketStore, *, ac: str | None, failed: bool, cfg: FixctlConfig | None = None
+) -> list[dict[str, Any]]:
     """Expose short per-AC observations. A defect failing on base is expected."""
     from fixctl.core.label import compute_label
 
@@ -769,7 +771,7 @@ def proof_summary(store: TicketStore, *, ac: str | None, failed: bool) -> list[d
             detail="; ".join(r.gaps) or r.note[:180],
             logs=logs,
         )
-        for r in compute_label(store, store.read()).ac_rows
+        for r in compute_label(store, store.read(), cfg).ac_rows
         if (not ac or ac == r.ac.id) and (not failed or not r.met)
     ]
 

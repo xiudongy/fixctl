@@ -13,10 +13,10 @@ from fixctl.cli import main
 from fixctl.core.config import FixctlConfig, ForgeConfig, TrackerConfig, load_config, render_config_toml
 from fixctl.core.engine import compute_next
 from fixctl.core.label import compute_label
-from fixctl.core.models import Tier, Verdict
+from fixctl.core.models import Verdict
 from fixctl.core.publish import (
     evaluate_auto_merge_eligibility,
-    evaluate_t0_issue_close,
+    evaluate_noncode_issue_close,
     wait_for_ci,
 )
 from fixctl.core.render import render_ticket_outputs
@@ -24,18 +24,13 @@ from fixctl.core.state import TicketStore
 from tests.conftest import check_unchanged_tests, git
 
 
-def _run_to_verified(repo: Path, ticket: str, *, auto_merge: str = "off", max_tier: str = "T1") -> TicketStore:
+def _run_to_verified(repo: Path, ticket: str, *, auto_merge: str = "off") -> TicketStore:
     if not (repo / ".fixctl.toml").is_file():
         assert main(["--repo", str(repo), "init"]) == 0
     cfg_path = repo / ".fixctl.toml"
     txt = cfg_path.read_text(encoding="utf-8")
     txt = txt.replace('provider = "github"', 'provider = "local"')
     txt = re.sub(r'auto_merge = "[^"]*"[^\n]*', f'auto_merge = "{auto_merge}"', txt)
-    if f'auto_merge_max_tier = "{max_tier}"' not in txt and max_tier != "T1":
-        txt = txt.replace(
-            f'auto_merge = "{auto_merge}"',
-            f'auto_merge = "{auto_merge}"\nauto_merge_max_tier = "{max_tier}"',
-        )
     cfg_path.write_text(txt, encoding="utf-8")
 
     assert main(["--repo", str(repo), "intake", ticket, "--offline", "--title", f"Fix {ticket}"]) == 0
@@ -99,7 +94,9 @@ def test_config_validation_and_roundtrip_auto_merge_fields(tmp_path: Path) -> No
     cfg = FixctlConfig(
         repo_root=tmp_path,
         project_name="demo",
-        tracker=TrackerConfig(provider="github", repo="o/r", close_issue_on_merge=False, close_t0_issue="fixed_on_main"),
+        tracker=TrackerConfig(
+            provider="github", repo="o/r", close_issue_on_merge=False, close_noncode_issue="fixed_on_main"
+        ),
         forge=ForgeConfig(
             provider="github",
             repo="o/r",
@@ -107,7 +104,6 @@ def test_config_validation_and_roundtrip_auto_merge_fields(tmp_path: Path) -> No
             auto_merge="github-auto",
             merge_method="rebase",
             delete_branch_on_merge=False,
-            auto_merge_max_tier="T2",
             auto_merge_require_ci=False,
         ),
     )
@@ -115,11 +111,11 @@ def test_config_validation_and_roundtrip_auto_merge_fields(tmp_path: Path) -> No
     (tmp_path / ".fixctl.toml").write_text(rendered, encoding="utf-8")
     loaded = load_config(tmp_path)
     assert loaded.tracker.close_issue_on_merge is False
-    assert loaded.tracker.close_t0_issue == "fixed_on_main"
+    assert loaded.tracker.close_noncode_issue == "fixed_on_main"
     assert loaded.forge.auto_merge == "github-auto"
     assert loaded.forge.merge_method == "rebase"
     assert loaded.forge.delete_branch_on_merge is False
-    assert loaded.forge.auto_merge_max_tier == "T2"
+    assert "auto_merge_max_tier" not in rendered
     assert loaded.forge.auto_merge_require_ci is False
 
     # Invalid enum values must fail loudly
@@ -197,7 +193,7 @@ def test_auto_merge_modes_and_circuit_breakers_end_to_end(python_bug_repo: Path)
 
 def test_auto_merge_circuit_breakers_block_high_tier_waiver_proof_gap_and_ci_fail(python_bug_repo: Path) -> None:
     repo = python_bug_repo
-    store = _run_to_verified(repo, "GH-905", auto_merge="merge", max_tier="T1")
+    store = _run_to_verified(repo, "GH-905", auto_merge="merge")
     cfg = load_config(repo)
 
     # Baseline T1 Fixed -> eligible
@@ -205,17 +201,14 @@ def test_auto_merge_circuit_breakers_block_high_tier_waiver_proof_gap_and_ci_fai
     ok, _ = evaluate_auto_merge_eligibility(store, st, compute_label(store, st), cfg)
     assert ok is True
 
-    # 1. Tier exceeds auto_merge_max_tier (T2 > T1) -> BLOCKED
+    # A recorded review requirement blocks automatic merge, even after approval.
     with store.transaction() as s:
-        s.tier = Tier.T2
-    st_t2 = store.read()
-    ok_t2, reason_t2 = evaluate_auto_merge_eligibility(store, st_t2, compute_label(store, st_t2), cfg)
-    assert ok_t2 is False
-    assert "exceeds" in reason_t2
-
-    # 2. Restored to T1, but `--allow-drift` used -> BLOCKED
+        s.review_reasons = ["migration"]
+    flagged = store.read()
+    allowed, reason = evaluate_auto_merge_eligibility(store, flagged, compute_label(store, flagged), cfg)
+    assert allowed is False and "migration" in reason
     with store.transaction() as s:
-        s.tier = Tier.T1
+        s.review_reasons.clear()
     st = store.read()
     ok_drift, reason_drift = evaluate_auto_merge_eligibility(
         store, st, compute_label(store, st), cfg, allow_drift=True
@@ -265,7 +258,7 @@ def test_t0_issue_auto_close_modes(python_bug_repo: Path) -> None:
     cfg_path.write_text(
         cfg_path.read_text(encoding="utf-8")
         .replace('provider = "github"', 'provider = "local"')
-        .replace('repo = ""\n\n[forge]', 'repo = ""\nclose_t0_issue = "fixed_on_main"\n\n[forge]'),
+        .replace('repo = ""\n\n[forge]', 'repo = ""\nclose_noncode_issue = "fixed_on_main"\n\n[forge]'),
         encoding="utf-8",
     )
 
@@ -288,12 +281,12 @@ def test_t0_issue_auto_close_modes(python_bug_repo: Path) -> None:
     with store.transaction() as st:
         st.conclusion = Verdict.BY_DESIGN
     st_bd = store.read()
-    assert evaluate_t0_issue_close(st_bd, cfg)[0] is False
+    assert evaluate_noncode_issue_close(st_bd, cfg)[0] is False
     cfg_all = FixctlConfig(
         repo_root=cfg.repo_root,
-        tracker=TrackerConfig(provider="local", close_t0_issue="all"),
+        tracker=TrackerConfig(provider="local", close_noncode_issue="all"),
     )
-    should_close, reason, _ = evaluate_t0_issue_close(st_bd, cfg_all)
+    should_close, reason, _ = evaluate_noncode_issue_close(st_bd, cfg_all)
     assert should_close is True
     assert reason == "not planned"
 

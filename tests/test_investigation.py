@@ -12,7 +12,7 @@ from fixctl.core.config import load_config
 from fixctl.core.context_pack import proof_summary
 from fixctl.core.engine import compute_next, run_done_gate
 from fixctl.core.label import compute_label
-from fixctl.core.models import Step, Tier
+from fixctl.core.models import Step
 from fixctl.core.scorecard import build_scorecard
 
 
@@ -21,7 +21,7 @@ def investigate(tmp_path, *, risk=False, options=""):
     args = ["--repo", str(repo)]
     if risk:
         with store.transaction() as st:
-            st.tier = Tier.T3
+            st.review_reasons = ["migration"]
     base = store.read().base_sha
     cite = dict(file="app/calc.py", line=2, sha=base)
     store.write_json(
@@ -301,3 +301,78 @@ def test_paired_reports_preserve_stops_and_missing_counters():
     assert dict(base="published", candidate="open", count=1) in summary["endpoints"]
     with pytest.raises(ValueError):
         compare(rows * 2)
+
+
+def test_automatic_risk_uses_actual_diff_without_tiers(tmp_path, capsys):
+    from fixctl.core.git_ops import run_git
+
+    args, store, cfg = investigate(tmp_path)
+    assert main([*args, "done", "GH-8", "investigate"]) == 0
+    wt = Path(store.read().worktree)
+    (wt / "app/calc.py").write_text("def add(price, tax): return price + tax\n")
+    assert run_git(wt, "commit", "-am", "billing change").code == 0
+    for command in ("related", "verify-tests"):
+        assert main([*args, command, "GH-8"]) == 0
+    assert not store.path("risk.json").exists()
+    assert main([*args, "lint", "GH-8", "fix"]) == 0
+    assert not store.path("risk.json").exists()
+    assert main([*args, "done", "GH-8", "fix"]) == 0
+    report = store.read_json("risk.json")
+    assert "money_billing" in report["risk_hits"] and "recommended_tier" not in report
+    assert main([*args, "verify", "GH-8"]) == 0
+    assert {task["kind"] for task in compute_next(store, cfg).parallel_tasks} == {"attack", "tests"}
+    capsys.readouterr()
+    for command in ("next", "summary", "status", "scorecard"):
+        assert main([*args, command, "GH-8", "--json"]) == 0
+        out = capsys.readouterr().out
+        assert "tier" not in out
+        if command != "next":
+            assert "money_billing" in out
+
+
+def test_previous_tickets_keep_permissions_and_conclusion(tmp_path):
+    from fixctl.core.gates import required_review_kinds
+    from fixctl.core.models import ReviewKind, Verdict
+    from fixctl.core.state import TicketState
+
+    (tmp_path / ".fixctl.toml").write_text(
+        '[tracker]\nclose_t0_issue="fixed_on_main"\n[forge]\nauto_merge_max_tier="T2"\n'
+    )
+    cfg = load_config(tmp_path)
+    assert cfg.tracker.close_noncode_issue == "fixed_on_main"
+    legacy = TicketState.from_dict(dict(ticket="GH-1", tier="T0", conclusion="by_design"))
+    assert legacy.conclusion == Verdict.BY_DESIGN
+    for tier in ("T2", "T3"):
+        state = TicketState.from_dict(dict(ticket="GH-1", tier=tier))
+        assert "tier" not in state.to_dict()
+        restored = TicketState.from_dict(state.to_dict())
+        assert required_review_kinds(cfg, restored) == (ReviewKind.ATTACK, ReviewKind.TESTS)
+
+
+def test_environment_change_invalidates_live_reports(tmp_path, capsys):
+    args, cfg, store = setup_proof(tmp_path, "fast")
+    assert main([*args, "verify", "GH-8"]) == 0
+    review = compute_next(store, cfg)
+    store.write_json(
+        Path(review.result_file).name,
+        dict(
+            review_id=review.review_id,
+            kind="combined",
+            head=store.read().head_sha,
+            verdict="approve",
+            findings=[],
+            evidence_digest=review.brief.split("evidence_digest=")[1][:64],
+        ),
+    )
+    assert run_done_gate(store, Step.REVIEW, cfg).passed
+    assert compute_label(store, store.read(), cfg).label == "Fixed"
+    config = cfg.repo_root / ".fixctl.toml"
+    config.write_text(config.read_text().replace("[verifier]", '[verifier]\nenvironment_id="replaced"'))
+    capsys.readouterr()
+    assert main([*args, "status", "GH-8", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["label"]["label"] != "Fixed"
+    assert main([*args, "summary", "GH-8", "--failed"]) == 0
+    assert "inputs changed" in capsys.readouterr().out
+    assert main([*args, "scorecard", "GH-8", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["ac_met"] == 0
+    assert main([*args, "publish", "GH-8"]) == 1

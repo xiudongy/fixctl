@@ -1,4 +1,4 @@
-"""Two-tier progressive verification backends: `worktree` (default) and `ephemeral` (containers/hooks)."""
+"""Verification backends: `worktree` (default) and `ephemeral` (containers/hooks)."""
 
 from __future__ import annotations
 

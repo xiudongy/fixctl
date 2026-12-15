@@ -19,7 +19,7 @@ from fixctl.core.acceptance import (
 )
 from fixctl.core.config import FixctlConfig
 from fixctl.core.git_ops import changed_files, current_head, is_dirty, is_test_file, run_git
-from fixctl.core.models import GateOutcome, RevisionTrack, Step, Tier
+from fixctl.core.models import GateOutcome, RevisionTrack, Step
 from fixctl.core.seals import seals_enforced, sha256_file, verify_file_seal
 from fixctl.core.state import TicketState, TicketStore
 
@@ -57,12 +57,16 @@ def input_digest(cfg: FixctlConfig, overlay: dict[str, bytes]) -> str:
 def requires_proof(state: TicketState) -> bool:
     """Code delivery and proof-bearing revisions require independently reviewed evidence."""
     track = (state.active_revision or {}).get("effective_track")
-    return state.tier != Tier.T0 and track not in (RevisionTrack.LITE, RevisionTrack.UNIT)
+    return state.conclusion is None and track not in (RevisionTrack.LITE, RevisionTrack.UNIT)
 
 
 def evidence_digest(store: TicketStore) -> str:
     path = store.path("verify.json")
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+
+
+def runner_matches(cfg: FixctlConfig, state: TicketState, record: dict[str, Any]) -> bool:
+    return record.get("input_digest") == input_digest(cfg, overlay_inputs(cfg, state))
 
 
 def verification_error(
@@ -81,7 +85,7 @@ def verification_error(
         or (not (base_only and reuse_base) and record.get("head_sha") != state.head_sha)
         or record.get("ac_digest") != ac_digest(items)
         or record.get("scripts_digest") != check_scripts_digest(store)
-        or record.get("input_digest") != input_digest(cfg, overlay_inputs(cfg, state))
+        or not runner_matches(cfg, state, record)
     ):
         return "verification inputs changed"
     for key in ("base",) if base_only else ("base", "fix"):

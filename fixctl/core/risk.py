@@ -1,15 +1,15 @@
-"""Language-agnostic diff risk analysis and automatic tier escalation (`T1 -> T2 -> T3`)."""
+"""Observable reasons for independent review."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from fixctl.core.config import FixctlConfig
 from fixctl.core.git_ops import changed_files, diff_numstat, diff_patch_lines, is_production_file
-from fixctl.core.models import TIER_RANK, Tier
+from fixctl.core.state import TicketState, TicketStore
 
 # Built-in language-agnostic risk patterns (matched against changed diff lines & paths)
 BUILTIN_RISK_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -75,7 +75,6 @@ class RiskReport:
     contract_files: tuple[str, ...] = ()
     migration_files: tuple[str, ...] = ()
     size_review_triggered: bool = False
-    recommended_tier: Tier = Tier.T1
     reasons: tuple[str, ...] = ()
 
     @property
@@ -83,23 +82,29 @@ class RiskReport:
         return self.prod_lines_added + self.prod_lines_deleted
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "base_sha": self.base_sha,
-            "head_sha": self.head_sha,
-            "changed_files": list(self.changed_files),
-            "prod_files": list(self.prod_files),
-            "test_files": list(self.test_files),
-            "prod_lines_added": self.prod_lines_added,
-            "prod_lines_deleted": self.prod_lines_deleted,
-            "prod_lines_changed": self.prod_lines_changed,
-            "affected_packages": list(self.affected_packages),
-            "risk_hits": self.risk_hits,
-            "contract_files": list(self.contract_files),
-            "migration_files": list(self.migration_files),
-            "size_review_triggered": self.size_review_triggered,
-            "recommended_tier": self.recommended_tier.value,
-            "reasons": list(self.reasons),
-        }
+        return {**asdict(self), "prod_lines_changed": self.prod_lines_changed}
+
+
+def ticket_risk(store: TicketStore, state: TicketState, cfg: FixctlConfig, head: str) -> RiskReport:
+    scope = store.read_json("scope.json")
+    siblings = sum(
+        1
+        for h in (scope.get("hits") or [])
+        if isinstance(h, dict) and h.get("label") == "same" and h.get("action") == "fix_here"
+    )
+    ac_data = store.read_json("ac.json")
+    injected = any(
+        isinstance(i, dict) and i.get("kind") == "defect" and i.get("injected")
+        for i in (ac_data.get("items") or [])
+    )
+    return analyze_risk(
+        Path(state.worktree),
+        state.base_sha,
+        head,
+        cfg,
+        injected_ac=injected,
+        sibling_sites=max(0, siblings - 1),
+    )
 
 
 def analyze_risk(
@@ -111,7 +116,7 @@ def analyze_risk(
     injected_ac: bool = False,
     sibling_sites: int = 0,
 ) -> RiskReport:
-    """Compute language-agnostic diff risk metrics and automatic tier escalation."""
+    """Compute language-agnostic diff risk signals."""
     files = changed_files(worktree, base_sha, head_sha)
     numstat = diff_numstat(worktree, base_sha, head_sha)
 
@@ -150,40 +155,30 @@ def analyze_risk(
         else:
             test_files.append(f)
 
-    tier = Tier.T1
     reasons: list[str] = []
-
-    def escalate(target: Tier, reason: str) -> None:
-        nonlocal tier
-        if TIER_RANK[target] > TIER_RANK[tier]:
-            tier = target
-        reasons.append(f"{target.value}: {reason}")
-
     size_triggered = (
         len(prod_files) > cfg.governance.size_review_files
         or (added_total + deleted_total) > cfg.governance.size_review_lines
     )
     if size_triggered:
-        escalate(
-            Tier.T2,
+        reasons.append(
             f"diff size ({len(prod_files)} prod files, {added_total + deleted_total} lines) exceeds threshold",
         )
     if risk_hits:
-        escalate(Tier.T2, f"risk patterns matched: {', '.join(sorted(risk_hits))}")
+        reasons.append(f"risk patterns matched: {', '.join(sorted(risk_hits))}")
     if contract_files:
-        escalate(Tier.T2, f"contract files modified: {', '.join(contract_files)}")
+        reasons.append(f"contract files modified: {', '.join(contract_files)}")
     if sibling_sites > 0:
-        escalate(Tier.T2, f"{sibling_sites} sibling defect site(s) in scope")
+        reasons.append(f"{sibling_sites} sibling defect site(s) in scope")
 
     if migration_files:
-        escalate(Tier.T3, f"schema/migration files modified: {', '.join(migration_files)}")
+        reasons.append(f"schema/migration files modified: {', '.join(migration_files)}")
     if len(affected_pkgs) >= 2:
-        escalate(
-            Tier.T3,
+        reasons.append(
             f"coordinated change across {len(affected_pkgs)} packages: {', '.join(sorted(affected_pkgs))}",
         )
     if injected_ac:
-        escalate(Tier.T3, "defect reproduction relies on an injected condition")
+        reasons.append("defect reproduction relies on an injected condition")
 
     return RiskReport(
         base_sha=base_sha,
@@ -198,6 +193,5 @@ def analyze_risk(
         contract_files=tuple(contract_files),
         migration_files=tuple(migration_files),
         size_review_triggered=size_triggered,
-        recommended_tier=tier,
         reasons=tuple(reasons),
     )

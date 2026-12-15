@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from fixctl.core.acceptance import AcRow, adjudicate, load_acs
-from fixctl.core.models import RevisionTrack, Step, Tier, Verdict
+from fixctl.core.config import FixctlConfig
+from fixctl.core.evidence import requires_proof, runner_matches
+from fixctl.core.models import RevisionTrack, Step, Verdict
 from fixctl.core.state import TicketState, TicketStore
 
-T0_LABELS: dict[Verdict, str] = {
+CONCLUSION_LABELS: dict[Verdict, str] = {
     Verdict.BY_DESIGN: "Not a defect: works as designed",
     Verdict.CONFIG_OR_DATA: "Not a code defect: configuration or data",
     Verdict.FIXED_ON_MAIN: "Already fixed on main",
@@ -27,7 +30,6 @@ def item_hash_id(prefix: str, text: str) -> str:
 @dataclass(frozen=True)
 class LabelReport:
     label: str
-    tier: Tier
     criteria: dict[str, bool]
     ac_rows: tuple[AcRow, ...] = ()
     not_verified: dict[str, str] = field(default_factory=dict)  # NV-xxxx -> text
@@ -39,7 +41,6 @@ class LabelReport:
     def to_dict(self) -> dict[str, Any]:
         return {
             "label": self.label,
-            "tier": self.tier.value,
             "criteria": self.criteria,
             "not_verified": self.not_verified,
             "open_points": self.open_points,
@@ -73,11 +74,11 @@ def _revision_for_head(state: TicketState, head: str) -> dict[str, Any] | None:
     return None
 
 
-def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
+def compute_label(store: TicketStore, state: TicketState, cfg: FixctlConfig | None = None) -> LabelReport:
     """Compute the honest completion label strictly from gate records and verification files."""
-    if state.tier == Tier.T0:
-        label = T0_LABELS.get(state.conclusion or Verdict.BY_DESIGN, "No code change")
-        return LabelReport(label=label, tier=Tier.T0, criteria={})
+    if state.conclusion is not None:
+        label = CONCLUSION_LABELS[state.conclusion]
+        return LabelReport(label=label, criteria={})
 
     acs, _ = load_acs(store)
     verify = store.read_json("verify.json")
@@ -101,7 +102,16 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
         )
     )
     verify_record = verify if verify_valid else {}
-    rows = adjudicate(store, state, acs, verify_record)
+    # Archived scorecards have no live worktree. For live reports check the same runner as publish.
+    changed = bool(
+        cfg
+        and verify_record.get("input_digest")
+        and requires_proof(state)
+        and state.worktree
+        and Path(state.worktree).is_dir()
+        and not runner_matches(cfg, state, verify_record)
+    )
+    rows = adjudicate(store, state, acs, verify_record, inputs_changed=changed)
 
     active_defects = [r for r in rows if r.ac.kind == "defect" and not r.ac.withdrawn]
 
@@ -197,7 +207,6 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
 
     return LabelReport(
         label=label,
-        tier=state.tier,
         criteria=criteria,
         ac_rows=tuple(rows),
         not_verified=not_verified,

@@ -406,10 +406,15 @@ def evaluate_rows(
 
 
 def adjudicate(
-    store: TicketStore, state: TicketState, items: list[AcItem], proof: dict[str, Any]
+    store: TicketStore,
+    state: TicketState,
+    items: list[AcItem],
+    proof: dict[str, Any],
+    *,
+    inputs_changed: bool = False,
 ) -> list[AcRow]:
     sides = {s: value if isinstance(value := proof.get(s), dict) else {} for s in ("base", "fix")}
-    errors = []
+    errors = ["verification inputs changed"] if inputs_changed else []
     for side, record in sides.items():
         if ("log_sha256" in record or ("input_digest" in proof and record)) and not valid_log(store, record):
             errors.append(f"{side}: missing or changed log")

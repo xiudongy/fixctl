@@ -1,7 +1,7 @@
 # `fixctl` MVP Specification (v1.0)
 
 > **A deterministic, language-agnostic Production Bugfix Control Plane for Coding Agents.**
-> Agents do judgment. `fixctl` enforces the state machine, evidence contracts, risk tiering, adversarial gates, and human authority boundaries.
+> Agents do judgment. `fixctl` enforces the state machine, evidence contracts, review triggers, adversarial gates, and human authority boundaries.
 
 ---
 
@@ -25,7 +25,7 @@
 
 1. **Deterministic Order**: Only `fixctl` writes `state.json` and decides the next step (`fixctl next`) or passes a gate (`fixctl done`). Agents never skip steps or self-declare completion.
 2. **Same-Script Evidence (`base` vs `fix`)**: Acceptance Criteria (`ac.json`) freeze after `repro`. The exact same reproduction & guard checks must produce `RED` (reproducing the defect) on locked `base` and `GREEN` on `fix`.
-3. **Objective Risk Escalation**: Verification tier (`T0`–`T3`) is computed automatically from diff size, language-agnostic risk patterns, contract changes, and package impact — independent of issue priority.
+3. **Review depth** follows the actual diff and recorded reproduction conditions.
 4. **Independent Blind Review + Agent Seals**: Reviewers never receive the fixer's rationalization. When hooks are active (`FIXCTL_AGENT_SEALS=1`), `SubagentStop` records cryptographic SHA-256 seals of review files and fixer Git HEADs; any post-hoc tampering fails the gate.
 5. **Honest Epistemic Labels & Human Authority**: Final verdict labels (`Fixed`, `Partly fixed`, `Unit verified`, `Fixed under injected condition`, `Not proven`) are computed solely from gate & verifier records — never LLM prose. Only verified humans may `waive`, `decide`, or `accept` gaps.
 6. **Zero-Pollution Isolation**: All code changes happen inside dedicated `git worktree` checkouts (never touching the user's primary working tree). Ephemeral verification environments tear down cleanly after each run.
@@ -36,25 +36,17 @@
 
 ### 3.1 Scheduling
 
-Ordinary T1 gets one independent `combined` review covering code and tests. T2, T3 and escalated reviews split into `attack` and `tests`. A risky plan triggers independent review before edits.
+An ordinary change gets one independent `combined` review covering code and tests. Changes with review triggers and rework split into `attack` and `tests`. A risky plan triggers independent review before edits.
 
 Worktree checks normally run before review. Browser and ephemeral checks run after review. A maintainer can override the cost estimate with `[verifier].cost` (`fast` or `expensive`). Check the selected order with `fixctl doctor --json`. A different order never reduces the required proof level.
 
 The runtime can activate seals via `FIXCTL_AGENT_SEALS=1`. Set `require_seals = true` under `[governance]` to enforce them independently of the environment. Configure a runtime that records seals first.
 
-### 3.2 Ticket Verification Tiers (`T0`–`T3`)
+### 3.2 Review requirements
 
-| Tier | Meaning | Required Steps |
-| --- | --- | --- |
-| **T0** | Non-code conclusion | Duplicate and wontfix require intake and publish. Other conclusions also require repro and conclusion review. |
-| **T1** | Local low-risk code fix | Frozen repro, diagnosis, scope, fix, verification, combined review, evidence and publication |
-| **T2** | Elevated risk (risk pattern hit, contract/API/schema touch, diff size threshold exceeded, or sibling defect fixed) | Adds caller/related impact checks, mandatory split blind review (`attack` + `tests`) |
-| **T3** | High-impact change such as migration or coordinated changes across packages | Plan review, guards, split review and independently reviewed verification |
-
-### 3.3 Auto-Escalation Rules (Language-Agnostic)
-Evaluated after `diagnose`, `scope`, and every new `fix` HEAD:
-- **→ T2**: Production diff `> 2 files` or `> 50 changed lines`; OR diff matches built-in/custom risk patterns (`auth_permission`, `money_billing`, `destructive_delete`, `concurrency_lock`, `sql_query_mutation`, `external_network`, `regex_recursion`, `time_timezone`, `state_transition`); OR touches contract files (`openapi*`, `*.proto`, `*.graphql`, `schema.*`, `types.*`); OR fixes sibling defects across multiple sites.
-- **→ T3**: Touches migration files (`migrations/`, `alembic/`, `flyway/`, `liquibase/`, `prisma/migrations/`, `*.sql` schema); OR coordinates production edits across `≥ 2` monorepo packages; OR any defect AC uses an `injected` condition.
+Non-code conclusions use the verdict directly. Duplicate and wontfix require intake and publish.
+Other conclusions require repro and independent conclusion review. Code changes follow the
+[review and evidence rules](ADAPTIVE-DELIVERY.md#scheduling).
 
 ---
 
@@ -65,7 +57,7 @@ Evaluated after `diagnose`, `scope`, and every new `fix` HEAD:
 3. The Builder traces the first incorrect decision to `src/billing/pricing.ts:42` on the locked base. It records the citation in `diagnosis.json` and checks for sibling defects in `scope.json`. Billing risk triggers independent plan review.
 4. The Builder or assigned Fixer commits the patch and regression tests. The Agent runs `risk`, `related` and `verify-tests` on that commit.
 5. With the default worktree, `verify` runs the frozen script on both sides. AC-1 must change from fail to pass. AC-2 must stay green.
-6. For this T2 change, independent `attack` and `tests` reviewers inspect the complete diff. The tests reviewer checks the original RED, coverage and logs. Without a matching evidence digest, `next` schedules a fresh evidence review. A new commit needs fresh checks.
+6. For this change, independent `attack` and `tests` reviewers inspect the complete diff. The tests reviewer checks the original RED, coverage and logs. Without a matching evidence digest, `next` schedules a fresh evidence review. A new commit needs fresh checks.
 7. Publish after verifying current evidence identity, drift and privacy. Record the actual outcome.
 
 ### 4.1 Post-Publish Incremental Revision (`fixctl revise`)
@@ -159,7 +151,7 @@ Developers invoke the bundled **`/fixctl` Skill** inside Claude Code, Codex, or 
 | `fixctl done <ticket> <step>` | Execute step gate checks for agent-authored steps (`repro`, `diagnose`, `scope`, `fix`, `review`); idempotent for auto-gated steps (`intake`, `verify`, `publish`) |
 | `fixctl status <ticket> [--json]` | Show classification, step progress, active revision, seals, and completion label preview |
 | `fixctl verify <ticket> [--side base\|fix\|both]` | Run frozen `ac.json` checks & regression tests on `base` and/or `fix`, recording `verify.json` and **auto-passing** the `verify` gate when `--side both` and prerequisites are met |
-| `fixctl risk <ticket>` | Compute diff stats, risk pattern hits, contract/migration flags, and tier escalation inputs (`risk.json`) |
+| `fixctl risk <ticket>` | Compute diff stats, risk pattern hits, contract/migration flags, and review reasons (`risk.json`) |
 | `fixctl related <ticket> [--fresh]` | Discover and execute related tests (Ring 1 diff → Ring 2 `rg` references → Ring 3 native command) |
 | `fixctl scan <ticket> --pattern <regex>` | Run language-agnostic same-defect scan across repo/packages (`scan.json`) |
 | `fixctl revise <ticket> --source review\|ci\|qa --summary <text> [--track lite\|unit\|proof\|full]` | Open incremental post-publish revision with objective diff floor enforcement |
@@ -179,8 +171,8 @@ Developers invoke the bundled **`/fixctl` Skill** inside Claude Code, Codex, or 
 ## 8. Epistemic Verdict Labels (Deterministic)
 
 Computed strictly from gate records (`verify.json`, `related.json`, `ci.json`, `review-*.json`, `scope.json`):
-- **T0**: Explicit non-code conclusion (`Not a defect: works as designed`, `Already fixed on main`, `Not a code defect: configuration or data`, `Duplicate`, `Won't fix`).
-- **T1–T3**:
+- **Non-code**: Explicit non-code conclusion (`Not a defect: works as designed`, `Already fixed on main`, `Not a code defect: configuration or data`, `Duplicate`, `Won't fix`).
+- **Code changes**:
   - `Fixed`: All 5 criteria met (`base` RED & `fix` GREEN on same checks, all ACs expected, related/CI green, scope & review settled, zero unaccepted gaps/waivers).
   - `Unit verified`: All unit/integration checks pass, but defect AC requires UI/E2E level not exercised.
   - `Fixed under injected condition`: All checks pass, but a defect AC required an injected precondition.
@@ -195,4 +187,4 @@ Computed strictly from gate records (`verify.json`, `related.json`, `ci.json`, `
 2. **Full quality gates**: `ruff check`, `ruff format --check`, `pyright` (strict/standard) all **0 errors**.
 3. **Adversarial contract test suite**: Automated tests proving every invariant (tampered review file rejected by seal, fixer-less commit rejected, agent calling `waive`/`accept`/`decide` blocked by hook, `git push --force` / `gh pr merge` blocked by hook, `ac.json` mutation after freeze rejected, base drift reopens diagnosis/scope, privacy scanner catches known token formats & `.env` values without false positives on commit SHAs, `revise` hard/soft floors cannot be bypassed).
 4. **Real multi-stack end-to-end verification**: Automated E2E tests exercising real Git repositories with `worktree` isolation across Python, TypeScript, Go, Java, and Monorepo layouts, plus `ephemeral` lifecycle teardown verification.
-5. **Skill Contract Verification**: Automated test guaranteeing every CLI command, flag, stop reason, and tier referenced in `SKILL.md` / `steps/*.md` matches the live CLI & engine.
+5. **Skill Contract Verification**: Automated test guaranteeing every CLI command, flag, stop reason, and role referenced in `SKILL.md` / `steps/*.md` matches the live CLI & engine.

@@ -7,7 +7,7 @@ from fixctl.adapters.tracker import get_forge, resolve_gh_env
 from fixctl.core.config import FixctlConfig
 from fixctl.core.evidence import evidence_digest, proof_error
 from fixctl.core.git_ops import changed_files, check_branch_drift, is_ancestor, run_git
-from fixctl.core.models import Step, StopReason, Tier
+from fixctl.core.models import Step, StopReason
 from fixctl.core.render import render_partial_draft
 from fixctl.core.scorecard import save_scorecard
 from fixctl.core.seals import seals_enforced, verify_head_seal
@@ -21,7 +21,7 @@ def review_draft(store: TicketStore, cfg: FixctlConfig, *, dry_run: bool) -> dic
         reason = (state.stopped or {}).get("reason")
         if reason not in (StopReason.ARCHITECTURE_CHOICE, StopReason.PRODUCT_QUESTION):
             raise ValueError("Partial drafts require an architecture_choice or product_question STOP")
-        if state.tier == Tier.T0 or state.active_revision or store.path("published.json").exists():
+        if state.conclusion is not None or state.active_revision or store.path("published.json").exists():
             raise ValueError("Only an unpublished code ticket can request a partial draft")
         wt = Path(state.worktree)
         branch = state.branch

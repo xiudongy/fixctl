@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from fixctl.core.config import FixctlConfig
 from fixctl.core.label import compute_label
 from fixctl.core.performance import timings, token_usage
 from fixctl.core.state import TicketState, TicketStore, utc_now
@@ -38,9 +39,11 @@ def save_scorecard(store: TicketStore) -> None:
         store.write_json("scorecard.json", build_scorecard(store))
 
 
-def build_scorecard(store: TicketStore, *, timeline: bool = False) -> dict[str, Any]:
+def build_scorecard(
+    store: TicketStore, *, timeline: bool = False, cfg: FixctlConfig | None = None
+) -> dict[str, Any]:
     state = store.read()
-    label_report = compute_label(store, state)
+    label_report = compute_label(store, state, cfg)
 
     created = _parse_iso(state.created_at)
     ended = (
@@ -120,8 +123,8 @@ def build_scorecard(store: TicketStore, *, timeline: bool = False) -> dict[str, 
         **({"events": intervals, "pauses": state.facts.get("pauses", [])} if timeline else {}),
         "ac_total": sum(not row.ac.withdrawn for row in label_report.ac_rows),
         "ac_met": sum(row.met and not row.ac.withdrawn for row in label_report.ac_rows),
+        "review_reasons": state.review_reasons,
         "human_decisions": len(state.decisions) + len(state.acceptances) + len(state.waivers),
-        "tier": state.tier.value,
         "conclusion": state.conclusion.value if state.conclusion else None,
         "label": label_report.label,
         "stopped_reason": state.stopped.get("reason") if state.stopped else None,
@@ -158,7 +161,7 @@ def build_scorecard(store: TicketStore, *, timeline: bool = False) -> dict[str, 
 
 
 def aggregate_scorecards(
-    tickets_root: Path, *, last: int | None = None, timeline: bool = False
+    tickets_root: Path, *, last: int | None = None, timeline: bool = False, cfg: FixctlConfig | None = None
 ) -> list[dict[str, Any]]:
     # The cache is an export for external readers. Evidence can change without a state write.
     if not tickets_root.is_dir():
@@ -172,7 +175,7 @@ def aggregate_scorecards(
         if last <= 0:
             raise ValueError("--last must be positive")
         stores = sorted(stores, key=lambda st: st.read().created_at, reverse=True)[:last]
-    return [build_scorecard(st, timeline=timeline) for st in stores]
+    return [build_scorecard(st, timeline=timeline, cfg=cfg) for st in stores]
 
 
 def cohorts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -180,7 +183,7 @@ def cohorts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     from math import ceil
     from statistics import median
 
-    keys = ("tier", "verifier", "cost")
+    keys = ("verifier", "cost")
     groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for row in rows:
         key = tuple(row.get(k) or "unknown" for k in keys)

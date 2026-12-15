@@ -53,16 +53,16 @@ from fixctl.core.git_ops import (
 from fixctl.core.harvest import aggregate_harvests, collect_harvest, method_hints, promote_checklists
 from fixctl.core.hook import run_hook_from_stdin
 from fixctl.core.label import compute_label
-from fixctl.core.models import RevisionSource, RevisionTrack, Step, StopReason, Tier, Verdict
+from fixctl.core.models import RevisionSource, RevisionTrack, Step, StopReason, Verdict
 from fixctl.core.performance import import_usage, measure
 from fixctl.core.publish import (
     evaluate_auto_merge_eligibility,
-    evaluate_t0_issue_close,
+    evaluate_noncode_issue_close,
     wait_for_ci,
 )
 from fixctl.core.related import run_related_tests
 from fixctl.core.render import PrivacyBlockedError, render_ticket_outputs
-from fixctl.core.risk import analyze_risk
+from fixctl.core.risk import ticket_risk
 from fixctl.core.scan import run_pattern_scan
 from fixctl.core.scorecard import aggregate_scorecards, build_scorecard, cohorts, save_scorecard
 from fixctl.core.seals import seals_enforced, sha256_file
@@ -166,7 +166,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
     head_sha = ""
     setup_ran = False
     duplicate_prs: list[dict[str, Any]] = []
-    if not args.t0:
+    if not args.conclusion:
         branch = args.branch or f"fix/{tid.lower()}"
         if not args.offline and cfg.forge.provider != "local":
             forge = get_forge(cfg)
@@ -212,9 +212,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         state.head_sha = head_sha
         state.branch = branch
         state.worktree = wt_str
-        if args.t0:
-            state.tier = Tier.T0
-            state.conclusion = Verdict(args.t0)
+        state.conclusion = Verdict(args.conclusion) if args.conclusion else None
 
     preflight = {
         "ticket": tid,
@@ -249,7 +247,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
             print(f"  branch:   {branch}")
             print(f"  worktree: {wt_str}")
         else:
-            print(f"  tier:     T0 ({args.t0})")
+            print(f"  conclusion: {args.conclusion}")
         print(f"  dir:      {store.dir}")
         for pr in duplicate_prs[:5]:
             print(
@@ -264,12 +262,11 @@ def _cmd_intake(args: argparse.Namespace) -> int:
 def _cmd_classify(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
-    verdict = Verdict(args.t0)
+    verdict = Verdict(args.conclusion)
     with store.transaction() as state:
-        state.tier = Tier.T0
         state.conclusion = verdict
         state.clear_stop()
-    print(f"CLASSIFIED {store.ticket}: T0 ({verdict.value})")
+    print(f"CLASSIFIED {store.ticket}: {verdict.value}")
     return 0
 
 
@@ -319,17 +316,17 @@ def _cmd_summary(args: argparse.Namespace) -> int:
         rec = store.read_json("verify.json")
         digest["proof_head"] = rec.get("head_sha")
         digest["proof_base"] = rec.get("base_sha")
-        digest["observations"] = proof_summary(store, ac=args.ac, failed=args.failed)
+        digest["observations"] = proof_summary(store, ac=args.ac, failed=args.failed, cfg=cfg)
     if args.json:
         _out_json(digest)
     else:
-        print(
-            f"SUMMARY {digest['ticket']} ({digest['tier']}) base={digest['base_sha']} head={digest['head_sha'] or '-'}"
-        )
+        print(f"SUMMARY {digest['ticket']} base={digest['base_sha']} head={digest['head_sha'] or '-'}")
         print(
             f"  passed={','.join(digest['passed_steps']) or '-'} | "
             f"scope={digest['scope_bytes']}/{digest['scope_limit_bytes']}B"
         )
+        for reason in state.review_reasons:
+            print(f"  Review required: {reason}")
         if "observations" in digest:
             print(f"  verify.json base={digest['proof_base']} head={digest['proof_head']}")
             for row in digest["observations"]:
@@ -366,13 +363,12 @@ def _cmd_status(args: argparse.Namespace) -> int:
         print(f"error: ticket {store.ticket} not found", file=sys.stderr)
         return 1
     state = store.read()
-    label = compute_label(store, state)
+    label = compute_label(store, state, cfg)
     payload = {
         "ticket": state.ticket,
         "title": state.title,
         "classification": {
-            "tier": state.tier.value,
-            "verification_tier": None if state.tier == Tier.T0 else state.tier.value,
+            "review_reasons": state.review_reasons,
             "conclusion": state.conclusion.value if state.conclusion else None,
         },
         "base_sha": state.base_sha,
@@ -388,7 +384,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
         _out_json(payload)
     else:
         print(f"Ticket:   {state.ticket} — {state.title}")
-        print(f"Tier:     {state.tier.value}" + (f" ({state.conclusion.value})" if state.conclusion else ""))
+        for reason in state.review_reasons:
+            print(f"Review required: {reason}")
         print(f"Verdict:  {label.label}")
         print(f"Base:     {state.base_sha[:12]}  Head: {state.head_sha[:12] if state.head_sha else '-'}")
         if state.branch:
@@ -473,31 +470,13 @@ def _verify(args: argparse.Namespace, store: TicketStore, cfg: FixctlConfig) -> 
 def _cmd_risk(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
-    state = store.read()
-    wt = Path(state.worktree)
-    head = current_head(wt)
-    if head != state.head_sha:
-        with store.transaction() as st:
-            st.head_sha = head
-    scope = store.read_json("scope.json")
-    siblings = sum(
-        1
-        for h in (scope.get("hits") or [])
-        if isinstance(h, dict) and h.get("label") == "same" and h.get("action") == "fix_here"
-    )
-    ac_data = store.read_json("ac.json")
-    injected = any(
-        isinstance(i, dict) and i.get("kind") == "defect" and i.get("injected")
-        for i in (ac_data.get("items") or [])
-    )
-    report = analyze_risk(
-        wt, state.base_sha, head, cfg, injected_ac=injected, sibling_sites=max(0, siblings - 1)
-    )
+    state = _synced_state(store)
+    report = ticket_risk(store, state, cfg, state.head_sha)
     store.write_json("risk.json", report.to_dict())
     if args.json:
         _out_json(report.to_dict())
     else:
-        print(f"RISK: {store.ticket} -> recommended tier {report.recommended_tier.value}")
+        print(f"RISK: {store.ticket} ({len(report.reasons)} review triggers)")
         print(
             f"  prod diff: {len(report.prod_files)} file(s), "
             f"+{report.prod_lines_added}/-{report.prod_lines_deleted} lines"
@@ -920,11 +899,11 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         if error := publication_error(store, state, cfg):
             print(f"error: {error}. Run fixctl next {state.ticket}", file=sys.stderr)
             return 1
-        if state.tier != Tier.T0 and (not state.head_sha or state.head_sha == state.base_sha):
+        if state.conclusion is None and (not state.head_sha or state.head_sha == state.base_sha):
             print("error: cannot publish code fix with no commit beyond base_sha", file=sys.stderr)
             return 1
         if (
-            state.tier != Tier.T0
+            state.conclusion is None
             and cfg.governance.drift_check
             and not getattr(args, "allow_drift", False)
             and state.worktree
@@ -981,8 +960,8 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     issue_close_reason = ""
     no_auto_merge = bool(getattr(args, "no_auto_merge", False))
 
-    if state.tier != Tier.T0:
-        report = compute_label(store, state)
+    if state.conclusion is None:
+        report = compute_label(store, state, cfg)
         eligible, eligibility_detail = evaluate_auto_merge_eligibility(
             store,
             state,
@@ -1088,15 +1067,15 @@ def _cmd_publish(args: argparse.Namespace) -> int:
 
     receipt = tracker.post_comment(state.issue_ref or state.ticket, issue_comment)
 
-    if state.tier == Tier.T0:
-        should_close, t0_reason, t0_detail = evaluate_t0_issue_close(
+    if state.conclusion is not None:
+        should_close, close_reason, close_detail = evaluate_noncode_issue_close(
             state, cfg, no_auto_merge=no_auto_merge
         )
-        merge_detail = t0_detail
+        merge_detail = close_detail
         if should_close:
-            tracker.close_issue(state.issue_ref or state.ticket, reason=t0_reason)
+            tracker.close_issue(state.issue_ref or state.ticket, reason=close_reason)
             issue_closed = True
-            issue_close_reason = t0_reason
+            issue_close_reason = close_reason
 
     published = {
         "ticket": state.ticket,
@@ -1164,7 +1143,7 @@ def _cmd_usage(args: argparse.Namespace) -> int:
 def _cmd_scorecard(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     if args.all:
-        rows = aggregate_scorecards(cfg.tickets_root, last=args.last, timeline=args.timeline)
+        rows = aggregate_scorecards(cfg.tickets_root, last=args.last, timeline=args.timeline, cfg=cfg)
         if args.cohorts:
             _out_json(cohorts(rows))
         elif args.json or args.timeline:
@@ -1172,7 +1151,7 @@ def _cmd_scorecard(args: argparse.Namespace) -> int:
         else:
             for r in rows:
                 print(
-                    f"{r['ticket']:10s}  tier={r['tier']:2s}  label={r['label']:24s}  "
+                    f"{r['ticket']:10s}  label={r['label']:24s}  "
                     f"fails={r['failed_gate_count']}  rework={r['rework_count']}  sec={r['elapsed_seconds']}"
                 )
         return 0
@@ -1181,7 +1160,7 @@ def _cmd_scorecard(args: argparse.Namespace) -> int:
         return 2
     if args.last is not None or args.cohorts:
         raise ValueError("--last and --cohorts require --all")
-    card = build_scorecard(_store(cfg, args.ticket), timeline=args.timeline)
+    card = build_scorecard(_store(cfg, args.ticket), timeline=args.timeline, cfg=cfg)
     _out_json(card)
     return 0
 
@@ -1237,9 +1216,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "tracker": cfg.tracker.provider,
         "forge": cfg.forge.provider,
         "auto_merge": cfg.forge.auto_merge,
-        "auto_merge_max_tier": cfg.forge.auto_merge_max_tier,
         "close_issue_on_merge": cfg.tracker.close_issue_on_merge,
-        "close_t0_issue": cfg.tracker.close_t0_issue,
+        "close_noncode_issue": cfg.tracker.close_noncode_issue,
         "verifier_mode": cfg.verifier.mode,
         "workflow": "adaptive",
         "verification_order": "verify_first" if cfg.verifier.verify_first else "review_first",
@@ -1370,14 +1348,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail intake if an open PR already exists for this issue or branch",
     )
-    p_in.add_argument(
-        "--t0", choices=[v.value for v in Verdict], default=None, help="Classify as T0 non-code conclusion"
-    )
     p_in.add_argument("--json", action="store_true")
     p_in.set_defaults(func=_cmd_intake)
 
-    p_cls = ticket_command("classify", _cmd_classify, "Record a T0 conclusion", json_output=False)
-    p_cls.add_argument("--t0", choices=[v.value for v in Verdict], required=True)
+    p_cls = ticket_command("classify", _cmd_classify, "Record a non-code conclusion", json_output=False)
+    for command in (p_in, p_cls):
+        verdict = command.add_mutually_exclusive_group(required=command is p_cls)
+        verdict.add_argument("--conclusion", choices=list(Verdict), help="Record a non-code conclusion")
+        verdict.add_argument("--t0", dest="conclusion", choices=list(Verdict), help=argparse.SUPPRESS)
 
     ticket_command("next", _cmd_next, "Print the next deterministic step, actor, and brief")
 
@@ -1397,7 +1375,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--fresh", action="store_true", help="Bypass proof reuse")
     p_ver.add_argument("--side", choices=["base", "fix", "both"], default="both")
 
-    ticket_command("risk", _cmd_risk, "Analyze diff risk patterns and automatic tier escalation")
+    ticket_command("risk", _cmd_risk, "Explain why a diff needs independent reviews")
 
     p_rel = ticket_command("related", _cmd_related, "Compare related tests on head and base")
     p_rel.add_argument("--fresh", action="store_true")
@@ -1496,7 +1474,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument(
         "--no-auto-merge",
         action="store_true",
-        help="Override forge.auto_merge / tracker.close_t0_issue for this publish",
+        help="Override forge.auto_merge / tracker.close_noncode_issue for this publish",
     )
 
     p_har = sub.add_parser("harvest", help="Collect or aggregate reusable facts, shapes, and gaps")
@@ -1518,7 +1496,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument(
         "--cohorts",
         action="store_true",
-        help="Compare completed and unfinished tickets by tier, verifier and cost",
+        help="Compare completed and unfinished tickets by verifier and cost",
     )
     p_sc.set_defaults(func=_cmd_scorecard)
 
