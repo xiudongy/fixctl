@@ -19,21 +19,6 @@ from fixctl.store import Record, Ticket, digest, git, read, require, settings, s
 LEVEL = {"unit": 1, "job": 1, "integration": 2, "api": 2, "ui": 3, "e2e": 3}
 
 
-def check_investigation(repro: Path, folder: Path) -> None:
-    # Experiments can precede a diagnosis. Only a complete handoff earns RED.
-    spec = read(repro / "ac.json")
-    answers = spec.get("investigation", {})
-    missing = [
-        k
-        for k in ("what", "where", "why", "proof")
-        if not isinstance(answers, dict) or not isinstance(answers.get(k), str) or not answers[k].strip()
-    ]
-    require(
-        not missing,
-        f"Investigator must answer {', '.join(missing)} in ac.json investigation. Base observations are in {folder}",
-    )
-
-
 def criteria(repro: Path) -> dict[str, Record]:
     spec = read(repro / "ac.json")
     items = spec["items"]
@@ -161,7 +146,7 @@ def checks(cfg: Record, repro: Path) -> list[tuple[str, str]]:
     if (repro / "tests.sh").is_file():
         commands.append((".", 'bash "$FIXCTL_REPRO/tests.sh"'))
     require(commands, "Set test_command or supply artifacts/repro/tests.sh")
-    return commands
+    return list(dict.fromkeys(commands))
 
 
 def measure(t: Ticket, commit: str, side: str, cfg: Record) -> Record:
@@ -273,9 +258,7 @@ def verify(t: Ticket, rerun: bool = False) -> None:
         if side == "fix" or t.load("evidence"):
             t.pin("evidence", proof)
         proof[side] = measure(t, commit, side, cfg)
-        if side == "base":
-            check_investigation(t.artifacts / "repro", t.artifacts / proof[side]["run"])
-        else:
+        if side == "fix":
             require(
                 subjects(proof["base"]) == subjects(proof["fix"]),
                 "UI comparisons need matching criteria, roles and scenarios on both sides",

@@ -192,6 +192,12 @@ class Ticket:
     def uploader(self) -> str:
         return git(self.root, "config", "--local", "--default", "", "--get", "fixctl.imageUploader")
 
+    def github_issue(self, repo: str) -> Record:
+        fields = "title,body,url,number"
+        source = json.loads(run(self.root, "gh", "issue", "view", self.id, "--repo", repo, "--json", fields))
+        require(str(source["number"]) == self.id, "Wrong issue")
+        return source
+
     def start(self, ref: str, offline: bool, title: str, refresh: bool) -> None:
         cfg = settings(self.root)
         issue = self.load("issue")
@@ -227,20 +233,7 @@ class Ticket:
                     section.get("provider", "github") == "github" and section.get("repo", repo) in (repo, ""),
                     "Configured repository differs from origin",
                 )
-            source = json.loads(
-                run(
-                    self.root,
-                    "gh",
-                    "issue",
-                    "view",
-                    self.id,
-                    "--repo",
-                    repo,
-                    "--json",
-                    "title,body,url,number",
-                )
-            )
-            require(str(source["number"]) == self.id, "Wrong issue")
+            source = self.github_issue(repo)
             git(self.root, "fetch", "origin", branch)
             base = git(self.root, "rev-parse", "FETCH_HEAD")
         if issue:

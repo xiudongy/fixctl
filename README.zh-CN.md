@@ -28,7 +28,9 @@ fixctl init --runtime codex
 
 ## 调查与截图对比
 
-Investigator 自主阅读代码、准备本地环境、做实验和复现。向 Fixer 交接时，在 `ac.json` 中说明 **What、Where、Why、Proof**，即实际现象、代码位置、原因和可重复的证据。Fixer 修复根因并补回归测试。Reviewer 独立寻找反例，核实修复和证据。
+Investigator 自主阅读代码、准备本地环境、做实验和复现。向 Fixer 交接时，用代码和实测证据说明 **What、Where、Why、Proof**，即实际现象、代码位置、原因和可重复的证据。Fixer 修复根因并补回归测试。Reviewer 独立寻找反例，核实四问和修复。四问无需在 `ac.json` 中逐项填表。无法复现时，说明试过什么、观察到什么、还缺什么。
+
+同一目录里完全相同的测试命令只运行一次。Issue 标题首尾空白、正文首尾空行和换行格式变化可以沿用证据。主干快进且文件内容不变，或仅新增、修改与补丁不重叠的普通 Markdown 文档时，也可以沿用证据。[适用范围](docs/TECH-DESIGN.md#when-to-refresh)限根目录的 `README.md` 和 `docs/` 下的 `.md` 文件，排除 `AGENTS.md`。若文档参与构建或执行，先整合主干并用 `start --refresh` 重新验证。
 
 UI 工单按 AC 配对截图。Reviewer 逐对查看，并用 `share` 或 `private` 标记。默认只在本地保存。需要把对比图放进 PR 时，在 `start` 前[配置可信的图片上传程序](docs/TECH-DESIGN.md#ui-comparisons)，然后在审查通过后执行以下命令。
 
