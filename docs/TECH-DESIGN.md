@@ -17,7 +17,7 @@ The final condition takes precedence over another publication. A dirty worktree,
 
 An Investigator owns the four answers. The agent chooses how to get there, including reading callers and issue comments, setting up local services, testing hypotheses and reproducing on the pinned base. Use `artifacts/scratch/` for experiments. Put final inputs in `artifacts/repro/`. Keep the primary checkout and production code unchanged.
 
-You may run the base probe with incomplete answers. A measured failure then leaves logs for investigation, reports the missing answers and withholds RED credit. Fill in `investigation` and run the same command again. A successful handoff freezes the four answers with the probe. The CLI checks presence and evidence integrity. The reviewer independently checks the causal claim and tries counterexamples. The fixer changes the cause and adds regression coverage.
+Hand off What, Where, Why and Proof using the source, probe and logs. The example includes optional notes in `investigation`. A measured failure earns RED and freezes the entire probe, including any notes. The reviewer must challenge the diagnosis and request changes if evidence for any answer is missing. If reproduction fails, report the experiments, observations and missing input. Resume investigation when the input is available.
 
 ## Example probe
 
@@ -51,13 +51,21 @@ echo '{"ac":"AC-1","status":"fail","level":"unit"}' >> "$FIXCTL_AC_LOG"
 exit 1
 ```
 
-Supply `tests.sh` with the project regression command, for example `python3 -m pytest -q`, or configure `test_command` in the top level of `.fixctl.toml` before starting. All configured suites must succeed.
+Supply `tests.sh` with the project regression command, for example `python3 -m pytest -q`, or configure `test_command` in the top level of `.fixctl.toml` before starting. Each distinct (directory, command) pair runs once in first-seen order. All suites must succeed.
 
 1. Run `fixctl verify 468` while the ticket worktree still points at base. A measured failure freezes the probe. Defects require fail on base and pass on the patch. Guards require pass on both. Exit 1 represents a reproduced defect, 0 represents success and other exits block credit. A missing, duplicate, unexpected or skipped observation blocks credit.
 2. Commit the patch and regression tests in the returned worktree. Run `fixctl verify 468` again. Each side runs in a fresh detached checkout. Use `$FIXCTL_REPRO` for frozen helper files. Review logs in `artifacts/<run>/`. Matching base results are reusable. Force a fresh run after an external environment change with `--rerun`, or change `verifier.environment_id` and refresh. An unsuccessful rerun invalidates prior proof.
-3. Obtain independent review and inspect `fixctl publish 468 --dry-run`. Only authorized publication may create or update a Draft PR. The CLI pushes the exact reviewed SHA and refuses drift, unrelated drafts and ready PRs.
+3. Obtain independent review and inspect `fixctl publish 468 --dry-run`. Only authorized publication may create or update a Draft PR. The CLI pushes the exact reviewed SHA and refuses unrelated drafts and ready PRs.
 
 For `ui` and `e2e` observations supply `scenario`, the expected `role` on the AC, and a `ui` object with `mode=live`, `side` matching `$FIXCTL_SIDE`, `role`, `action`, `page` without query or fragment, `outcome` and a PNG `capture` filename under `$FIXCTL_CAPTURE_DIR`. A submission also requires `network=true` and `persisted=true`. Named AC controls require a matching true entry in each observation. The reviewer checks that the assertions and captures actually represent the reported behavior.
+
+## When to refresh
+
+Preview and publication both compare the current Issue with the pinned copy. Title padding, CRLF vs LF and outer empty lines in the body are ignored. Changes to the number, URL, wording or body indentation require inspection.
+
+An advanced base can reuse proof only on a fast-forward with an identical tree or changes limited to new or edited regular, non-executable `README.md` at the root and `.md` files under `docs/`. Changes to `AGENTS.md` and overlap with the patch block reuse. The preview and draft identify the advanced tip separately from the tested commits. If the project uses these documents as executable or build inputs, integrate the new base and refresh before publishing. No merged tree is tested automatically.
+
+If the base moves again during delivery, retry publication. For substantive changes, inspect the Issue, integrate any new base into the ticket branch and use `start 468 --refresh` to collect new proof and review.
 
 ## Independent review
 

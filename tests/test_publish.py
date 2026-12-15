@@ -13,7 +13,12 @@ from fixctl.store import Ticket, git
 
 
 @pytest.fixture
-def remote(tmp_path, monkeypatch):
+def upstream():
+    return dict(title="wrong", body="private inputs", number=12, url="https://github.com/demo/repo/issues/12")
+
+
+@pytest.fixture
+def remote(tmp_path, monkeypatch, upstream):
     root = tmp_path / "repo"
     root.mkdir()
     old = fixture(root)
@@ -41,14 +46,7 @@ print("https://images.example.org/"+sys.argv[1])
             return original(root, *args, stdin=stdin, **kwargs)
         assert "demo/repo" in args
         if args[1] == "issue":
-            return json.dumps(
-                dict(
-                    title="wrong",
-                    body="private inputs",
-                    number=12,
-                    url="https://github.com/demo/repo/issues/12",
-                )
-            )
+            return json.dumps(upstream)
         if args[2] == "list":
             for pr in pulls:
                 pr["headRefOid"] = git(bare, "rev-parse", "refs/heads/fixctl/12")
@@ -106,7 +104,8 @@ def test_ready_pr_untouched(remote):
 def test_never_push_on_error(remote, error, monkeypatch):
     t, events, _, bare = remote
     if error == "drift":
-        git(t.root, "commit", "--allow-empty", "-m", "advance")
+        (t.root / "calc.py").write_text("def add(a,b): return 0\n")
+        git(t.root, "commit", "-am", "advance")
         git(t.root, "push", "origin", "main")
     elif error == "privacy":
         (t.root / ".env").write_text("AC_TOKEN=" + t.head)
@@ -219,3 +218,119 @@ def test_no_publication_on_image_failure(remote, tmp_path, failure):
     cli(t, "publish", "--screenshots", ok=False)
     assert not events and not git(bare, "branch", "--list", t.branch)
     assert not (tmp_path / "shared").exists()
+
+
+def test_issue_formatting_preserves_review(remote, upstream):
+    t, events, _, bare = remote
+    upstream.update(title=" wrong ", body="\r\nprivate inputs\r\n")
+    cli(t, "publish", "--dry-run")
+    cli(t, "publish")
+    assert events == ["create"] and git(bare, "rev-parse", t.branch) == t.head
+
+
+def test_issue_changes_block_preview_and_push(remote, upstream):
+    t, events, _, bare = remote
+    original = upstream.copy()
+    for field, value in (
+        ("number", 7),
+        ("url", "other"),
+        ("title", "new"),
+        ("body", "private  inputs"),
+        ("body", "    private inputs"),
+    ):
+        upstream.update(original, **{field: value})
+        cli(t, "publish", "--dry-run", ok=False)
+        cli(t, "publish", ok=False)
+    assert not events and not git(bare, "branch", "--list", t.branch)
+
+
+@pytest.mark.parametrize(
+    "path", ["", "docs/guide.md", "README.md", "other.py", "docs/AGENTS.md", "docs/tool.sh"]
+)
+def test_advanced_base(remote, tmp_path, path):
+    t, events, _, bare = remote
+    peer = tmp_path / "peer"
+    git(tmp_path, "clone", "-b", "main", str(bare), str(peer))
+    if path:
+        (peer / path).parent.mkdir(exist_ok=True)
+        (peer / path).write_text("update")
+        git(peer, "add", path)
+    git(
+        peer,
+        "-c",
+        "user.name=Peer",
+        "-c",
+        "user.email=peer@example.org",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "advance",
+    )
+    git(peer, "push", "origin", "main")
+    before = observe(t)
+    allowed = path in ("", "docs/guide.md", "README.md")
+    cli(t, "publish", "--dry-run", ok=allowed)
+    cli(t, "publish", ok=allowed)
+    if allowed:
+        body = (tmp_path / "body.md").read_text()
+        assert before["base"] in body and git(peer, "rev-parse", "HEAD") in body
+        assert events == ["create"]
+        assert git(bare, "rev-parse", t.branch) == before["head"]
+        assert observe(t)["evidence"] == before["evidence"]
+    else:
+        assert not events and not git(bare, "branch", "--list", t.branch)
+
+
+def test_offline_docs_overlap_and_rewritten_history(tmp_path, capsys):
+    t = fixture(tmp_path)
+    cli(t, "verify")
+    fix(t)
+    for repo in (t.wt, t.root):
+        (repo / "README.md").write_text(str(repo))
+        git(repo, "add", "README.md")
+        git(repo, "commit", "-m", "readme")
+    cli(t, "verify", "--review")
+    cli(t, "publish", ok=False)
+    git(t.root, "revert", "--no-edit", "HEAD")
+    cli(t, "publish", "--dry-run")
+    git(t.root, "checkout", "--orphan", "rewrite")
+    git(t.root, "commit", "-m", "same tree, new history")
+    capsys.readouterr()
+    cli(t, "publish", ok=False)
+    assert "start --refresh" in capsys.readouterr().err
+
+
+def test_base_moves_during_preflight(remote, monkeypatch):
+    t, events, _, bare = remote
+    render = forge.render
+
+    def advance(t, now):
+        git(t.root, "commit", "--allow-empty", "-m", "another change")
+        git(t.root, "push", "origin", "main")
+        return render(t, now)
+
+    monkeypatch.setattr(forge, "render", advance)
+    cli(t, "publish", ok=False)
+    assert not events and not git(bare, "branch", "--list", t.branch)
+    monkeypatch.setattr(forge, "render", render)
+    cli(t, "publish")
+    assert events == ["create"]
+
+
+def test_offline_checks_base_before_receipt(tmp_path, monkeypatch):
+    t = fixture(tmp_path)
+    cli(t, "verify")
+    fix(t)
+    cli(t, "verify", "--review")
+    render = forge.render
+
+    def advance(t, now):
+        (t.root / "calc.py").write_text("pass")
+        git(t.root, "commit", "-am", "advance")
+        return render(t, now)
+
+    monkeypatch.setattr(forge, "render", advance)
+    cli(t, "publish", ok=False)
+    assert observe(t)["task"] == "publish"

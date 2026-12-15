@@ -28,7 +28,9 @@ Run these commands in the original checkout. Use a number, `GH-468` or the match
 
 ## Investigation and UI evidence
 
-The Investigator explores the codebase and local environment freely and hands off **What, Where, Why and Proof**. The Fixer corrects the cause and adds regression tests. The Reviewer independently challenges both the patch and the evidence.
+The Investigator explores the codebase and local environment freely and hands off **What, Where, Why and Proof**. The Fixer corrects the cause and adds regression tests. The Reviewer independently challenges all four answers, the patch and the evidence. Notes in `ac.json` are optional. If reproduction fails, report the experiments, observations and missing input.
+
+Duplicate test commands in the same directory run once. Issue formatting and [limited documentation changes](docs/TECH-DESIGN.md#when-to-refresh) on the base branch can reuse existing proof. If those documents affect the build or runtime, integrate the new base and refresh first.
 
 UI review includes paired captures for every UI AC. Use `fixctl publish 468 --screenshots --dry-run` to preview the pairs cleared for sharing. Only publish with `--screenshots` after explicit authorization and [uploader setup](docs/TECH-DESIGN.md#ui-comparisons). The default keeps images local.
 

@@ -13,7 +13,7 @@ Finish existing tickets with their matching CLI and skill, or open a new ticket 
 
 ## Upgrading from the first five-command release
 
-Reinstall the CLI and run `fixctl init --runtime <runtime>`. The installer replaces the stock Reproducer profile with Investigator and leaves customized legacy files untouched. Route the initial task `investigate` to `fixctl-investigator`. Keep the existing `artifacts/repro/` location. Add [the four answers](TECH-DESIGN.md#example-probe) to `ac.json`. For existing frozen records, finish with the original version or use `start --refresh` before changing the probe. Legacy approvals do not authorize sharing images.
+Reinstall the CLI and run `fixctl init --runtime <runtime>`. The installer replaces the stock Reproducer profile with Investigator and leaves customized legacy files untouched. Route the initial task `investigate` to `fixctl-investigator`. Keep the existing `artifacts/repro/` location. Use the probe and logs to support [the four answers](TECH-DESIGN.md#investigation). Notes in `ac.json` are optional. For existing frozen records, finish with the original version or use `start --refresh` before changing the probe. Legacy approvals do not authorize sharing images.
 
 External reviewers must inspect the new `comparisons` entries and supply `visuals` for UI approvals. No new fields are needed for text-only review. Set up the optional image uploader before opening the ticket.
 
@@ -25,6 +25,6 @@ Local-only projects must explicitly choose `--offline`. Native ephemeral orchest
 
 ## Recovery
 
-Inspect the issue and configuration before `start 468 --refresh`. For an offline ticket add `--offline`. For an advanced base, first fetch and integrate the updated base into the ticket branch without overwriting shared history. Refresh archives previous receipts under `artifacts/previous-*`. The new run must earn RED, GREEN and review again. An unresolved rejection requires a new commit.
+Inspect the issue and configuration before `start 468 --refresh`. For an offline ticket add `--offline`. For a [base change that invalidates proof](TECH-DESIGN.md#when-to-refresh), first fetch and integrate the updated base into the ticket branch without overwriting shared history. Refresh archives previous receipts under `artifacts/previous-*`. The new run must earn RED, GREEN and review again. An unresolved rejection requires a new commit.
 
 Restore the previous CLI and skill from [284c704](https://github.com/xiudongy/fixctl/tree/284c7045ace32c5cfc60e124cb618e4952ebdbb3) to roll back. Keep the new ticket files separate. Prior documentation is available in that tree.

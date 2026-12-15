@@ -163,28 +163,43 @@ def test_reviewer_command_changed(tmp_path):
     assert observe(t)["task"] == "review"
 
 
-def test_investigator_handoff(tmp_path):
-    from workload import INVESTIGATION
-
-    from fixctl.proof import check_investigation
-
+def test_red_freezes_probe_without_requiring_four_text_fields(tmp_path):
     t = fixture(tmp_path)
-    repro = t.artifacts / "repro"
-    spec = read(repro / "ac.json")
-    for field in ("what", "where", "why", "proof"):
-        spec["investigation"] = dict(INVESTIGATION, **{field: "  "})
-        write(repro / "ac.json", spec)
-        with pytest.raises(ValueError, match=field):
-            check_investigation(repro, t.artifacts)
-    cli(t, "verify", ok=False)
-    assert any(t.artifacts.glob("*/ac.jsonl"))
-    assert observe(t)["task"] == "investigate"
-    spec["investigation"] = INVESTIGATION
-    write(repro / "ac.json", spec)
+    ac = t.artifacts / "repro/ac.json"
+    spec = read(ac)
+    spec.pop("investigation")
+    write(ac, spec)
     cli(t, "verify")
-    spec["investigation"] = dict(INVESTIGATION, why="different cause")
-    write(repro / "ac.json", spec)
+    assert observe(t)["task"] == "fix"
+    spec["investigation"] = "different cause"
+    write(ac, spec)
     cli(t, "next", ok=False)
+
+
+def test_repeated_project_commands_run_once_per_directory(tmp_path):
+    cmd = 'echo "$PWD" >> "$FIXCTL_TICKET_DIR/checks"'
+    t = fixture(
+        tmp_path,
+        f"""test_command = '{cmd}'
+[[packages]]
+path = "."
+test_cmd = '{cmd}'
+[[packages]]
+path = "lib"
+test_cmd = '{cmd}'
+""",
+    )
+    cli(t, "verify")
+    fix(t)
+    (t.wt / "lib").mkdir()
+    (t.wt / "lib/code.py").touch()
+    git(t.wt, "add", "lib/code.py")
+    git(t.wt, "commit", "-m", "package")
+    cli(t, "verify")
+    paths = (t.path / "checks").read_text().splitlines()
+    assert len(paths) == 2 and paths[1] == paths[0] + "/lib"
+    folder = t.artifacts / t.load("evidence")["fix"]["run"]
+    assert len(list(folder.glob("tests-*.log"))) == 3  # includes tests.sh
 
 
 def test_png_publication_rejects_hidden_metadata():
