@@ -34,6 +34,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     send = commands.add_parser("publish", help="Create or update a draft, or record a local result offline")
     send.add_argument("--dry-run", action="store_true")
+    send.add_argument(
+        "--screenshots",
+        action="store_true",
+        help="Include explicitly reviewed Before/After pairs in the draft",
+    )
     for cmd in (
         start,
         commands.add_parser("next", help="Inspect current evidence without changing the ticket"),
@@ -81,7 +86,7 @@ def dispatch(args: argparse.Namespace) -> Record:
             if args.review:
                 external_review(t)
         elif args.action == "publish":
-            return publish(t, args.dry_run)
+            return publish(t, args.dry_run, args.screenshots)
         return observe(t)
 
 

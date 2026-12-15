@@ -189,6 +189,9 @@ class Ticket:
     def reviewer(self) -> str:
         return git(self.root, "config", "--local", "--default", "", "--get", "fixctl.reviewer")
 
+    def uploader(self) -> str:
+        return git(self.root, "config", "--local", "--default", "", "--get", "fixctl.imageUploader")
+
     def start(self, ref: str, offline: bool, title: str, refresh: bool) -> None:
         cfg = settings(self.root)
         issue = self.load("issue")
@@ -274,6 +277,7 @@ class Ticket:
                 run=uuid4().hex,
                 config=sha(self.root / ".fixctl.toml"),
                 reviewer=hashlib.sha256(self.reviewer().encode()).hexdigest(),
+                uploader=hashlib.sha256(self.uploader().encode()).hexdigest(),
                 seals=cfg.get("governance", {}).get("require_seals", False)
                 or os.environ.get("FIXCTL_AGENT_SEALS") == "1",
             ),

@@ -7,6 +7,7 @@ import re
 
 from fixctl.core.privacy import load_local_secrets, scan_privacy
 from fixctl.decision import observe
+from fixctl.screenshots import comparison_table
 from fixctl.store import Record, Ticket, check_user, git, origin, read, require, run, settings, sha, write
 
 
@@ -48,7 +49,7 @@ def fresh(t: Ticket, now: Record, issue: Record) -> None:
     require(remote.split() == [now["base"], branch], "Base advanced. Fetch, rebase and start --refresh")
 
 
-def draft(t: Ticket, now: Record, issue: Record, body: str) -> str:
+def draft(t: Ticket, now: Record, issue: Record, body: str, screenshots: bool) -> str:
     repo = issue["repo"]
     base = issue["branch"]
     head = now["head"]
@@ -79,6 +80,8 @@ def draft(t: Ticket, now: Record, issue: Record, body: str) -> str:
         "Issue changed. Inspect it before start --refresh",
     )
     existing = open_pr()
+    if now["task"] == "done":
+        require(existing and existing[0]["url"] == now["url"], "Original draft is no longer available")
     if existing:
         pr = existing[0]
         require(
@@ -90,6 +93,10 @@ def draft(t: Ticket, now: Record, issue: Record, body: str) -> str:
             in {head, read(t.private / "published")["head"] if (t.private / "published").is_file() else ""},
             "Refusing to update an unrelated or ready PR",
         )
+    if screenshots:
+        table = comparison_table(t, now, lambda: fresh(t, now, issue))
+        privacy_check(t, table)
+        body += table
     fresh(t, now, issue)
     git(t.root, "push", "--no-follow-tags", "origin", f"{head}:refs/heads/{t.branch}")
     fresh(t, now, issue)
@@ -130,31 +137,43 @@ def draft(t: Ticket, now: Record, issue: Record, body: str) -> str:
     )
 
 
-def publish(t: Ticket, dry: bool) -> Record:
-    now = observe(t)
-    if now["task"] == "done":
-        return now
-    require(now["task"] == "publish", f"Cannot publish. Next task is {now['task']}")
-    issue = t.load("issue")
-    body = render(t, now)
+def privacy_check(t: Ticket, text: str) -> None:
     privacy = settings(t.root).get("privacy", {})
     terms = load_local_secrets(t.root, privacy.get("secret_env_files", [".env", ".env.local"]), [t.wt])
+    hits = scan_privacy(text, terms, privacy.get("extra_patterns"))
+    require(not hits, f"Publication blocked by privacy checks {hits}")
+
+
+def publish(t: Ticket, dry: bool, screenshots: bool = False) -> Record:
+    now = observe(t)
+    if now["task"] == "done" and (not screenshots or read(t.private / "published").get("screenshots")):
+        return now
+    require(now["task"] in ("publish", "done"), f"Cannot publish. Next task is {now['task']}")
+    issue = t.load("issue")
+    require(not screenshots or dry or not issue["offline"], "Offline tickets can only preview screenshots")
+    body = render(t, now)
     span = f"{now['base']}..{now['head']}"
     changes = git(t.wt, "log", "--format=%B", "-p", "--no-ext-diff", span)
-    hits = scan_privacy(body + "\n" + changes, terms, privacy.get("extra_patterns"))
-    require(not hits, f"Publication blocked by privacy checks {hits}")
+    privacy_check(t, body + "\n" + changes)
     fresh(t, now, issue)
     if dry:
+        if screenshots:
+            body += comparison_table(t, now)
         return dict(now, preview=body)
-    url = "" if issue["offline"] else draft(t, now, issue, body)
-    if url or not issue["offline"]:
+    url = "" if issue["offline"] else draft(t, now, issue, body, screenshots)
+    if not issue["offline"]:
         require(
             re.fullmatch(rf"https://github\.com/{re.escape(issue['repo'])}/pull/\d+", url, re.I),
             "Unexpected PR URL",
         )
-    if not issue["offline"]:
         require(observe(t) == now, "Evidence changed during publication. Inspect the remote manually")
-    receipt = dict(head=now["head"], evidence=now["evidence"], review=sha(t.path / "review.json"), url=url)
+    receipt = dict(
+        head=now["head"],
+        evidence=now["evidence"],
+        review=sha(t.path / "review.json"),
+        url=url,
+        screenshots=screenshots,
+    )
     write(t.artifacts / "published.json", receipt)
     write(t.private / "published", receipt)
-    return dict(now, task="done", published=True, url=url)
+    return dict(now, task="done", published=True, url=url, screenshots=screenshots)

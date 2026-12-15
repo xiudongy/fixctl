@@ -56,6 +56,16 @@ def install(root: Path, runtime: str) -> None:
         file.parent.mkdir(exist_ok=True, parents=True)
         file.write_text(body)
     write(config_file, data)
+    # Only retire unmodified files installed by the five-command release.
+    legacy = {
+        base
+        / "skills/fixctl/roles/reproducer.md": "722c4693b61dfe8a354c8af4e5277fdb0ace6652139fc1861dc98372947003b5",
+        base
+        / "agents/fixctl-reproducer.md": "26cd64436a5c57767adb096499994e715fb830c76a4d3906321f3ff75854607f",
+    }
+    for path, expected in legacy.items():
+        if path.is_file() and path.resolve() == path and sha(path) == expected:
+            path.unlink()
 
 
 def stop(root: Path, actor: str, role: str) -> None:
@@ -101,7 +111,8 @@ def guard(event: Record, root: Path) -> None:
         require(not refusal, refusal or "")
         require(
             not re.search(
-                r"\b(?:update-ref|fixctl\.reviewer)\b|\.git/fixctl|[>]\s*\S*\.fixctl\.toml", command
+                r"\b(?:update-ref|fixctl\.(?:reviewer|image[uU]ploader))\b|\.git/fixctl|[>]\s*\S*\.fixctl\.toml",
+                command,
             ),
             "Host-owned settings",
         )
@@ -124,10 +135,12 @@ def guard(event: Record, root: Path) -> None:
         if not file.parent.name.isdecimal():
             continue
         if target and target.is_relative_to(t.path):
+            if role == "fixctl-investigator" and target.is_relative_to(t.artifacts / "scratch"):
+                return
             if target.is_relative_to(t.artifacts / "repro"):
                 require(
                     role not in ("fixctl-fixer", "fixctl-reviewer"),
-                    "Only the reproducer may write the oracle",
+                    "Only the investigator may write the oracle",
                 )
                 require(not t.load("evidence"), "Oracle already frozen")
                 return
@@ -151,7 +164,8 @@ def guard(event: Record, root: Path) -> None:
         )
         if touches:
             require(
-                role not in ("fixctl-reviewer", "fixctl-reproducer"), "Only the fixer may change the patch"
+                role not in ("fixctl-reviewer", "fixctl-investigator", "fixctl-reproducer"),
+                "Only the fixer may change the patch",
             )
             issue = t.load("issue")
             proof = t.load("evidence")
@@ -162,7 +176,7 @@ def guard(event: Record, root: Path) -> None:
             if role == "fixctl-fixer" and agent:
                 with t.locked():
                     write(t.private / "pending", dict(actor=actor, role=role))
-    if target and role in ("fixctl-fixer", "fixctl-reproducer", "fixctl-reviewer"):
+    if target and role in ("fixctl-fixer", "fixctl-investigator", "fixctl-reproducer", "fixctl-reviewer"):
         require(
             role == "fixctl-fixer" and target.is_relative_to(root / ".fixctl/worktrees"),
             "Role cannot edit the main checkout",

@@ -4,7 +4,7 @@ A ticket has `issue.json`, `evidence.json`, `review.json` and `artifacts/`. The 
 
 | Observed condition, in order | Task |
 | --- | --- |
-| No valid base proof | `reproduce` |
+| No valid base proof | `investigate` |
 | No patch, or current review requested changes | `fix` |
 | Current commit lacks valid fix observations and tests | `verify` |
 | Approval missing for the exact commit and evidence digest | `review` |
@@ -13,6 +13,12 @@ A ticket has `issue.json`, `evidence.json`, `review.json` and `artifacts/`. The 
 
 The final condition takes precedence over another publication. A dirty worktree, changed frozen probe or damaged controller file stops the command with a diagnostic. `done` records a historical delivery. It makes no claim about subsequent PR state or CI.
 
+## Investigation
+
+An Investigator owns the four answers. The agent chooses how to get there, including reading callers and issue comments, setting up local services, testing hypotheses and reproducing on the pinned base. Use `artifacts/scratch/` for experiments. Put final inputs in `artifacts/repro/`. Keep the primary checkout and production code unchanged.
+
+You may run the base probe with incomplete answers. A measured failure then leaves logs for investigation, reports the missing answers and withholds RED credit. Fill in `investigation` and run the same command again. A successful handoff freezes the four answers with the probe. The CLI checks presence and evidence integrity. The reviewer independently checks the causal claim and tries counterexamples. The fixer changes the cause and adds regression coverage.
+
 ## Example probe
 
 For a project with a faulty `calc.add` function, prepare these files in `.fixctl/468/artifacts/repro/`. This example assumes adding 2 and 3 gives a wrong result on base. Adapt it to the reported behavior and add guard criteria for invariants.
@@ -20,7 +26,15 @@ For a project with a faulty `calc.add` function, prepare these files in `.fixctl
 `ac.json`
 
 ```json
-{"items":[{"id":"AC-1","kind":"defect","level":"unit","description":"2 + 3 returns 5"}]}
+{
+  "investigation": {
+    "what": "With inputs 2 and 3 the function returns -1. The caller expects 5.",
+    "where": "calc.py, add(a, b), return expression",
+    "why": "The implementation subtracts the second operand. The zero case hides the error.",
+    "proof": "AC-1 calls add(2, 3) on base and records actual=-1 in probe.log."
+  },
+  "items": [{"id":"AC-1","kind":"defect","level":"unit","description":"2 + 3 returns 5"}]
+}
 ```
 
 `run.sh`
@@ -57,6 +71,37 @@ Choose one integration before starting.
 ```
 
 Use `changes_requested` with nonempty findings for any counterexample. A new commit requires fresh checks and review. Do not edit the controller's review record. The local host, reviewer implementation and project configuration are trusted. A local file hash detects drift. It cannot authenticate a malicious process with the same OS privileges.
+
+## UI comparisons
+
+The reviewer opens both captured PNGs for each AC listed in `comparisons`. Paths are relative to the ticket directory. Check scenario, role, viewport, fixture, action and outcome. Request changes if the evidence cannot be inspected or does not establish the claim. For a performance issue, inspect comparable measurements as well. When approving UI evidence, include a `visuals` object with a decision for every pair.
+
+```json
+{"head":"<SHA>","evidence":"<digest>","verdict":"approve","findings":[],"summary":"Compared the same cart before and after.","visuals":{"AC-1":"share","AC-2":"private"}}
+```
+
+Use `private` unless both captures are suitable for public viewing. Check the pixels for personal data, account details, secrets and private documents. No OCR is performed. Redact at capture time, rerun and obtain fresh review if needed. Publication refuses unexpected PNG chunks, broken checksums, trailing data, private duplicates and mismatched hashes. Limits are 10 MiB per PNG and 32 MiB per set of unique images.
+
+Before `start`, an operator may register a trusted uploader outside the patch. The controller pins the local Git command, splits it into arguments without a shell, appends a content-addressed filename (`<sha256>.png`), and sends only that PNG on stdin. Return one permanent HTTPS image URL on stdout, without credentials, query or fragment. Use an approved image host that serves the uploaded bytes to PR readers. For example, a wrapper for an existing endpoint accepting authenticated PUT requests can use the following shape. Configure access on the host, outside the project.
+
+```sh
+#!/bin/sh
+set -eu
+url="https://images.example.org/fixctl/$1"
+curl --fail --silent --show-error --output /dev/null --upload-file - --header 'Content-Type: image/png' "$url"
+printf '%s\n' "$url"
+```
+
+```sh
+git config --local fixctl.imageUploader /absolute/path/to/approved-uploader
+fixctl start 468
+# After verification and review, preview without uploading.
+fixctl publish 468 --screenshots --dry-run
+# Only with explicit permission to share the images.
+fixctl publish 468 --screenshots
+```
+
+The dry run uses local paths. Plain publication sends no screenshots. The flag uploads only pairs marked `share` and embeds them as Before and After columns. It can also add images to the same open draft after text-only publication. Offline tickets support preview only. No images enter Git. If a later upload or forge call fails, previously uploaded objects can remain on the image host. Use idempotent storage and the host's retention policy. A changed image, probe, patch or configuration requires new evidence or review.
 
 ## Verification and recovery tests
 

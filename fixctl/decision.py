@@ -24,7 +24,7 @@ class Observation:
 
 def decide(f: Observation) -> str:
     if not f.red:
-        return "reproduce"
+        return "investigate"
     if not f.changed or f.verdict == "changes_requested":
         return "fix"
     if not f.green:
@@ -69,7 +69,7 @@ def observe(t: Ticket) -> Record:
     )
     facts = Observation(head, red, head != base, green, verdict, current)
     action = decide(facts)
-    result = dict(
+    result: Record = dict(
         ticket=t.id,
         task=action,
         base=base,
@@ -79,8 +79,17 @@ def observe(t: Ticket) -> Record:
         worktree=str(t.wt),
         offline=issue["offline"],
     )
+    if green and proof["base"].get("captures"):
+        result["comparisons"] = {
+            key: {
+                side: f"artifacts/{proof[side]['run']}/{proof[side]['captures'][key]['file']}"
+                for side in ("base", "fix")
+            }
+            for key in proof["base"]["captures"]
+        }
     if action == "done":
         result["url"] = published["url"]
+        result["screenshots"] = published.get("screenshots", False)
     if verdict == "changes_requested":
         result["findings"] = review["findings"]
     return result
@@ -107,7 +116,15 @@ def submit_review(t: Ticket, data: Record, actor: str) -> None:
             fixer.exists() and read(fixer)["head"] == now["head"] and actor.startswith("host:"),
             "Missing host role seals",
         )
+    visuals = data.get("visuals", {}) if verdict == "approve" else {}
+    require(
+        isinstance(visuals, dict)
+        and visuals.keys() == now.get("comparisons", {}).keys()
+        and all(v in ("private", "share") for v in visuals.values()),
+        "Review both images and mark each UI AC private or share in visuals",
+    )
     review = dict(
+        visuals=visuals,
         head=now["head"],
         evidence=now["evidence"],
         actor=actor,
