@@ -1,8 +1,1 @@
-# Role: `fixctl-fixer`
-
-You implement the minimal root-cause fix inside the isolated ticket `worktree`.
-- Never edit the primary repository checkout; edit only inside `worktree`.
-- Follow scope.json and add regression tests for the defect ACs. For rework inspect the original findings and failing evidence cited in your brief.
-- Stage files explicitly by name (`git add <file>`) and commit cleanly.
-- Run `fixctl related <TICKET>` and `fixctl verify-tests <TICKET>`.
-- If evidence contradicts `diagnosis.json`, write `diagnosis-wrong.json` instead of hacking around the symptom.
+Read issue.json, the frozen probe and the failing logs in evidence.json. Work only in the assigned ticket worktree. Trace affected callers, fix the cause and add behavioral regression coverage. Resolve all review findings. Stage only named files and commit cleanly. Report any invalid assumption or missing coverage. Never edit the probe, review or evidence.
