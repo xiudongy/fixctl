@@ -7,16 +7,6 @@ from enum import StrEnum
 from typing import Any
 
 
-class Tier(StrEnum):
-    T0 = "T0"
-    T1 = "T1"
-    T2 = "T2"
-    T3 = "T3"
-
-
-TIER_RANK: dict[Tier, int] = {Tier.T0: 0, Tier.T1: 1, Tier.T2: 2, Tier.T3: 3}
-
-
 class Step(StrEnum):
     INTAKE = "intake"
     REPRO = "repro"
@@ -34,8 +24,8 @@ HEAD_BOUND: frozenset[Step] = frozenset({Step.FIX, Step.REVIEW, Step.VERIFY, Ste
 STEP_ACTORS: dict[Step, str] = {
     Step.INTAKE: "main",
     Step.REPRO: "reproducer",
-    Step.DIAGNOSE: "builder",
-    Step.SCOPE: "builder",
+    Step.DIAGNOSE: "reproducer",
+    Step.SCOPE: "reproducer",
     Step.FIX: "fixer",
     Step.REVIEW: "reviewer",
     Step.VERIFY: "script",
@@ -72,22 +62,6 @@ class ReviewKind(StrEnum):
     TESTS = "tests"
     COMBINED = "combined"
     CONCLUSION = "conclusion"
-    RECHECK = "recheck"
-
-
-class RevisionTrack(StrEnum):
-    LITE = "lite"
-    UNIT = "unit"
-    PROOF = "proof"
-    FULL = "full"
-
-
-TRACK_RANK: dict[RevisionTrack, int] = {
-    RevisionTrack.LITE: 0,
-    RevisionTrack.UNIT: 1,
-    RevisionTrack.PROOF: 2,
-    RevisionTrack.FULL: 3,
-}
 
 
 class RevisionSource(StrEnum):
@@ -117,7 +91,6 @@ class NextInstruction:
     kind: str  # "STEP" | "STOP" | "ERROR"
     step: Step | None = None
     actor: str = ""
-    tier: Tier = Tier.T1
     step_file: str = ""
     result_file: str = ""
     brief: str = ""
@@ -129,13 +102,20 @@ class NextInstruction:
     session: str = ""  # "" | "fresh" (instructs orchestrator to spawn a fresh short-context worker)
     parallel_tasks: tuple[dict[str, Any], ...] = ()
 
+    @property
+    def phase(self) -> str | None:
+        if self.step in (Step.INTAKE, Step.REPRO, Step.DIAGNOSE, Step.SCOPE):
+            return "investigate"
+        if self.step in (Step.VERIFY, Step.EVIDENCE):
+            return "proof"
+        return self.step.value if self.step else None
+
     def format_text(self) -> str:
         if self.kind == "ERROR":
             return f"ERROR: {self.detail}\n"
         if self.kind == "STOP":
             lines = [
                 f"STOP: {self.stop_reason.value if self.stop_reason else 'blocked'}",
-                f"TIER: {self.tier.value}",
             ]
             if self.detail:
                 lines.append(f"DETAIL: {self.detail}")
@@ -145,8 +125,8 @@ class NextInstruction:
             return "\n".join(lines) + "\n"
         lines = [
             f"STEP: {self.step.value if self.step else ''}",
+            f"PHASE: {self.phase}",
             f"ACTOR: {self.actor}",
-            f"TIER: {self.tier.value}",
         ]
         if self.action:
             lines.append(f"ACTION: {self.action}")

@@ -228,7 +228,7 @@ def test_revise_proof_reuses_verified_base_evidence(
     v1 = store.read_json("verify.json")
     assert v1["reused_base"] is False
 
-    # Open follow-up revision on proof track -> verify MUST reuse prior base-side proof!
+    # A follow-up with unchanged base inputs can reuse the prior base observation.
     assert (
         main(
             [
@@ -240,8 +240,6 @@ def test_revise_proof_reuses_verified_base_evidence(
                 "review",
                 "--summary",
                 "Tidy comment",
-                "--track",
-                "proof",
             ]
         )
         == 0
@@ -301,4 +299,4 @@ def test_t0_conclusion_full_offline_flow(python_bug_repo: Path) -> None:
     assert main(["--repo", str(repo), "done", "GH-204", "publish"]) == 0
     sc = store.read_json("scorecard.json")
     assert sc["label"] == "Not a defect: works as designed"
-    assert sc["tier"] == "T0"
+    assert sc["conclusion"] == "by_design" and "tier" not in sc

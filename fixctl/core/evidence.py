@@ -7,17 +7,18 @@ from pathlib import Path
 from typing import Any
 
 from fixctl.core.acceptance import (
-    LEVEL_RANK,
     AcItem,
     ac_digest,
+    capture_dir,
     check_scripts_digest,
-    failed_controls,
     load_acs,
+    observation_error,
+    valid_log,
     verify_freeze,
 )
 from fixctl.core.config import FixctlConfig
 from fixctl.core.git_ops import changed_files, current_head, is_dirty, is_test_file, run_git
-from fixctl.core.models import GateOutcome, RevisionTrack, Step, Tier
+from fixctl.core.models import GateOutcome, Step
 from fixctl.core.seals import seals_enforced, sha256_file, verify_file_seal
 from fixctl.core.state import TicketState, TicketStore
 
@@ -52,26 +53,13 @@ def input_digest(cfg: FixctlConfig, overlay: dict[str, bytes]) -> str:
     return h.hexdigest()
 
 
-def valid_log(store: TicketStore, side: dict[str, Any]) -> bool:
-    name = side.get("log")
-    if not isinstance(name, str) or not name.startswith("logs/"):
-        return False
-    path = store.path(name)
-    if path.is_symlink() or path.parent != store.path("logs") or not path.is_file():
-        return False
-    with path.open("rb") as data:
-        return hashlib.file_digest(data, "sha256").hexdigest() == side.get("log_sha256")
-
-
-def requires_proof(state: TicketState) -> bool:
-    """Code delivery and proof-bearing revisions require independently reviewed evidence."""
-    track = (state.active_revision or {}).get("effective_track")
-    return state.tier != Tier.T0 and track not in (RevisionTrack.LITE, RevisionTrack.UNIT)
-
-
 def evidence_digest(store: TicketStore) -> str:
     path = store.path("verify.json")
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+
+
+def runner_matches(cfg: FixctlConfig, state: TicketState, record: dict[str, Any]) -> bool:
+    return record.get("input_digest") == input_digest(cfg, overlay_inputs(cfg, state))
 
 
 def verification_error(
@@ -82,30 +70,31 @@ def verification_error(
     items: list[AcItem],
     *,
     base_only: bool,
+    reuse_base: bool = False,
 ) -> str:
     """Apply identical proof requirements before freezing the Oracle and at delivery."""
     if (
         record.get("base_sha") != state.base_sha
-        or record.get("head_sha") != state.head_sha
+        or (not (base_only and reuse_base) and record.get("head_sha") != state.head_sha)
         or record.get("ac_digest") != ac_digest(items)
         or record.get("scripts_digest") != check_scripts_digest(store)
-        or record.get("input_digest") != input_digest(cfg, overlay_inputs(cfg, state))
+        or not runner_matches(cfg, state, record)
     ):
         return "verification inputs changed"
     for key in ("base",) if base_only else ("base", "fix"):
         side = record.get(key) or {}
         if not isinstance(side, dict) or not side.get("ran") or not valid_log(store, side):
             return f"{key} verification unavailable or log changed"
+        if not isinstance(side.get("acs"), dict) or not isinstance(side.get("lifecycle", {}), dict):
+            return f"{key} malformed verification record"
         if side.get("lifecycle", {}).get("down_exit", 0) != 0:
             return f"{key} cleanup incomplete"
         for item in items:
             if item.withdrawn or item.unproven:
                 continue
             observation = side.get("acs", {}).get(item.id, {})
-            if missing := failed_controls(item, observation):
-                return f"{key} {item.id} failed or missing controls: {', '.join(missing)}"
-            if LEVEL_RANK.get(observation.get("level"), 0) < LEVEL_RANK[item.effective_required_level()]:
-                return f"{key} {item.id} requires {item.effective_required_level()} proof"
+            if error := observation_error(item, key, observation, capture_dir(store, side, key)):
+                return f"{key} {item.id} {error}"
     return ""
 
 
@@ -154,7 +143,17 @@ def gate_evidence(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> 
     if data.get("verdict") == "changes_requested":
         findings = data.get("findings")
         if isinstance(findings, list) and findings:
-            return GateOutcome(False, (f"Address evidence findings in {name}",), next_action="rework_fix")
+            refs = [
+                (f["ac"], f"{issued['id']}:{f.get('id')}")
+                for f in findings
+                if isinstance(f, dict) and isinstance(f.get("ac"), str)
+            ]
+            return GateOutcome(
+                False,
+                (f"Address evidence findings in {name}",),
+                next_action="rework_fix",
+                details={"counterexamples": refs},
+            )
     if data.get("verdict") != "approve" or data.get("findings") != []:
         return GateOutcome(False, ("Evidence review requires approval without unresolved findings",))
     return GateOutcome(True, details=approval(store, name, digest))
@@ -181,40 +180,3 @@ def stale_reviews(store: TicketStore, state: TicketState, cfg: FixctlConfig, ste
         if seals_enforced(cfg) and not verify_file_seal(store, state, name)[0]:
             return True
     return step == Step.EVIDENCE and gate.details.get("evidence_digest") != evidence_digest(store)
-
-
-def invalidate_stale(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> None:
-    if not requires_proof(state):
-        return
-    invalid = set()
-    verified = state.passed_gate(Step.VERIFY, head=state.head_sha)
-    if verified and (
-        verified.details.get("evidence_digest") != evidence_digest(store) or proof_error(store, state, cfg)
-    ):
-        invalid.update(("verify", "evidence"))
-    if stale_reviews(store, state, cfg, Step.REVIEW):
-        invalid.update(("review", "evidence"))
-        state.facts["superseded_round"] = max((r.round for r in state.reviews if r.kind != "plan"), default=0)
-    if stale_reviews(store, state, cfg, Step.EVIDENCE):
-        invalid.add("evidence")
-    if invalid:
-        state.facts.pop("issued_evidence", None)
-        state.gates = [g for g in state.gates if g.head != state.head_sha or g.step not in invalid]
-
-
-def publication_error(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> str:
-    if (state.stopped or {}).get("reason") in ("product_question", "architecture_choice"):
-        return "Decision STOP is still open. Resolve and resume before publishing"
-    if not requires_proof(state):
-        return ""
-    error = proof_error(store, state, cfg)
-    if error:
-        return error
-    if any(stale_reviews(store, state, cfg, s) for s in (Step.REVIEW, Step.EVIDENCE)):
-        return "review artifact changed"
-    digest = evidence_digest(store)
-    for step in (Step.VERIFY, Step.EVIDENCE):
-        gate = state.passed_gate(step, head=state.head_sha)
-        if not gate or gate.details.get("evidence_digest") != digest:
-            return "verification or evidence review is stale"
-    return ""

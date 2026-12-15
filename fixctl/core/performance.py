@@ -12,6 +12,7 @@ from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
+from fixctl.core.models import Step
 from fixctl.core.state import TicketState, TicketStore
 
 
@@ -59,8 +60,8 @@ def _records(store: TicketStore, filename: str) -> Iterator[dict[str, Any]]:
         return
 
 
-ROLES = {"main", "builder", "reproducer", "reviewer", "scanner", "fixer", "harvester"}
-STEPS = {"intake", "repro", "diagnose", "scope", "fix", "review", "verify", "evidence", "publish"}
+ROLES = {"main", "investigator", "builder", "reproducer", "reviewer", "scanner", "fixer", "harvester"}
+STEPS = {*Step, "investigate", "proof"}
 
 
 def import_usage(store: TicketStore, lines: Iterable[str]) -> int:

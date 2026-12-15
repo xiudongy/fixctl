@@ -207,13 +207,10 @@ def test_setup_claude_installs_agents_and_refuses_corrupt_settings(tmp_path: Pat
     res = setup_runtime("claude", tmp_path, scope="project")
     assert {Path(agent).stem for agent in res["agents"]} == {
         "fixctl-reproducer",
-        "fixctl-builder",
-        "fixctl-scanner",
         "fixctl-fixer",
         "fixctl-reviewer",
-        "fixctl-harvester",
     }
-    assert (tmp_path / ".claude" / "agents" / "fixctl-builder.md").is_file()
+    assert (tmp_path / ".claude" / "agents" / "fixctl-reproducer.md").is_file()
     assert (tmp_path / ".claude" / "agents" / "fixctl-reviewer.md").is_file()
     assert (tmp_path / ".claude" / "agents" / "fixctl-fixer.md").is_file()
 
@@ -309,10 +306,9 @@ def test_review_cross_reviewer_finding_collision_and_rework_reopens_fix(
             "not_verified": [],
         },
     )
-    from fixctl.core.models import Tier
 
     with store.transaction() as st:
-        st.tier = Tier.T2
+        st.review_reasons = ["authorization rules changed"]
     check_unchanged_tests(repo, "GH-305")
     assert main(["--repo", str(repo), "done", "GH-305", "fix"]) == 0
 
@@ -562,7 +558,7 @@ def test_subagent_stop_only_seals_head_for_actual_fixer(python_bug_repo: Path) -
     git(wt, "commit", "-m", "unauthorized commit")
 
     # Non-fixer `fixctl-*` subagents MUST NOT seal commits even though their names contain `fix`
-    for non_fixer in ("fixctl-reproducer", "fixctl-scanner", "fixctl-harvester"):
+    for non_fixer in ("fixctl-reproducer", "fixctl-scanner", "fixctl-harvester", "fixctl-builder"):
         code, _ = handle_hook_event(
             {
                 "hook_event_name": "SubagentStop",

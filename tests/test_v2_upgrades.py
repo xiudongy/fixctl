@@ -11,9 +11,7 @@ import pytest
 
 from fixctl.cli import main
 from fixctl.core.config import load_config
-from fixctl.core.context_pack import build_context_pack, match_domain_checklists
 from fixctl.core.engine import compute_next
-from fixctl.core.harvest import collect_harvest, promote_checklists
 from fixctl.core.hook import handle_hook_event
 from fixctl.core.scan import run_pattern_scan
 from fixctl.core.scorecard import build_scorecard
@@ -297,7 +295,7 @@ def test_l0_architecture_choice_requires_evidence_and_stops_for_human(python_bug
     assert store.read().stopped is None
 
 
-def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: Path) -> None:
+def test_parallel_reviews_keep_the_reviewer_profile_on_delta(python_bug_repo: Path) -> None:
     repo = python_bug_repo
     store, base_sha = _prepare_repro_passed(repo, "GH-706")
     # Configure custom `[models]` routing in .fixctl.toml
@@ -323,10 +321,9 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
         "scope.json",
         {"hits": [], "fix_plan": [{"file": "src/calc.py", "line": 3, "sha": base_sha, "change": "clamp"}]},
     )
-    from fixctl.core.models import Tier
 
     with store.transaction() as st:
-        st.tier = Tier.T2
+        st.review_reasons = ["authorization rules changed"]
     # Trigger plan review and approve
     assert main(["--repo", str(repo), "done", "GH-706", "scope"]) == 1
     assert main(["--repo", str(repo), "next", "GH-706"]) == 0
@@ -339,8 +336,9 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
     # Fixer next step generates context-pack-fix.md
     instr_fix = compute_next(store, cfg)
     assert instr_fix.step is not None and instr_fix.step.value == "fix"
-    assert "context-pack-fix.md" in instr_fix.brief
-    assert store.path("context-pack-fix.md").is_file()
+    assert "scope.json" in instr_fix.brief
+    assert not store.path("context-pack-fix.md").exists()
+    assert not store.path("context-pack-fix.json").exists()
 
     # Commit fix
     wt = Path(store.read().worktree)
@@ -364,9 +362,10 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
     assert {t["kind"] for t in instr_r1.parallel_tasks} == {"attack", "tests"}
     assert "PARALLEL TASKS (2):" in instr_r1.format_text()
     assert instr_r1.agent_line == "fixctl-reviewer model=pro effort=high"
-    assert store.path("context-pack-R1.md").is_file()
+    assert not store.path("context-pack-R1.md").exists()
+    assert "complete base..head diff" in instr_r1.brief
 
-    # Request rework in R1, commit narrow change on same file -> Round 2 uses delta mode + delta_reviewer model!
+    # Request rework in R1, commit narrow change on same file -> round 2 retains the reviewer profile and full diff.
     h1 = store.read().head_sha
     store.write_json(
         "review-R1-attack.json",
@@ -404,22 +403,9 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
     assert main(["--repo", str(repo), "verify", "GH-706"]) == 0
 
     instr_r2 = compute_next(store, cfg)
-    assert "mode delta" in instr_r2.brief
-    assert instr_r2.agent_line == "fixctl-reviewer model=flash effort=low"
-
-    # Harvest + promote checklists + verify blind reviewer pack excludes checklists while fix pack includes them
-    collect_harvest(store)
-    promoted = promote_checklists(store, cfg.checklists_root)
-    assert len(promoted) == 1
-    assert match_domain_checklists(cfg.checklists_root, ["src/calc.py"])
-    fix_pack = build_context_pack(
-        store, store.read(), cfg, out_md="p-fix.md", out_json="p-fix.json", include_blind_safe_only=False
-    )
-    blind_pack = build_context_pack(
-        store, store.read(), cfg, out_md="p-blind.md", out_json="p-blind.json", include_blind_safe_only=True
-    )
-    assert "Matched Domain Checklists" in Path(fix_pack["markdown_file"]).read_text(encoding="utf-8")
-    assert "Matched Domain Checklists" not in Path(blind_pack["markdown_file"]).read_text(encoding="utf-8")
+    assert "complete base..head diff" in instr_r2.brief
+    assert h1 not in instr_r2.brief
+    assert instr_r2.agent_line == instr_r1.agent_line
 
     # Scorecard exposes v2 telemetry
     sc = build_scorecard(store)

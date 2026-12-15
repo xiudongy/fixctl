@@ -33,12 +33,12 @@
 
 | 六大核心价值 | `fixctl` 在生产系统中的硬保障 |
 | --- | --- |
-| **可控** | 独立 worktree、风险分级、有限重试与增量返修。 |
+| **可控** | 独立 worktree、风险识别、有限重试与增量返修。 |
 | **可审计（Auditable）** | 每一步都落盘结构化、经 Git 核验的证据（`preflight.json`、`ac.json`、`diagnosis.json`、`risk.json`、`related.json`、`test-quality.json`、`review-*.json`、`verify.json`、`scorecard.json`），所有人类签字严格绑定 `head_sha`、发现项 ID、操作者与时间戳。 |
 | **可信任（Trustworthy）** | 独立 Reviewer（`combined` 或 `attack` + `tests`）隔离运行且永不读 Fixer 的辩解；确定性 `verify-tests` 自动抓永真测试、死锁、全局泄漏与 Hunk 级变异逃逸；发布前 `STALE_BASE` 漂移拦截 + 隐私检查。 |
 | **不造假（Tamper-Proof）** | 复现后 SHA-256 冻结 `ac.json` 与复现脚本；同脚本 `base (RED)` vs `fix (GREEN)` 对照证明；`SubagentStop` 密码学 **Agent Seals** 签封审查文件与 Fixer Commit；`PreToolUse` AST 级 Shell 护栏禁止篡改状态、禁用印章或跳过门禁；最终结论标签由代码纯确定性计算。 |
 | **人机权责清晰（Clear Authority）** | AI 负责隔离区内的排查、编码、测试与举证；`fixctl` 负责确定性执法；**人类独占一切红线拍板权**（`waive`、`accept`、`decide`、`architecture_choice` 与最终合并 PR），Agent 从技术上无法越权代签。 |
-| **极大提升效率（Delivery efficiency）** | 对话里一句 `/fixctl #418` 或自然语言即可跑完全流程；绝不打断你当前分支开发；`attack + tests` 并行盲审；确定性 2-Hop 上下文包与 Smart Delta Pack 大幅省 Token；`revise` 复用 `base` 证明；`harvest --promote-checklists` 让每次修 Bug 沉淀为领域 Checklist 自动反哺下一次修复。 |
+| **交付效率** | 用 `/fixctl #418` 启动，在独立 worktree 中修复。角色间直接传递原始证据的路径，返工时复用仍然有效的 base 记录，独立审查可以并行。 |
 
 ---
 
@@ -50,8 +50,8 @@
 | **口头宣称“已修复”** | 看一眼代码或只跑一遍单侧测试就报喜 | 强制用**同一份冻结脚本**在 detached `base`（**RED**）与 `fix`（**GREEN**）双侧实测对照 |
 | **假测试 / 永真测试 / 死锁** | 写出在 `base` 上也能过的“水测试”或泄漏全局状态 | `fixctl verify-tests` 确定性审计：**base 快速失败校验 + 死锁超时 + JS 全局泄漏守卫 + Hunk 级变异测试** |
 | **自写自审（确认偏误）** | 同一个上下文自己写补丁、自己夸自己没问题 | 独立派发**盲审 Subagent**（`attack` + `tests`），不看 Fixer 辩解；`SubagentStop` 落盘 SHA-256 印章 |
-| **高危改动隐身** | “只改一行”悄悄碰了鉴权、计费、锁、SQL 或数据库迁移 | `fixctl risk` 客观扫描 Diff 内容与路径，自动升档 **`T1 → T2 → T3`** |
-| **Review 返工夹带私货** | 同事提个小意见，返工时改坏别的模块还跳过验证 | `fixctl revise` 按客观 Diff 定轨（`lite / unit / proof / full`），**Hard/Soft 地板不可绕过**且自动复用 `base` 证据 |
+| **高危改动隐身** | “只改一行”悄悄碰了鉴权、计费、锁、SQL 或数据库迁移 | `fixctl risk` 客观扫描 Diff 内容与路径，列出需要独立审查的原因 |
+| **Review 返工夹带私货** | 同事提个小意见，返工时改坏别的模块还跳过验证 | 每个新提交都重新审查和验证，输入匹配时复用 base 证据。 |
 | **弄脏工作区 / 危险 Git 操作** | 直接改你手头的未提交代码，`git add .`、`--no-verify`、强推 | 每单独立 `.fixctl/worktrees/<ID>`；`PreToolUse` Hook 拦截 `git add .`、`--force`、`--no-verify`、直推 `main`、`gh pr merge` |
 | **编造根因行号** | 凭记忆瞎写文件名和行号 | `gate_diagnose` / `gate_scope` 调用 `git show` 在锁定 `base` 上实验每一条 `file:line@sha` 引用 |
 | **PR 泄露 `.env` 密钥** | 把调试输出里的 Token / 数据库连接串贴进 PR 描述 | `fixctl render` 扫描本地 `.env` 真实密钥值与凭证正则，命中直接退出码 `3` 熔断发布 |
@@ -61,10 +61,11 @@
 
 ## 代码交付流程
 
+五个阶段是 Investigate、Fix、Review、Proof 和 Publish。`fixctl next` 同时保留可恢复的 step。详见[证据要求和复用条件](docs/ADAPTIVE-DELIVERY.md)与[本地配对测试结果](docs/DELIVERY-COMPARISON.zh-CN.md)。
+
 ```mermaid
 flowchart TD
-    A["/fixctl #418"] --> B["Reproducer · 确认 base RED，冻结 AC"]
-    B --> C["Builder · diagnose + scope"]
+    A["/fixctl #418"] --> C["Investigator · base RED + diagnose + scope"]
     C -->|风险较高| D["独立方案审查"]
     C -->|常规改动| E["Fix + risk + related + verify-tests"]
     D --> E
@@ -80,7 +81,7 @@ flowchart TD
 
 已有实测结果时，`combined` 或 `tests` Reviewer 可在同一会话审查证据并记录对应的 digest。没有匹配的审查记录时，`next` 会派发独立的 Evidence Review。
 
-非代码结论可用 `fixctl classify <TICKET> --t0 <verdict>`。Duplicate 和 wontfix 直接进入发布，其他 T0 结论需要复现与独立审查。
+非代码结论可用 `fixctl classify <TICKET> --conclusion <verdict>`。Duplicate 和 wontfix 直接进入发布，其他非代码结论需要复现与独立审查。
 
 ---
 
@@ -108,7 +109,7 @@ flowchart TD
 | 环节 / 权力 | AI Agent（`/fixctl` Skill） | `fixctl` 确定性控制面 | 人类工程师 |
 | --- | :---: | :---: | :---: |
 | 复现问题、根因定位、同类扫描、编码与补单测 | **负责执行** *(隔离 worktree 内)* | 核验 Git 引用、冻结 AC、跑门禁 | — |
-| 风险定级（`T0`–`T3`）、`base vs fix` 实测、测试质量变异审计 | 按指令触发 | **独占判定** *(确定性，不可讨价还价)* | 通过 `.fixctl.toml` 定义红线 |
+| 识别审查条件、`base vs fix` 实测、测试质量变异审计 | 按指令触发 | **独占判定** *(确定性，不可讨价还价)* | 通过 `.fixctl.toml` 定义红线 |
 | 独立盲审（`attack`、`tests`、`plan`、`conclusion`） | **隔离 Reviewer 子 Agent** | 强制盲审隔离 + SHA-256 印章校验 | — |
 | 计算最终诚实结论标签（`Fixed` / `Partly fixed` / `Not proven`…） | 无权修改 | **独占计算** *(严格来自门禁记录)* | 在 PR 中一眼审阅 |
 | 局部修补 vs 架构级消除方案选择（`ARCHITECTURE_CHOICE`） | 提供有仓库证据支撑的选项 | 编码前强制 `STOP` 等待确认 | **独占拍板权** |
@@ -124,7 +125,7 @@ PR 正文由 `fixctl render` 根据真实门禁 JSON **确定性渲染**（并�
 ```markdown
 ## GH-418: Coupon exceeding subtotal produces negative checkout total
 
-**Verdict:** `Fixed` · **Verification Tier:** `T2` · **Head:** `d4e89b1c2a`
+**Verdict:** `Fixed` · **Head:** `d4e89b1c2a`
 
 ### Root Cause
 - **First wrong decision:** `src/billing/pricing.ts:42@a9f31c2e80` — `applyCoupon()` subtracted fixed discount without clamping floor at `0`.
@@ -167,7 +168,7 @@ uv tool install git+https://github.com/xiudongy/fixctl.git
 # 2. 自动探测单仓 / Monorepo 技术栈，生成 .fixctl.toml 并把 .fixctl/ 加入 .gitignore
 fixctl init
 
-# 3. 安装 /fixctl Skill、斜杠命令、6 个隔离角色与安全护栏 Hook
+# 3. 安装 /fixctl Skill、斜杠命令、3 个隔离角色与安全护栏 Hook
 fixctl setup claude        # 或：fixctl setup codex | fixctl setup antigravity
                            # 个人跨多仓试用可加 --scope user
 
@@ -183,7 +184,7 @@ fixctl doctor
 # 端到端修一个生产 GitHub Issue：
 /fixctl https://github.com/org/repo/issues/418
 
-# 处理 PR Review / CI / QA 反馈（四轨增量返工，复用已验证的 base 证据）：
+# 处理 PR Review / CI / QA 反馈（增量返工，复用已验证的 base 证据）：
 /fixctl revise GH-418 处理空购物车列表和负数税率边界
 
 # 人类在 GitHub PR 评论回复 /fixctl accept|decide|revise 后恢复推进：
@@ -195,7 +196,7 @@ fixctl doctor
 
 | 宿主运行时 | 装配命令 | 安装的入口与护栏 | 对话唤起方式 |
 | --- | --- | --- | --- |
-| **Claude Code** | `fixctl setup claude` | `.claude/skills/fixctl/`、`.claude/commands/fixctl.md`、6 个 `.claude/agents/fixctl-*.md`、`.claude/settings.json` Hook | `/fixctl #418` |
+| **Claude Code** | `fixctl setup claude` | `.claude/skills/fixctl/`、`.claude/commands/fixctl.md`、3 个 `.claude/agents/fixctl-*.md`、`.claude/settings.json` Hook | `/fixctl #418` |
 | **OpenAI Codex** | `fixctl setup codex` | `.codex/skills/fixctl/`、`.codex/prompts/fixctl.md`、`.codex/hooks.json` | `/prompts:fixctl #418` / `$fixctl` |
 | **Antigravity (AGY)** | `fixctl setup antigravity` | `.agents/skills/fixctl/`、`.agents/workflows/fixctl.md`、`.agents/hooks.json` | `/fixctl #418` |
 
@@ -207,10 +208,8 @@ fixctl doctor
 
 - **零工作区打断**：每单都在 `.fixctl/worktrees/<TICKET>` 独立运行（支持 `worktree_setup_cmd` 自动装依赖），你继续在主工作区写业务，AI 在后台并行修 Bug。
 - **双盲审并行提速**：默认 `parallel_reviews = true`，同一轮并发拉起 `R1-attack` 与 `R1-tests`，实际节省时间取决于两项任务的耗时。
-- **确定性 2-Hop 上下文导航包 & Smart Delta Pack（`fixctl pack`）**：自动提取修改函数与共享状态键、生成 2-Hop 调用者/状态读写地图；返工轮自动切换 `delta`（新增文件或状态键时自动扩为 `expanded_delta`），大幅降低 Reviewer Token 消耗且对盲审严格隐藏 Fixer 解释（`--blind`）。
-- **四轨增量 `revise` + `base` 证据复用**：PR 打回时无需从头重跑，按改动风险自动路由至 `lite / unit / proof / full`，且复用 SHA-256 匹配的 `base` 侧证明。
-- **按角色分层路由模型与推理力度（`[models]`）**：`builder`、`fixer`、全量 `reviewer` 用高推理档位，`delta_reviewer` 用中档，`harvester` 用低档，质量与成本兼得。
-- **工程记忆自动复利（`harvest --promote-checklists`）**：每单高价值盲审发现自动提炼为 `<= 15` 行的领域 Checklist 写入 `.fixctl/checklists/*.md`（按文件 glob 精准匹配），后续修同类代码自动注入 Fixer 上下文，**帮助发现同类问题**。
+- 每次返工都验证新提交，输入匹配时复用 base 结果。
+- 三个角色默认继承当前模型，可用 `[models]` 分别指定。
 - **纯标准库极速启动**：Python 3.12+ 零外部依赖（`dependencies = []`），CLI 启动 `< 40ms`。
 
 ---
@@ -227,16 +226,11 @@ fixctl doctor
 | **`Partly fixed`** | 核心证明已跑，但存在人类豁免（`waive`）、`unproven` AC、Guard 未全绿或 CI 仍处于 `pending`。 |
 | **`Not proven`** | 未完成同脚本 `base vs fix` 实测或未满足 defect AC。**严禁直接合并。** |
 
-*（`T0` 非代码结论共 5 种：`Not a defect: works as designed` · `Not a code defect: configuration or data` · `Already fixed on main` · `Duplicate of an existing issue` · `Won't fix`。）*
+*（非代码结论共 5 种：`Not a defect: works as designed` · `Not a code defect: configuration or data` · `Already fixed on main` · `Duplicate of an existing issue` · `Won't fix`。）*
 
-### 风险等级自动升档规则（`T0`–`T3`）
+### 什么情况下需要分开审查
 
-| 等级 | 自动触发条件 |
-| --- | --- |
-| **`T0`** | 经盲审确认的非代码结论（`by_design`、`config_or_data`、`fixed_on_main`、`duplicate`、`wontfix`）。 |
-| **`T1`** | 局部低风险补丁（`<= 2` 个生产文件、`<= 50` 行生产改动、0 风险命中、单包内）。 |
-| **`T2`** | 超过体量阈值；或命中内置/自定义高危模式（`auth_permission`、`money_billing`、`destructive_delete`、`concurrency_lock`、`sql_query_mutation`、`external_network`、`time_timezone`、`state_transition`）；或修改契约文件（`openapi*`、`*.proto`、`*.graphql`、`schema/`）；或同时修复多个同类缺陷点。 |
-| **`T3`** | 修改数据库 Migration（`migrations/`、`alembic/`、`flyway/`、`liquibase/`、`prisma/migrations/`、`*.sql`）；或跨 `>= 2` 个 Monorepo 子包协同改动；或 defect AC 依赖故障注入（`injected`）。 |
+默认由同一位独立 Reviewer 检查代码与测试。改动触及敏感逻辑、契约、迁移、多个包、多个同类缺陷点，超过配置的规模阈值，或复现依赖注入条件时，分别执行 `attack` 和 `tests`。`fixctl status` 显示触发原因，这类修改由人工合并。普通返工也会加强审查。
 
 ---
 
@@ -258,7 +252,7 @@ fixctl doctor
 | [**Production Playbook & 12 Scenarios (English)**](docs/USER-GUIDE.en.md) | 英文版完整生产落地手册与 12 大场景实战。 |
 | [**English README**](README.md) | 英文项目首页。 |
 | [**技术设计文档（Tech Design）**](docs/TECH-DESIGN.md) | 六边形架构、JSON 数据契约、适配器协议与安全实现细节。 |
-| [**MVP 规范**](docs/MVP-SPEC.md) | 设计原则与风险分级。 |
+| [**MVP 规范**](docs/MVP-SPEC.md) | 设计原则与风险识别。 |
 | [**内置通用 Skill**](fixctl/skill/SKILL.md) | Agent 实际执行的控制面编排循环与规则。 |
 
 ---

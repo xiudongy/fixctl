@@ -10,7 +10,7 @@ from fixctl.cli import main
 from fixctl.core.config import FixctlConfig, VerifierConfig, load_config
 from fixctl.core.engine import steps_for_state
 from fixctl.core.gates import required_review_kinds
-from fixctl.core.models import ReviewKind, Step, Tier
+from fixctl.core.models import ReviewKind, Step
 from fixctl.core.state import TicketState
 
 
@@ -31,7 +31,7 @@ def test_fresh_project_needs_no_profile_or_cost(python_bug_repo: Path, capsys):
     cfg = load_config(repo)
     assert steps_for_state(state, cfg)[-4:] == (Step.VERIFY, Step.REVIEW, Step.EVIDENCE, Step.PUBLISH)
     assert required_review_kinds(cfg, state) == (ReviewKind.COMBINED,)
-    state.tier = Tier.T2
+    state.review_reasons = ["authorization rules changed"]
     assert required_review_kinds(cfg, state) == (ReviewKind.ATTACK, ReviewKind.TESTS)
 
 

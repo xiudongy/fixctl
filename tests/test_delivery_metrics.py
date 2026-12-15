@@ -94,7 +94,8 @@ def test_legacy_revision_keeps_original_publish_time(tmp_path: Path):
         store.path("render").mkdir(exist_ok=True)
         store.path("render/" + name).write_text("ok")
     store.write_json("published.json", {"head_sha": "b"})
-    assert run_done_gate(store, Step.PUBLISH, FixctlConfig(repo_root=tmp_path)).passed
+    # A legacy flag may not waive current evidence. The historical timestamp remains reportable.
+    assert not run_done_gate(store, Step.PUBLISH, FixctlConfig(repo_root=tmp_path)).passed
     assert build_scorecard(store)["engineering_seconds"] == 300
 
 

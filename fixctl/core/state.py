@@ -8,7 +8,7 @@ import os
 import re
 import tempfile
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
 
 from fixctl import __version__
-from fixctl.core.models import HEAD_BOUND, ReviewKind, Step, StopReason, Tier, Verdict
+from fixctl.core.models import HEAD_BOUND, ReviewKind, Step, StopReason, Verdict
 
 SAFE_TICKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -54,14 +54,7 @@ class GateRecord:
     details: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "step": self.step,
-            "passed": self.passed,
-            "head": self.head,
-            "at": self.at,
-            "reasons": self.reasons,
-            "details": self.details,
-        }
+        return asdict(self)
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> GateRecord:
@@ -85,14 +78,7 @@ class ReviewIssue:
     issued_at: str
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "kind": self.kind,
-            "round": self.round,
-            "head": self.head,
-            "file": self.file,
-            "issued_at": self.issued_at,
-        }
+        return asdict(self)
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> ReviewIssue:
@@ -115,7 +101,7 @@ class TicketState:
     head_sha: str = ""
     branch: str = ""
     worktree: str = ""
-    tier: Tier = Tier.T1
+    review_reasons: list[str] = field(default_factory=list)
     conclusion: Verdict | None = None
     version: str = __version__
     created_at: str = field(default_factory=utc_now)
@@ -188,32 +174,7 @@ class TicketState:
         self.stopped = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "version": self.version,
-            "ticket": self.ticket,
-            "title": self.title,
-            "issue_ref": self.issue_ref,
-            "base_sha": self.base_sha,
-            "head_sha": self.head_sha,
-            "branch": self.branch,
-            "worktree": self.worktree,
-            "tier": self.tier.value,
-            "conclusion": self.conclusion.value if self.conclusion else None,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "run": self.run,
-            "stopped": self.stopped,
-            "gates": [g.to_dict() for g in self.gates],
-            "attempts": self.attempts,
-            "reviews": [r.to_dict() for r in self.reviews],
-            "waivers": self.waivers,
-            "decisions": self.decisions,
-            "acceptances": self.acceptances,
-            "seals": self.seals,
-            "active_revision": self.active_revision,
-            "revisions": self.revisions,
-            "facts": self.facts,
-        }
+        return asdict(self)
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> TicketState:
@@ -223,6 +184,14 @@ class TicketState:
         seals.setdefault("files", {})
         seals.setdefault("heads", [])
         raw_conc = d.get("conclusion")
+        # Read legacy tickets conservatively. Persist only the decision and its reasons.
+        reasons = list(d.get("review_reasons", []))
+        if "tier" in d and d["tier"] not in ("T0", "T1", "T2", "T3"):
+            raise ValueError("Unknown legacy ticket tier")
+        if d.get("tier") == "T0" and not raw_conc:
+            raise ValueError("Legacy non-code ticket has no conclusion")
+        if d.get("tier") in ("T2", "T3"):
+            reasons.append("independent reviews required by previous version")
         return TicketState(
             version=str(d.get("version", __version__)),
             ticket=str(d["ticket"]),
@@ -232,7 +201,7 @@ class TicketState:
             head_sha=str(d.get("head_sha", "")),
             branch=str(d.get("branch", "")),
             worktree=str(d.get("worktree", "")),
-            tier=Tier(str(d.get("tier", "T1"))),
+            review_reasons=reasons,
             conclusion=Verdict(str(raw_conc)) if raw_conc else None,
             created_at=str(d.get("created_at", utc_now())),
             updated_at=str(d.get("updated_at", utc_now())),
@@ -288,23 +257,13 @@ class TicketStore:
         self.ensure_dir()
         state.updated_at = utc_now()
         state.version = __version__
-        payload = json.dumps(state.to_dict(), indent=2, ensure_ascii=False) + "\n"
-        fd, tmp = tempfile.mkstemp(dir=str(self.dir), prefix=".state-", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, self.state_path)
-        except Exception:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
+        self.write_json("state.json", state.to_dict())
 
     @contextlib.contextmanager
-    def lock(self) -> Iterator[None]:
+    def lock(self, *, verification: bool = False) -> Iterator[None]:
         self.ensure_dir()
-        with open(self.lock_path, "a+", encoding="utf-8") as lock_fh:
+        path = self.path(".verify.lock") if verification else self.lock_path
+        with open(path, "a+", encoding="utf-8") as lock_fh:
             if fcntl is not None:
                 fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             try:

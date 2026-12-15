@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from fixctl.core.config import FixctlConfig, load_config, strip_dot_slash
-from fixctl.core.engine import missing_prerequisites
+from fixctl.core.decision import missing_prerequisites
 from fixctl.core.git_ops import current_head, is_production_file
-from fixctl.core.models import Step, Tier
+from fixctl.core.models import Step
 from fixctl.core.seals import record_file_seal, record_head_seal
 from fixctl.core.state import TicketStore, utc_now
 
@@ -732,9 +732,7 @@ def _is_reviewer_agent(agent_type: str) -> bool:
 
 
 def _is_fixer_agent(agent_type: str) -> bool:
-    if agent_type in ("fix", "builder"):
-        return True
-    return bool(re.search(r"(?:^|[^a-z0-9])(?:fixer|builder)(?:$|[^a-z0-9])", agent_type))
+    return agent_type == "fix" or bool(re.search(r"(?:^|[^a-z0-9])fixer(?:$|[^a-z0-9])", agent_type))
 
 
 def _is_in_tickets_root(raw_path: str, tickets_root: Path | None) -> bool:
@@ -782,8 +780,8 @@ def _check_worktree_write_gate(target_path: Path, cfg: FixctlConfig | None) -> s
         state = store.read()
     except Exception:
         return None
-    if state.tier == Tier.T0:
-        return f"Refused editing worktree file `{rel_file}`: ticket {ticket} is classified as T0 (no code fix)."
+    if state.conclusion is not None:
+        return f"Refused editing worktree file `{rel_file}`: ticket {ticket} is classified as a non-code conclusion."
 
     missing = missing_prerequisites(state, Step.FIX, cfg)
     if not missing:

@@ -529,6 +529,10 @@ def run_test_quality(
             prod_files.append(rel)
 
     findings: list[dict[str, Any]] = []
+
+    def finding(code: str, severity: str, detail: str) -> None:
+        findings.append({"code": code, "severity": severity, "detail": detail})
+
     if not test_files:
         report: dict[str, Any] = {
             "ticket": state.ticket,
@@ -596,40 +600,20 @@ def run_test_quality(
                 if h_code != 0:
                     hygiene_failures.append(f"{pkg.name}: {h_out[-240:]}")
         if hygiene_failures:
-            findings.append(
-                {
-                    "code": "HYGIENE_FAILED",
-                    "severity": "medium",
-                    "detail": "; ".join(hygiene_failures[:3]),
-                }
-            )
+            finding("HYGIENE_FAILED", "medium", "; ".join(hygiene_failures[:3]))
 
         all_leaked = sorted(set(all_leaked))
         all_unhandled = sorted(set(all_unhandled))
         if all_leaked:
-            findings.append(
-                {
-                    "code": "GLOBAL_LEAK",
-                    "severity": "medium",
-                    "detail": f"Test(s) leaked globalThis keys: {', '.join(all_leaked[:10])}",
-                }
-            )
+            finding("GLOBAL_LEAK", "medium", f"Test(s) leaked globalThis keys: {', '.join(all_leaked[:10])}")
         if all_unhandled:
-            findings.append(
-                {
-                    "code": "UNHANDLED_REJECTION",
-                    "severity": "high",
-                    "detail": f"Test(s) emitted unhandled rejection(s): {'; '.join(all_unhandled[:5])}",
-                }
+            finding(
+                "UNHANDLED_REJECTION",
+                "high",
+                f"Test(s) emitted unhandled rejection(s): {'; '.join(all_unhandled[:5])}",
             )
         if not head_ok and not all_leaked and not all_unhandled:
-            findings.append(
-                {
-                    "code": "HEAD_TESTS_FAILED",
-                    "severity": "high",
-                    "detail": "Changed test file(s) failed on head.",
-                }
-            )
+            finding("HEAD_TESTS_FAILED", "high", "Changed test file(s) failed on head.")
 
         # 2. Base fast-fail / deadlock / tautology check (only meaningful when production code changed;
         # a test-only fix overlaid onto unchanged base production code is identical to head!)
@@ -664,14 +648,10 @@ def run_test_quality(
                     code, out = _run_cmd(cmd, pkg_cwd, timeout=timeout + 2.0)
                     if _unavailable(code, out):
                         base_deadlocked = True
-                        findings.append(
-                            {
-                                "code": "DEADLOCK_ON_BASE",
-                                "severity": "medium",
-                                "detail": (
-                                    f"Base check in {pkg.name} interrupted or timed out (exit {code}, {timeout}s budget)."
-                                ),
-                            }
+                        finding(
+                            "DEADLOCK_ON_BASE",
+                            "medium",
+                            f"Base check in {pkg.name} interrupted or timed out (exit {code}, {timeout}s budget).",
                         )
                     elif code != 0:
                         any_failed = True
@@ -680,12 +660,10 @@ def run_test_quality(
                         base_failed_fast = True
                     else:
                         base_tautology = True
-                        findings.append(
-                            {
-                                "code": "TAUTOLOGY_ON_BASE",
-                                "severity": "high",
-                                "detail": "All changed test files passed on unfixed base (defect not exercised).",
-                            }
+                        finding(
+                            "TAUTOLOGY_ON_BASE",
+                            "high",
+                            "All changed test files passed on unfixed base (defect not exercised).",
                         )
             finally:
                 run_git(cfg.repo_root, "worktree", "remove", "--force", str(base_wt))
@@ -723,6 +701,18 @@ def run_test_quality(
                         and run_worktree_setup(mut_wt, cfg.repo_root, cfg.worktree_setup_cmd).code
                     ):
                         raise RuntimeError("mut_wt setup failed during test quality")
+
+                    def probe(prefix: str) -> tuple[int, str]:
+                        """Stop at the first killed or unavailable mutant. Only survivors need slower batches."""
+                        for idx, (pkg, files, timeout) in enumerate(groups):
+                            cmd, cwd = _build_test_command(
+                                pkg, mut_wt, files, timeout, junit_path=tmp / f"{prefix}-{idx}.xml"
+                            )
+                            code, output = _run_cmd(cmd, cwd, timeout=timeout + 2.0)
+                            if code or _unavailable(code, output):
+                                return code, output
+                        return 0, ""
+
                     for idx, hunk in enumerate(hunks):
                         patch_file = tmp / f"hunk-{idx}.patch"
                         patch_file.write_text(hunk.patch_text, encoding="utf-8")
@@ -741,32 +731,18 @@ def run_test_quality(
                             )
                             break
                         try:
-                            hunk_killed = False
-                            for m_idx, (pkg, files, timeout) in enumerate(groups):
-                                cmd, pkg_cwd = _build_test_command(
-                                    pkg,
-                                    mut_wt,
-                                    files,
-                                    int(timeout),
-                                    junit_path=tmp / f"mut-{idx}-{m_idx}.xml",
-                                )
-                                code, out = _run_cmd(cmd, pkg_cwd, timeout=timeout + 2.0)
-                                if _unavailable(code, out):
-                                    unavailable = True
-                                    findings.append(
-                                        dict(
-                                            code="MUTATION_UNAVAILABLE",
-                                            severity="high",
-                                            detail=f"{hunk.file}:{hunk.start_line} exit={code}",
-                                        )
+                            code, out = probe(f"mut-{idx}")
+                            if _unavailable(code, out):
+                                unavailable = True
+                                findings.append(
+                                    dict(
+                                        code="MUTATION_UNAVAILABLE",
+                                        severity="high",
+                                        detail=f"{hunk.file}:{hunk.start_line} exit={code}",
                                     )
-                                    break
-                                if code != 0:
-                                    hunk_killed = True
-                                    break
-                            if unavailable:
+                                )
                                 break
-                            if hunk_killed:
+                            if code:
                                 killed += 1
                             else:
                                 entry = {
@@ -775,15 +751,11 @@ def run_test_quality(
                                     "end_line": hunk.end_line,
                                 }
                                 survived.append(entry)
-                                findings.append(
-                                    {
-                                        "code": "SURVIVED_MUTANT",
-                                        "severity": "medium",
-                                        "detail": (
-                                            f"Reverting prod hunk {hunk.file}:{hunk.start_line}-{hunk.end_line} "
-                                            "still passed all changed tests (weak test or dead code)."
-                                        ),
-                                    }
+                                finding(
+                                    "SURVIVED_MUTANT",
+                                    "medium",
+                                    f"Reverting prod hunk {hunk.file}:{hunk.start_line}-{hunk.end_line} "
+                                    "still passed all changed tests (weak test or dead code).",
                                 )
                         finally:
                             if not existed:
@@ -817,22 +789,10 @@ def run_test_quality(
                         mut_lines[idx_line] = mm.mutated + line_ending
                         target_f.write_text("".join(mut_lines), encoding="utf-8")
                         try:
-                            mm_killed = False
-                            mm_invalid = False
-                            for mm_idx, (pkg, files, timeout) in enumerate(groups):
-                                cmd, pkg_cwd = _build_test_command(
-                                    pkg, mut_wt, files, int(timeout), junit_path=tmp / f"mm-{mm_idx}.xml"
-                                )
-                                code, out = _run_cmd(cmd, pkg_cwd, timeout=timeout + 2.0)
-                                if code != 0:
-                                    if _unavailable(code, out) or SYNTAX_ERR_RE.search(out):
-                                        mm_invalid = True
-                                    else:
-                                        mm_killed = True
-                                    break
-                            if mm_invalid:
+                            code, out = probe(f"mm-{mm.line}")
+                            if _unavailable(code, out) or (code and SYNTAX_ERR_RE.search(out)):
                                 micro_invalid += 1
-                            elif mm_killed:
+                            elif code:
                                 micro_killed += 1
                             else:
                                 micro_survived.append(

@@ -616,23 +616,8 @@ class GitHubCommentChannel:
                 )
                 continue
 
-            m_revise = re.match(
-                r"^revise(?:\s+(lite|unit|proof|full))?(?:\s+(--no-proof))?(?:\s+(--no-ai-review))?:\s*(.+)$",
-                rest,
-                re.I,
-            )
-            if m_revise:
-                cmds.append(
-                    HumanCommand(
-                        kind="revise",
-                        target=(m_revise.group(1) or "proof").lower(),
-                        reason=m_revise.group(4).strip(),
-                        options={
-                            "no_proof": bool(m_revise.group(2)),
-                            "no_ai_review": bool(m_revise.group(3)),
-                        },
-                    )
-                )
+            if m := re.match(r"^revise:\s*(.+)$", rest, re.I):
+                cmds.append(HumanCommand(kind="revise", target="", reason=m.group(1).strip()))
                 continue
 
             m_redo = re.match(r"^redo\s+(repro|diagnose|scope|fix|review|verify|publish)\b", rest, re.I)

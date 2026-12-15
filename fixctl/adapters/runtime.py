@@ -11,18 +11,8 @@ from typing import Any
 CLAUDE_AGENT_ROLES: dict[str, dict[str, str]] = {
     "fixctl-reproducer": {
         "role_file": "reproducer.md",
-        "description": "Reproduce a defect objectively on locked base and author frozen ac.json checks.",
+        "description": "Reproduce on locked base, define independent ACs, trace the cause and prepare scope.",
         "tools": "Read, Grep, Glob, Write, Bash",
-    },
-    "fixctl-scanner": {
-        "role_file": "scanner.md",
-        "description": "Scan repository for sibling defect sites and draft scope.json fix plan.",
-        "tools": "Read, Grep, Glob, Write, Bash",
-    },
-    "fixctl-builder": {
-        "role_file": "builder.md",
-        "description": "Diagnose, scope and fix after independent reproduction. Hand off plan review or disjoint work when required.",
-        "tools": "Read, Grep, Glob, Edit, Write, Bash",
     },
     "fixctl-fixer": {
         "role_file": "fixer.md",
@@ -32,11 +22,6 @@ CLAUDE_AGENT_ROLES: dict[str, dict[str, str]] = {
     "fixctl-reviewer": {
         "role_file": "reviewer.md",
         "description": "Independent adversarial blind reviewer (combined, attack, tests, evidence, plan, conclusion). Never reads fixer prose.",
-        "tools": "Read, Grep, Glob, Write, Bash",
-    },
-    "fixctl-harvester": {
-        "role_file": "harvester.md",
-        "description": "Collect reusable facts, shapes, and gaps into harvest.json at ticket close.",
         "tools": "Read, Grep, Glob, Write, Bash",
     },
 }

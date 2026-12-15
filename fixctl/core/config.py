@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import tomllib
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
-
-from fixctl.core.models import Tier
 
 CONFIG_FILENAME = ".fixctl.toml"
 
@@ -99,8 +98,6 @@ class GovernanceConfig:
     drift_check: bool = True
     drift_max_commits: int = 0
     parallel_reviews: bool = True
-    parallel_fix_shards: bool = True
-    auto_harvest_on_publish: bool = True
     verify_tests_timeout_seconds: int = 15
     slow_test_globs: tuple[str, ...] = ()
     slow_test_timeout_seconds: int = 180
@@ -112,61 +109,13 @@ class GovernanceConfig:
 
 @dataclass(frozen=True)
 class ModelsConfig:
-    main: str = "main model=inherit effort=medium"
-    reproducer: str = "fixctl-reproducer model=inherit effort=medium"
-    reproducer_high: str = "fixctl-reproducer model=inherit effort=high"
-    scanner: str = "fixctl-scanner model=inherit effort=medium"
-    builder: str = "fixctl-builder model=inherit effort=high"
-    fixer: str = "fixctl-fixer model=inherit effort=high"
-    rework_fixer: str = "fixctl-fixer model=inherit effort=high"
-    fast_fixer: str = "fixctl-fixer model=inherit effort=medium"
-    reviewer: str = "fixctl-reviewer model=inherit effort=high"
-    tests_reviewer: str = "fixctl-reviewer model=inherit effort=medium"
-    delta_reviewer: str = "fixctl-reviewer model=inherit effort=medium"
-    harvester: str = "fixctl-harvester model=inherit effort=low"
+    main: str = "main model=inherit"
+    reproducer: str = "fixctl-reproducer model=inherit"
+    fixer: str = "fixctl-fixer model=inherit"
+    reviewer: str = "fixctl-reviewer model=inherit"
 
-    def for_role(
-        self,
-        actor: str,
-        *,
-        tier: Tier = Tier.T1,
-        delta: bool = False,
-        review_kind: str = "",
-        high_risk: bool = False,
-        failed_attempts: int = 0,
-        rework: bool = False,
-        shard_tier: str = "",
-    ) -> str:
-        """Select model/effort profile by role, ticket risk tier, and failure escalation.
-
-        Quality-critical judgment nodes (`builder`, T2+/retried `reproducer`, core/rework `fixer`,
-        full `attack` review, and high-risk/T3 `delta` reviews) stay on high reasoning profiles.
-        """
-        if actor == "reviewer":
-            if review_kind == "tests":
-                return self.reviewer if failed_attempts > 0 else self.tests_reviewer
-            if delta:
-                if high_risk or tier == Tier.T3 or failed_attempts > 0:
-                    return self.reviewer
-                return self.delta_reviewer
-            return self.reviewer
-        if actor == "reproducer":
-            if tier in (Tier.T2, Tier.T3) or high_risk or failed_attempts > 0:
-                return self.reproducer_high
-            return self.reproducer
-        if actor == "fixer":
-            if rework:
-                return self.rework_fixer
-            if shard_tier.strip().lower() in ("medium", "fast", "low") and not high_risk and failed_attempts == 0:
-                return self.fast_fixer
-            return self.fixer
-        return {
-            "main": self.main,
-            "scanner": self.scanner,
-            "builder": self.builder,
-            "harvester": self.harvester,
-            "script": "script",
-        }.get(actor, actor)
+    def for_role(self, actor: str) -> str:
+        return getattr(self, actor) if actor in self.__dataclass_fields__ else actor
 
 
 @dataclass(frozen=True)
@@ -176,7 +125,7 @@ class TrackerConfig:
     team: str = ""
     gh_user: str = ""
     close_issue_on_merge: bool = True
-    close_t0_issue: str = "off"  # "off" | "fixed_on_main" | "all"
+    close_noncode_issue: str = "off"  # "off" | "fixed_on_main" | "all"
 
 
 @dataclass(frozen=True)
@@ -188,7 +137,6 @@ class ForgeConfig:
     auto_merge: str = "off"  # "off" | "github-auto" | "merge"
     merge_method: str = "squash"  # "squash" | "merge" | "rebase"
     delete_branch_on_merge: bool = True
-    auto_merge_max_tier: str = "T1"  # "T1" | "T2" | "T3"
     auto_merge_require_ci: bool = True
     auto_merge_ci_timeout_seconds: int = 600
 
@@ -215,7 +163,6 @@ class FixctlConfig:
     default_branch: str = "main"
     ticket_dir: str = ".fixctl/tickets"
     worktree_dir: str = ".fixctl/worktrees"
-    checklists_dir: str = ".fixctl/checklists"
     cache_dir: str = ".fixctl/cache"
     worktree_setup_cmd: str = ""
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
@@ -235,11 +182,6 @@ class FixctlConfig:
     @property
     def worktrees_root(self) -> Path:
         p = Path(self.worktree_dir).expanduser()
-        return p if p.is_absolute() else (self.repo_root / p).resolve()
-
-    @property
-    def checklists_root(self) -> Path:
-        p = Path(self.checklists_dir).expanduser()
         return p if p.is_absolute() else (self.repo_root / p).resolve()
 
     @property
@@ -310,6 +252,23 @@ def find_repo_root(start: Path | None = None) -> Path:
     return cur
 
 
+def _section(defaults: Any, raw: dict[str, Any], **normalized: Any) -> Any:
+    """Use the section's field types and defaults after validating policy above the conversion layer."""
+    values = {}
+    for option in fields(defaults):
+        key = option.name
+        if key not in raw or key in normalized:
+            continue
+        value, default = raw[key], getattr(defaults, key)
+        if isinstance(default, tuple):
+            values[key] = _as_str_tuple(value, default)
+        elif isinstance(default, dict):
+            values[key] = _as_str_dict(value)
+        else:
+            values[key] = type(default)(value)
+    return replace(defaults, **values, **normalized)
+
+
 def load_config(repo_root: Path | None = None) -> FixctlConfig:
     root = find_repo_root(repo_root)
     cfg_path = root / CONFIG_FILENAME
@@ -331,6 +290,9 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
     ver_raw = raw.get("verifier") or {}
     pkgs_raw = raw.get("packages") or []
 
+    # Old generated settings must not prevent existing projects from resuming.
+    gov_raw.pop("auto_harvest_on_publish", None)
+    gov_raw.pop("parallel_fix_shards", None)
     unknown = set(gov_raw) - {option.name for option in fields(GovernanceConfig)}
     if unknown:
         raise ValueError(
@@ -368,29 +330,19 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
         if not isinstance(item, dict):
             raise ValueError(f"packages[{idx}] must be a table")
         name = str(item.get("name") or f"pkg-{idx}").strip()
-        packages.append(
-            PackageConfig(
-                name=name,
-                path=str(item.get("path", ".")),
-                preset=str(item.get("preset", "auto")),
-                test_cmd=str(item.get("test_cmd", "")),
-                related_cmd=str(item.get("related_cmd", "")),
-                hygiene_cmd=str(item.get("hygiene_cmd", "")),
-                junit_path=str(item.get("junit_path", "")),
-                prod_globs=_as_str_tuple(item.get("prod_globs"), ("**/*",)),
-                test_globs=_as_str_tuple(item.get("test_globs"), DEFAULT_TEST_GLOBS),
-            )
-        )
+        packages.append(_section(PackageConfig(name=name), item, name=name))
     if not packages:
         packages.append(PackageConfig(name="root"))
 
     tracker_repo = str(tracker_raw.get("repo", ""))
     forge_repo = str(forge_raw.get("repo", "") or tracker_repo)
 
-    close_t0_issue = str(tracker_raw.get("close_t0_issue", "off")).strip().lower()
-    if close_t0_issue not in ("off", "fixed_on_main", "all"):
+    close_noncode_issue = (
+        str(tracker_raw.get("close_noncode_issue", tracker_raw.get("close_t0_issue", "off"))).strip().lower()
+    )
+    if close_noncode_issue not in ("off", "fixed_on_main", "all"):
         raise ValueError(
-            f"tracker.close_t0_issue must be one of off, fixed_on_main, all (got {close_t0_issue!r})"
+            f"tracker.close_noncode_issue must be one of off, fixed_on_main, all (got {close_noncode_issue!r})"
         )
     auto_merge = str(forge_raw.get("auto_merge", "off")).strip().lower()
     if auto_merge not in ("off", "github-auto", "merge"):
@@ -400,9 +352,7 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
         raise ValueError(f"forge.merge_method must be one of squash, merge, rebase (got {merge_method!r})")
     auto_merge_max_tier = str(forge_raw.get("auto_merge_max_tier", "T1")).strip().upper()
     if auto_merge_max_tier not in ("T1", "T2", "T3"):
-        raise ValueError(
-            f"forge.auto_merge_max_tier must be one of T1, T2, T3 (got {auto_merge_max_tier!r})"
-        )
+        raise ValueError(f"forge.auto_merge_max_tier must be one of T1, T2, T3 (got {auto_merge_max_tier!r})")
 
     return FixctlConfig(
         repo_root=root,
@@ -411,202 +361,83 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
         default_branch=str(project.get("default_branch", "main")),
         ticket_dir=str(project.get("ticket_dir", ".fixctl/tickets")),
         worktree_dir=str(project.get("worktree_dir", ".fixctl/worktrees")),
-        checklists_dir=str(project.get("checklists_dir", ".fixctl/checklists")),
         cache_dir=str(project.get("cache_dir", ".fixctl/cache")),
         worktree_setup_cmd=str(project.get("worktree_setup_cmd", "")),
-        tracker=TrackerConfig(
-            provider=str(tracker_raw.get("provider", "github")),
-            repo=tracker_repo,
-            team=str(tracker_raw.get("team", "")),
-            gh_user=str(tracker_raw.get("gh_user", "") or forge_raw.get("gh_user", "")),
-            close_issue_on_merge=bool(tracker_raw.get("close_issue_on_merge", True)),
-            close_t0_issue=close_t0_issue,
+        tracker=_section(
+            TrackerConfig(),
+            tracker_raw,
+            close_noncode_issue=close_noncode_issue,
+            gh_user=str(tracker_raw.get("gh_user") or forge_raw.get("gh_user", "")),
         ),
-        forge=ForgeConfig(
-            provider=str(forge_raw.get("provider", "github")),
+        forge=_section(
+            ForgeConfig(),
+            forge_raw,
             repo=forge_repo,
-            gh_user=str(forge_raw.get("gh_user", "") or tracker_raw.get("gh_user", "")),
-            draft_pr=bool(forge_raw.get("draft_pr", True)),
             auto_merge=auto_merge,
             merge_method=merge_method,
-            delete_branch_on_merge=bool(forge_raw.get("delete_branch_on_merge", True)),
-            auto_merge_max_tier=auto_merge_max_tier,
-            auto_merge_require_ci=bool(forge_raw.get("auto_merge_require_ci", True)),
-            auto_merge_ci_timeout_seconds=int(forge_raw.get("auto_merge_ci_timeout_seconds", 600)),
+            gh_user=str(forge_raw.get("gh_user") or tracker_raw.get("gh_user", "")),
         ),
-        channel=ChannelConfig(
-            provider=str(channel_raw.get("provider", "github-comments")),
-            human_command_prefix=str(channel_raw.get("human_command_prefix", "/fixctl")),
-            agent_accounts=_as_str_tuple(channel_raw.get("agent_accounts"), ()),
-            allowed_associations=_as_str_tuple(
-                channel_raw.get("allowed_associations"), ("OWNER", "MEMBER", "COLLABORATOR")
-            ),
-        ),
-        governance=GovernanceConfig(
-            require_seals=gov_raw.get("require_seals", False),
-            max_gate_failures=int(gov_raw.get("max_gate_failures", 3)),
-            max_review_rounds=int(gov_raw.get("max_review_rounds", 5)),
-            max_plan_rechecks=int(gov_raw.get("max_plan_rechecks", 2)),
-            max_fix_attempts=int(gov_raw.get("max_fix_attempts", 2)),
-            size_review_files=int(gov_raw.get("size_review_files", 2)),
-            size_review_lines=int(gov_raw.get("size_review_lines", 50)),
-            scope_max_bytes=int(gov_raw.get("scope_max_bytes", 32768)),
-            facts_max_lines=int(gov_raw.get("facts_max_lines", 60)),
-            facts_max_bytes=int(gov_raw.get("facts_max_bytes", 6000)),
-            related_tests_max=int(gov_raw.get("related_tests_max", 60)),
-            drift_check=bool(gov_raw.get("drift_check", True)),
-            drift_max_commits=int(gov_raw.get("drift_max_commits", 0)),
-            parallel_reviews=bool(gov_raw.get("parallel_reviews", True)),
-            parallel_fix_shards=bool(gov_raw.get("parallel_fix_shards", True)),
-            auto_harvest_on_publish=bool(gov_raw.get("auto_harvest_on_publish", True)),
-            verify_tests_timeout_seconds=int(gov_raw.get("verify_tests_timeout_seconds", 15)),
-            slow_test_globs=tuple(slow_globs),
-            slow_test_timeout_seconds=gov_raw.get("slow_test_timeout_seconds", 180),
-            verify_tests_mutation=bool(gov_raw.get("verify_tests_mutation", True)),
-            micro_mutation_max=int(gov_raw.get("micro_mutation_max", 8)),
-            micro_mutation_budget_seconds=int(gov_raw.get("micro_mutation_budget_seconds", 25)),
-            extra_risk_patterns=_as_str_dict(gov_raw.get("extra_risk_patterns")),
-        ),
-        models=ModelsConfig(
-            main=str(models_raw.get("main", ModelsConfig.main)),
-            reproducer=str(models_raw.get("reproducer", ModelsConfig.reproducer)),
-            reproducer_high=str(models_raw.get("reproducer_high", ModelsConfig.reproducer_high)),
-            scanner=str(models_raw.get("scanner", ModelsConfig.scanner)),
-            builder=str(models_raw.get("builder", ModelsConfig.builder)),
-            fixer=str(models_raw.get("fixer", ModelsConfig.fixer)),
-            rework_fixer=str(models_raw.get("rework_fixer", ModelsConfig.rework_fixer)),
-            fast_fixer=str(models_raw.get("fast_fixer", ModelsConfig.fast_fixer)),
-            reviewer=str(models_raw.get("reviewer", ModelsConfig.reviewer)),
-            tests_reviewer=str(models_raw.get("tests_reviewer", ModelsConfig.tests_reviewer)),
-            delta_reviewer=str(models_raw.get("delta_reviewer", ModelsConfig.delta_reviewer)),
-            harvester=str(models_raw.get("harvester", ModelsConfig.harvester)),
-        ),
-        privacy=PrivacyConfig(
-            secret_env_files=_as_str_tuple(priv_raw.get("secret_env_files"), (".env", ".env.local")),
-            extra_patterns=_as_str_dict(priv_raw.get("extra_patterns")),
-        ),
-        verifier=VerifierConfig(
-            mode=mode,
-            timeout_seconds=int(ver_raw.get("timeout_seconds", 600)),
-            up=str(ver_raw.get("up", "")),
-            health=str(ver_raw.get("health", "")),
-            down=str(ver_raw.get("down", "")),
-            health_retries=int(ver_raw.get("health_retries", 30)),
-            health_interval_seconds=float(ver_raw.get("health_interval_seconds", 2.0)),
-            browser=str(ver_raw.get("browser", "")),
-            cost=cost,
-            isolated=ver_raw.get("isolated", False),
-            parallel_sides=ver_raw.get("parallel_sides", False),
-            recover_once=ver_raw.get("recover_once", False),
-            environment_id=str(ver_raw.get("environment_id", "")),
-        ),
+        channel=_section(ChannelConfig(), channel_raw),
+        governance=_section(GovernanceConfig(), gov_raw),
+        models=_section(ModelsConfig(), models_raw),
+        privacy=_section(PrivacyConfig(), priv_raw),
+        verifier=_section(VerifierConfig(), ver_raw, mode=mode),
         packages=tuple(packages),
     )
 
 
-def _toml_str(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
-
-
 def render_config_toml(cfg: FixctlConfig) -> str:
-    """Serialize a FixctlConfig into a human-friendly `.fixctl.toml` file."""
-    lines = [
-        "# Generated by `fixctl init`. Safe to edit and commit.",
-        f"version = {cfg.version}",
-        "",
-        "[project]",
-        f"name = {_toml_str(cfg.project_name)}",
-        f"default_branch = {_toml_str(cfg.default_branch)}",
-        f"ticket_dir = {_toml_str(cfg.ticket_dir)}",
-        f"worktree_dir = {_toml_str(cfg.worktree_dir)}",
-        *([f"worktree_setup_cmd = {_toml_str(cfg.worktree_setup_cmd)}"] if cfg.worktree_setup_cmd else []),
-        "",
-        "[tracker]",
-        f"provider = {_toml_str(cfg.tracker.provider)}  # github | local | linear",
-        f"repo = {_toml_str(cfg.tracker.repo)}",
-        *(["close_issue_on_merge = false"] if not cfg.tracker.close_issue_on_merge else []),
-        *(
-            [f"close_t0_issue = {_toml_str(cfg.tracker.close_t0_issue)}"]
-            if cfg.tracker.close_t0_issue != "off"
-            else []
-        ),
-        "",
-        "[forge]",
-        f"provider = {_toml_str(cfg.forge.provider)}  # github | local",
-        f"draft_pr = {'true' if cfg.forge.draft_pr else 'false'}",
-        f"auto_merge = {_toml_str(cfg.forge.auto_merge)}  # off | github-auto | merge",
-        *(
-            [f"merge_method = {_toml_str(cfg.forge.merge_method)}"]
-            if cfg.forge.merge_method != "squash"
-            else []
-        ),
-        *(["delete_branch_on_merge = false"] if not cfg.forge.delete_branch_on_merge else []),
-        *(
-            [f"auto_merge_max_tier = {_toml_str(cfg.forge.auto_merge_max_tier)}"]
-            if cfg.forge.auto_merge_max_tier != "T1"
-            else []
-        ),
-        *(["auto_merge_require_ci = false"] if not cfg.forge.auto_merge_require_ci else []),
-        "",
-        "[channel]",
-        f"provider = {_toml_str(cfg.channel.provider)}",
-        f"human_command_prefix = {_toml_str(cfg.channel.human_command_prefix)}",
-        f"agent_accounts = [{', '.join(_toml_str(a) for a in cfg.channel.agent_accounts)}]",
-        "",
-        "[governance]",
-        *(["require_seals = true"] if cfg.governance.require_seals else []),
-        f"max_gate_failures = {cfg.governance.max_gate_failures}",
-        f"max_review_rounds = {cfg.governance.max_review_rounds}",
-        f"max_plan_rechecks = {cfg.governance.max_plan_rechecks}",
-        f"max_fix_attempts = {cfg.governance.max_fix_attempts}",
-        f"size_review_files = {cfg.governance.size_review_files}",
-        f"size_review_lines = {cfg.governance.size_review_lines}",
-        f"scope_max_bytes = {cfg.governance.scope_max_bytes}",
-        f"verify_tests_timeout_seconds = {cfg.governance.verify_tests_timeout_seconds}",
-        f"slow_test_timeout_seconds = {cfg.governance.slow_test_timeout_seconds}",
-        f"slow_test_globs = [{', '.join(map(_toml_str, cfg.governance.slow_test_globs))}]",
-        *(["auto_harvest_on_publish = false"] if not cfg.governance.auto_harvest_on_publish else []),
-        "",
-        "[privacy]",
-        f"secret_env_files = [{', '.join(_toml_str(p) for p in cfg.privacy.secret_env_files)}]",
-        "",
-        "[verifier]",
-        f"mode = {_toml_str(cfg.verifier.mode)}  # worktree | ephemeral",
-        f"timeout_seconds = {cfg.verifier.timeout_seconds}",
-    ]
-    for flag in ("isolated", "parallel_sides", "recover_once"):
-        if getattr(cfg.verifier, flag):
-            lines.append(f"{flag} = true")
-    if cfg.verifier.cost != "auto":
-        lines.append(f"cost = {_toml_str(cfg.verifier.cost)}")
-    if cfg.verifier.environment_id:
-        lines.append(f"environment_id = {_toml_str(cfg.verifier.environment_id)}")
-    if cfg.verifier.up:
-        lines.append(f"up = {_toml_str(cfg.verifier.up)}")
-    if cfg.verifier.health:
-        lines.append(f"health = {_toml_str(cfg.verifier.health)}")
-    if cfg.verifier.down:
-        lines.append(f"down = {_toml_str(cfg.verifier.down)}")
-    if cfg.verifier.browser:
-        lines.append(f"browser = {_toml_str(cfg.verifier.browser)}")
+    """Show common settings and every non-default override, including custom globs."""
+    lines = ["# Generated by `fixctl init`. Safe to edit and commit.", f"version = {cfg.version}"]
 
+    def entry(key: str, value: Any) -> None:
+        if isinstance(value, dict):
+            pairs = (
+                f"{json.dumps(k, ensure_ascii=False)} = {json.dumps(v, ensure_ascii=False)}"
+                for k, v in value.items()
+            )
+            encoded = "{ " + ", ".join(pairs) + " }"
+        else:
+            encoded = json.dumps(value, ensure_ascii=False)
+        lines.append(f"{key} = {encoded}")
+
+    def section(name: str, obj: Any, defaults: Any, common: str) -> None:
+        lines.extend(["", f"[{name}]"])
+        for option in fields(obj):
+            key = option.name
+            value = getattr(obj, key)
+            if key in common.split() or value != getattr(defaults, key):
+                entry(key, value)
+
+    lines.extend(["", "[project]"])
+    entry("name", cfg.project_name)
+    defaults = FixctlConfig(repo_root=cfg.repo_root)
+    for key in (
+        "default_branch",
+        "ticket_dir",
+        "worktree_dir",
+        "cache_dir",
+        "worktree_setup_cmd",
+    ):
+        if key in ("default_branch", "ticket_dir", "worktree_dir") or getattr(cfg, key) != getattr(
+            defaults, key
+        ):
+            entry(key, getattr(cfg, key))
+
+    section("tracker", cfg.tracker, TrackerConfig(), "provider repo")
+    section("forge", cfg.forge, ForgeConfig(), "provider draft_pr auto_merge")
+    section("channel", cfg.channel, ChannelConfig(), "provider human_command_prefix agent_accounts")
+    section(
+        "governance",
+        cfg.governance,
+        GovernanceConfig(),
+        "max_gate_failures max_review_rounds max_plan_rechecks max_fix_attempts size_review_files "
+        "size_review_lines scope_max_bytes verify_tests_timeout_seconds slow_test_timeout_seconds slow_test_globs",
+    )
+    section("privacy", cfg.privacy, PrivacyConfig(), "secret_env_files")
+    section("verifier", cfg.verifier, VerifierConfig(), "mode timeout_seconds")
+    if cfg.models != defaults.models:
+        section("models", cfg.models, ModelsConfig(), "")
     for pkg in cfg.packages:
-        lines.extend(
-            [
-                "",
-                "[[packages]]",
-                f"name = {_toml_str(pkg.name)}",
-                f"path = {_toml_str(pkg.path)}",
-                f"preset = {_toml_str(pkg.preset)}",
-                f"test_cmd = {_toml_str(pkg.test_cmd)}",
-            ]
-        )
-        if pkg.related_cmd:
-            lines.append(f"related_cmd = {_toml_str(pkg.related_cmd)}")
-        if pkg.hygiene_cmd:
-            lines.append(f"hygiene_cmd = {_toml_str(pkg.hygiene_cmd)}")
-        if pkg.junit_path:
-            lines.append(f"junit_path = {_toml_str(pkg.junit_path)}")
-    lines.append("")
-    return "\n".join(lines)
+        section("[packages]", pkg, PackageConfig(name=""), "name path preset test_cmd")
+    return "\n".join(lines) + "\n"

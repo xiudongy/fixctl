@@ -1,9 +1,4 @@
-"""Comprehensive tests for fixctl v4 universal pillars:
-1. Stateless short-context rework packs + risk-aware 3-tier model routing
-2. Pattern-triggered self-learning checklists + pre-review deterministic test-quality gate
-3. Parallel disjoint fix shards + safe `fixctl rebase` + native Antigravity hook protocol & role leases
-   + intake duplicate PR detection & remote user detection.
-"""
+"""Rework, deterministic test quality, rebase and runtime protocols."""
 
 from __future__ import annotations
 
@@ -17,7 +12,6 @@ from unittest.mock import patch
 from fixctl.adapters.runtime import setup_runtime
 from fixctl.cli import main as cli_main
 from fixctl.core.config import FixctlConfig, GovernanceConfig, ModelsConfig
-from fixctl.core.context_pack import match_domain_checklists
 from fixctl.core.engine import (
     compute_next,
     issue_role_lease,
@@ -27,9 +21,8 @@ from fixctl.core.engine import (
     run_done_gate,
 )
 from fixctl.core.git_ops import current_head, detect_remote_user, run_git
-from fixctl.core.harvest import collect_harvest, promote_checklists
 from fixctl.core.hook import handle_hook_event, run_hook_from_stdin
-from fixctl.core.models import ReviewKind, Step, StopReason, Tier
+from fixctl.core.models import Step, StopReason
 from fixctl.core.state import ReviewIssue, TicketStore, utc_now
 from tests.conftest import check_unchanged_tests
 
@@ -55,7 +48,9 @@ def _init_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _pass_prereqs_through_scope(repo: Path, ticket: str, scope_payload: dict[str, Any]) -> tuple[TicketStore, str]:
+def _pass_prereqs_through_scope(
+    repo: Path, ticket: str, scope_payload: dict[str, Any]
+) -> tuple[TicketStore, str]:
     assert cli_main(["--repo", str(repo), "intake", ticket, "--offline", "--title", "Demo bug"]) == 0
     store = TicketStore(ticket, repo / ".fixctl" / "tickets")
     state = store.read()
@@ -88,45 +83,24 @@ def _pass_prereqs_through_scope(repo: Path, ticket: str, scope_payload: dict[str
 
 
 # ---------------------------------------------------------------------------
-# Pillar 1: Risk-Aware Model Routing + Stateless Short-Context Rework Pack
+# Role profiles and rework context
 # ---------------------------------------------------------------------------
 
 
-def test_risk_aware_model_routing_preserves_critical_nodes() -> None:
-    models = ModelsConfig()
-    # Repro: T1 stays medium, T2/T3 or retried repro escalates to high
-    assert "effort=medium" in models.for_role("reproducer", tier=Tier.T1)
-    assert "effort=high" in models.for_role("reproducer", tier=Tier.T2)
-    assert "effort=high" in models.for_role("reproducer", tier=Tier.T3)
-    assert "effort=high" in models.for_role("reproducer", tier=Tier.T1, failed_attempts=1)
-
-    # Reviewer: full attack is high; bounded low-risk delta is medium; high-risk or T3 delta stays high!
-    assert "effort=high" in models.for_role("reviewer", tier=Tier.T1, delta=False, review_kind="attack")
-    assert "effort=medium" in models.for_role("reviewer", tier=Tier.T1, delta=True, review_kind="attack", high_risk=False)
-    assert "effort=high" in models.for_role("reviewer", tier=Tier.T2, delta=True, review_kind="attack", high_risk=True)
-    assert "effort=high" in models.for_role("reviewer", tier=Tier.T3, delta=True, review_kind="attack", high_risk=False)
-    assert "effort=medium" in models.for_role("reviewer", tier=Tier.T1, review_kind="tests")
-    assert "effort=high" in models.for_role("reviewer", tier=Tier.T1, review_kind="tests", failed_attempts=1)
-
-    # Fixer: core/rework stays high; low-risk non-core shard may use medium
-    assert "effort=high" in models.for_role("fixer", tier=Tier.T2, rework=True)
-    assert "effort=medium" in models.for_role("fixer", tier=Tier.T2, shard_tier="medium", high_risk=False)
-    assert "effort=high" in models.for_role("fixer", tier=Tier.T2, shard_tier="medium", high_risk=True)
+def test_model_choice_depends_only_on_assigned_role() -> None:
+    models = ModelsConfig(reviewer="independent")
+    assert models.for_role("reviewer") == "independent"
+    assert models.for_role("fixer") == "fixctl-fixer model=inherit"
+    assert models.for_role("reproducer") == "fixctl-reproducer model=inherit"
+    assert models.for_role("script") == "script"
 
 
-def test_stateless_rework_pack_and_fresh_session(tmp_path: Path) -> None:
+def test_rework_references_only_open_fixes_in_a_fresh_session(tmp_path: Path) -> None:
     repo = _init_repo(tmp_path)
     from fixctl.core.config import load_config
 
     path = repo / ".fixctl.toml"
     path.write_text(path.read_text() + '\n[verifier]\ncost="expensive"\n')
-    # Add a checklist matching src/alpha.py
-    cl_dir = repo / ".fixctl" / "checklists"
-    cl_dir.mkdir(parents=True, exist_ok=True)
-    (cl_dir / "alpha.md").write_text(
-        "<!-- globs: src/alpha.py -->\n# Alpha Checklist\n- Always validate x >= 0\n",
-        encoding="utf-8",
-    )
     base = current_head(repo)
     store, base = _pass_prereqs_through_scope(
         repo,
@@ -146,7 +120,8 @@ def test_stateless_rework_pack_and_fresh_session(tmp_path: Path) -> None:
     run_git(wt, "commit", "-m", "fix alpha")
     head1 = current_head(wt)
 
-    store.write_json("risk.json", {"head_sha": head1, "recommended_tier": "T2", "triggers": []})
+    with store.transaction() as st:
+        st.review_reasons = ["contract change"]
     store.write_json("related.json", {"head_sha": head1, "passed": True, "new_failures": []})
     check_unchanged_tests(repo, "GH-101")
     assert cli_main(["--repo", str(repo), "done", "GH-101", "fix"]) == 0
@@ -205,95 +180,9 @@ def test_stateless_rework_pack_and_fresh_session(tmp_path: Path) -> None:
     assert nxt.action == "rework_fix"
     assert nxt.session == "fresh"
     assert "SESSION: fresh" in nxt.format_text()
-    assert "rework-pack-R1.md" in nxt.brief
-
-    rw_md = store.path("rework-pack-R1.md").read_text(encoding="utf-8")
-    assert "R1-attack:F-1" in rw_md
-    assert "Negative input unhandled" in rw_md
-    assert "Always validate x >= 0" in rw_md  # matched checklist injected
-    assert "R1-attack:F-2" not in rw_md  # deferred finding excluded
-
-
-# ---------------------------------------------------------------------------
-# Pillar 2: Pattern-Triggered Checklists + Pre-Review Deterministic Gate
-# ---------------------------------------------------------------------------
-
-
-def test_pattern_triggered_checklists_and_secret_safe_harvest(tmp_path: Path) -> None:
-    cl_dir = tmp_path / "checklists"
-    cl_dir.mkdir()
-    (cl_dir / "email.md").write_text(
-        "<!-- match_regex: /api/object/data/(?:full|thumbs)/ -->\n# Email Assets\n- Sign thumbnails.\n",
-        encoding="utf-8",
-    )
-    (cl_dir / "sql.md").write_text(
-        "<!-- risk_triggers: sql_query_mutation -->\n# SQL Hygiene\n- Filter soft-deleted rows.\n",
-        encoding="utf-8",
-    )
-    (cl_dir / "unused.md").write_text(
-        "<!-- globs: billing/** -->\n# Billing\n- Never round early.\n",
-        encoding="utf-8",
-    )
-
-    matched = match_domain_checklists(
-        cl_dir,
-        ["src/report.js"],
-        diff_text='<img src="/api/object/data/thumbs/foo.jpg">',
-        risk_triggers=["sql_query_mutation"],
-    )
-    names = [m["file"] for m in matched]
-    assert "email.md" in names
-    assert "sql.md" in names
-    assert "unused.md" not in names
-
-    # Harvest supports both `summary` and `title`, strips secrets, and emits risk_triggers
-    store = TicketStore("GH-202", tmp_path / "tickets")
-    with store.transaction() as st:
-        st.reviews.append(
-            ReviewIssue(
-                id="R1-attack",
-                kind=ReviewKind.ATTACK.value,
-                round=1,
-                head="abc123",
-                file="review-R1-attack.json",
-                issued_at=utc_now(),
-            )
-        )
-    store.write_json("risk.json", {"triggers": ["concurrency_lock", "sql_query_mutation"]})
-    store.write_json(
-        "review-R1-attack.json",
-        {
-            "review_id": "R1-attack",
-            "kind": "attack",
-            "head": "abc123",
-            "verdict": "changes_requested",
-            "findings": [
-                {
-                    "id": "F-1",
-                    "severity": "high",
-                    "file": "src/worker.js",
-                    "summary": "Check wroteRow() on CAS update before returning settled",
-                },
-                {
-                    "id": "F-2",
-                    "severity": "high",
-                    "file": "src/worker.js",
-                    "summary": "Leaked key AKIAIOSFODNN7EXAMPLE",
-                },
-            ],
-        },
-    )
-    harvest = collect_harvest(store)
-    summaries = [c["summary"] for c in harvest["candidates"] if c["kind"] == "shape"]
-    assert any("Check wroteRow()" in s for s in summaries)
-    assert not any("AKIAIOSFODNN7" in s for s in summaries)
-
-    promoted = promote_checklists(store, tmp_path / "promoted")
-    assert len(promoted) == 1
-    body = Path(promoted[0]).read_text(encoding="utf-8")
-    assert "<!-- globs: **/worker.js -->" in body
-    assert "<!-- risk_triggers: concurrency_lock, sql_query_mutation -->" in body
-    assert "Check wroteRow()" in body
+    assert "R1-attack:F-1" in nxt.brief and "R1-attack:F-2" not in nxt.brief
+    assert "dispositions-1.json" in nxt.brief and "review-R1-*.json" in nxt.brief
+    assert not store.path("rework-pack-R1.md").exists()
 
 
 def test_pre_review_deterministic_test_quality_gate_blocks_high_findings(tmp_path: Path) -> None:
@@ -302,7 +191,10 @@ def test_pre_review_deterministic_test_quality_gate_blocks_high_findings(tmp_pat
     store, base = _pass_prereqs_through_scope(
         repo,
         "GH-203",
-        {"hits": [], "fix_plan": [{"file": "src/alpha.py", "line": 2, "sha": base, "change": "return x + 2"}]},
+        {
+            "hits": [],
+            "fix_plan": [{"file": "src/alpha.py", "line": 2, "sha": base, "change": "return x + 2"}],
+        },
     )
     assert cli_main(["--repo", str(repo), "done", "GH-203", "scope"]) == 0
 
@@ -313,7 +205,7 @@ def test_pre_review_deterministic_test_quality_gate_blocks_high_findings(tmp_pat
     run_git(wt, "commit", "-m", "fix alpha")
     head = current_head(wt)
 
-    store.write_json("risk.json", {"head_sha": head, "recommended_tier": "T1", "triggers": []})
+    store.write_json("risk.json", {"head_sha": head, "reasons": []})
     store.write_json("related.json", {"head_sha": head, "passed": True, "new_failures": []})
 
     # Write a blocking high-severity test-quality finding for `head`
@@ -345,66 +237,25 @@ def test_pre_review_deterministic_test_quality_gate_blocks_high_findings(tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# Pillar 3: Parallel Shards + Safe `fixctl rebase` + Antigravity Hook & Leases
-# ---------------------------------------------------------------------------
-
-
-def test_parallel_disjoint_shards_validation_and_dispatch(tmp_path: Path) -> None:
+# A legacy scope may contain overlapping shards. Never dispatch extra writers.
+def test_legacy_shards_still_have_one_fixer(tmp_path: Path) -> None:
     repo = _init_repo(tmp_path)
     base = current_head(repo)
-    # 1) Overlapping shards MUST fail scope gate
-    store, base = _pass_prereqs_through_scope(
+    store, _ = _pass_prereqs_through_scope(
         repo,
         "GH-301",
         {
             "hits": [],
-            "fix_plan": [
-                {"file": "src/alpha.py", "line": 2, "sha": base, "change": "fix alpha"},
-                {"file": "src/beta.py", "line": 2, "sha": base, "change": "fix beta"},
-            ],
-            "shards": [
-                {"id": "a", "files": ["src/alpha.py", "src/beta.py"], "contract": "alpha"},
-                {"id": "b", "files": ["src/beta.py"], "contract": "beta"},
-            ],
+            "fix_plan": [{"file": "src/alpha.py", "line": 2, "sha": base, "change": "fix alpha"}],
+            "shards": [{"id": key, "files": ["src/alpha.py"]} for key in ("a", "b")],
         },
     )
-    cfg = FixctlConfig(
-        repo_root=repo,
-        governance=GovernanceConfig(),
-    )
-    overlap_res = run_done_gate(store, Step.SCOPE, cfg)
-    assert not overlap_res.passed
-    assert any("overlap" in r for r in overlap_res.reasons)
-
-    # 2) Disjoint shards pass scope gate and emit PARALLEL TASKS on Step.FIX
-    store.write_json(
-        "scope.json",
-        {
-            "hits": [],
-            "fix_plan": [
-                {"file": "src/alpha.py", "line": 2, "sha": base, "change": "fix alpha"},
-                {"file": "src/beta.py", "line": 2, "sha": base, "change": "fix beta"},
-            ],
-            "shards": [
-                {"id": "alpha", "files": ["src/alpha.py"], "contract": "alpha(x) returns x+2", "tier": "high"},
-                {"id": "beta", "files": ["src/beta.py"], "contract": "beta(y) calls alpha", "tier": "medium"},
-            ],
-        },
-    )
-    ok_res = run_done_gate(store, Step.SCOPE, cfg)
-    assert ok_res.passed
-
-    nxt = compute_next(store, cfg)
-    assert nxt.step == Step.FIX
-    assert nxt.action == "parallel_fix"
-    assert nxt.session == "fresh"
-    assert len(nxt.parallel_tasks) == 2
-    assert nxt.parallel_tasks[0]["id"] == "fix-alpha"
-    assert "effort=high" in nxt.parallel_tasks[0]["agent_line"]
-    assert nxt.parallel_tasks[1]["id"] == "fix-beta"
-    assert "effort=medium" in nxt.parallel_tasks[1]["agent_line"]
-    assert store.path("context-pack-fix-alpha.md").is_file()
-    assert "DO NOT edit these files" in store.path("context-pack-fix-alpha.md").read_text(encoding="utf-8")
+    cfg = FixctlConfig(repo_root=repo)
+    assert run_done_gate(store, Step.SCOPE, cfg).passed
+    instruction = compute_next(store, cfg)
+    assert instruction.actor == "fixer" and not instruction.parallel_tasks
+    assert "scope.json" in instruction.brief
+    assert not list(store.dir.glob("context-pack*"))
 
 
 def test_rebase_ticket_clean_and_conflict_abort(tmp_path: Path) -> None:
@@ -441,7 +292,9 @@ def test_rebase_ticket_clean_and_conflict_abort(tmp_path: Path) -> None:
     assert len(updated.facts["rebase_history"]) == 1
     assert updated.stopped is None  # stale_base cleared!
     # Diff from re-anchored base to head contains ONLY src/alpha.py (not upstream README.md!)
-    diff_files = run_git(wt, "diff", "--name-only", f"{updated.base_sha}..{updated.head_sha}").stdout.splitlines()
+    diff_files = run_git(
+        wt, "diff", "--name-only", f"{updated.base_sha}..{updated.head_sha}"
+    ).stdout.splitlines()
     assert diff_files == ["src/alpha.py"]
 
     # Now create a conflicting commit on main over src/alpha.py and verify safe abort
@@ -456,12 +309,17 @@ def test_rebase_ticket_clean_and_conflict_abort(tmp_path: Path) -> None:
     assert not (wt / ".git" / "rebase-merge").exists()
 
 
-def test_antigravity_native_hook_and_unspoofable_role_leases(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
+def test_antigravity_native_hook_and_unspoofable_role_leases(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
     repo = _init_repo(tmp_path)
     store, _ = _pass_prereqs_through_scope(
         repo,
         "GH-303",
-        {"hits": [], "fix_plan": [{"file": "src/alpha.py", "line": 2, "sha": current_head(repo), "change": "x"}]},
+        {
+            "hits": [],
+            "fix_plan": [{"file": "src/alpha.py", "line": 2, "sha": current_head(repo), "change": "x"}],
+        },
     )
     capsys.readouterr()
 
@@ -530,7 +388,12 @@ def test_antigravity_native_hook_and_unspoofable_role_leases(tmp_path: Path, mon
 
     # 5) Antigravity Stop returns {"decision": "continue"} when fullyIdle=true,
     #    and {"decision": ""} when fullyIdle=false (background subagents still running)
-    agy_stop_busy = {"hookEventName": "Stop", "conversationId": "conv-main", "cwd": str(repo), "fullyIdle": False}
+    agy_stop_busy = {
+        "hookEventName": "Stop",
+        "conversationId": "conv-main",
+        "cwd": str(repo),
+        "fullyIdle": False,
+    }
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(agy_stop_busy)))
     assert run_hook_from_stdin() == 0
     assert json.loads(capsys.readouterr().out) == {"decision": ""}
@@ -563,7 +426,9 @@ def test_detect_remote_user_and_intake_duplicate_pr_guard(tmp_path: Path) -> Non
         '[tracker]\nprovider = "local"\n\n[forge]\nprovider = "github"\nrepo = "org/demo"\n',
         encoding="utf-8",
     )
-    fake_dups = [{"number": 438, "url": "https://github.com/org/demo/pull/438", "title": "dup", "branch": "fix/gh-436"}]
+    fake_dups = [
+        {"number": 438, "url": "https://github.com/org/demo/pull/438", "title": "dup", "branch": "fix/gh-436"}
+    ]
     with patch("fixctl.adapters.tracker.GitHubForge.find_duplicate_prs", return_value=fake_dups):
         rc_fail = cli_main(
             [
@@ -580,7 +445,9 @@ def test_detect_remote_user_and_intake_duplicate_pr_guard(tmp_path: Path) -> Non
 
         rc_warn = cli_main(["--repo", str(repo), "intake", "GH-436", "--title", "Test dup"])
         assert rc_warn == 0
-        pf = json.loads((repo / ".fixctl" / "tickets" / "GH-436" / "preflight.json").read_text(encoding="utf-8"))
+        pf = json.loads(
+            (repo / ".fixctl" / "tickets" / "GH-436" / "preflight.json").read_text(encoding="utf-8")
+        )
         assert pf["duplicate_prs"] == fake_dups
 
 
@@ -612,4 +479,3 @@ def test_verifier_skips_test_overlay_on_test_only_fix(tmp_path: Path) -> None:
         assert (base_wt / "tests" / "test_clock.py").read_text(encoding="utf-8") == "assert False\n"
     finally:
         run_git(repo, "worktree", "remove", "--force", str(base_wt))
-

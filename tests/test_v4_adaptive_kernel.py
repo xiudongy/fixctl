@@ -1,4 +1,4 @@
-"""Tests for 3-Role Adaptive Kernel: independent reproducer, warm builder, prod-only risk scan, and pre-review verify."""
+"""Tests for 3-Role Adaptive Kernel: independent reproducer, separate fixer, prod-only risk scan, and pre-review verify."""
 
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ def test_three_role_adaptive_e2e_hook_gate_verify_first_and_escalation(tmp_path:
     state = store.read()
     wt = Path(state.worktree)
 
-    # 1. Step 1 is ALWAYS independent `reproducer` (never `builder`)
+    # Reproduction belongs to the independent investigator.
     n_repro = compute_next(store, cfg)
     assert n_repro.step == Step.REPRO
     assert n_repro.actor == "reproducer"
@@ -164,12 +164,12 @@ def test_three_role_adaptive_e2e_hook_gate_verify_first_and_escalation(tmp_path:
     assert cli_main(["--repo", str(repo), "verify", "GH-502", "--side", "base"]) == 0
     assert cli_main(["--repo", str(repo), "done", "GH-502", "repro"]) == 0
 
-    # 2. After repro passes: next dispatches Warm `builder` (`diagnose -> scope -> direct fix`)
+    # An interrupted investigation stays with the independent reproducer.
     n_build = compute_next(store, cfg)
     assert n_build.step == Step.DIAGNOSE
-    assert n_build.actor == "builder"
-    assert n_build.action == "build_pipeline"
-    assert "fixctl-builder" in n_build.agent_line
+    assert n_build.actor == "reproducer"
+    assert n_build.action == "resume_investigation"
+    assert "fixctl-reproducer" in n_build.agent_line
 
     # Hook gate between repro and scope: BOTH prod AND test edits in worktree are BLOCKED!
     for rel in ("app/calc.py", "tests/test_calc.py"):
@@ -278,9 +278,9 @@ def test_three_role_adaptive_e2e_hook_gate_verify_first_and_escalation(tmp_path:
     assert n_rev.step == Step.REVIEW
     assert n_rev.review_id == "R1-combined"
     assert n_rev.parallel_tasks == ()
-    rpack_md = store.path("context-pack-R1.md").read_text(encoding="utf-8")
-    assert "Deterministic Base-vs-Fix Verification" in rpack_md
-    assert "AC-1" in rpack_md
+    assert "test-quality.json" in n_rev.brief and "verify.json" in n_rev.brief
+    assert "complete base..head diff" in n_rev.brief
+    assert not store.path("context-pack-R1.md").exists()
 
     # 5. If R1-combined requests rework -> review escalates to split `ATTACK + TESTS` on next round!
     store.write_json(
@@ -301,7 +301,7 @@ def test_three_role_adaptive_e2e_hook_gate_verify_first_and_escalation(tmp_path:
     assert required_review_kinds(cfg, store.read()) == (ReviewKind.ATTACK, ReviewKind.TESTS)
 
 
-def test_subagent_stop_seals_builder_commits_and_setup_installs_builder_role(tmp_path: Path) -> None:
+def test_subagent_stop_seals_fixer_commits_and_setup_installs_fixer_role(tmp_path: Path) -> None:
     repo = _init_adaptive_repo(tmp_path)
     cfg = load_config(repo)
     assert cli_main(["--repo", str(repo), "intake", "GH-503", "--title", "Seal test"]) == 0
@@ -309,22 +309,22 @@ def test_subagent_stop_seals_builder_commits_and_setup_installs_builder_role(tmp
     wt = Path(store.read().worktree)
     (wt / "app" / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
     run_git(wt, "add", "app/calc.py")
-    run_git(wt, "commit", "-m", "builder commit")
+    run_git(wt, "commit", "-m", "fixer commit")
     head = current_head(wt)
 
     code, _ = handle_hook_event(
         {
             "hook_event_name": "SubagentStop",
-            "agent_type": "fixctl-builder",
-            "agent_id": "builder-1",
+            "agent_type": "fixctl-fixer",
+            "agent_id": "fixer-1",
             "brief": f"ticket GH-503; ticket dir {store.dir}",
         },
         repo_root=repo,
     )
     assert code == 0
     seals = store.read().seals.get("heads") or []
-    assert any(s.get("sha") == head and s.get("agent") == "builder-1" for s in seals)
+    assert any(s.get("sha") == head and s.get("agent") == "fixer-1" for s in seals)
 
-    # Claude setup installs fixctl-builder.md role file
+    # Only the fixer can attest a fix commit.
     res = setup_runtime("claude", tmp_path / "claude_proj", scope="project")
-    assert any(p.endswith("fixctl-builder.md") for p in res["agents"])
+    assert any(p.endswith("fixctl-fixer.md") for p in res["agents"])

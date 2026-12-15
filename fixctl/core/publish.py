@@ -7,7 +7,7 @@ import time
 from fixctl.adapters.protocols import CiReport, ForgeAdapter
 from fixctl.core.config import FixctlConfig
 from fixctl.core.label import LabelReport, item_hash_id
-from fixctl.core.models import TIER_RANK, Tier, Verdict
+from fixctl.core.models import Verdict
 from fixctl.core.state import TicketState, TicketStore
 
 CI_PENDING_NV_ID = item_hash_id("NV", "CI checks still pending on current head")
@@ -47,7 +47,7 @@ def evaluate_auto_merge_eligibility(
     Strict circuit breakers ensure auto-merge NEVER fires for:
     - disabled config (`forge.auto_merge == 'off'`) or `--no-auto-merge`
     - `--allow-drift` overrides
-    - T0 tickets or tiers exceeding `forge.auto_merge_max_tier`
+    - non-code conclusions and changes requiring separate reviews
     - waived gates, failed/incomplete local criteria, injected/unproven/proof-level gaps,
       or any unaccepted non-CI blockers
     - failed CI on current head
@@ -58,15 +58,18 @@ def evaluate_auto_merge_eligibility(
         return False, "disabled when --allow-drift is used"
     if cfg.forge.auto_merge == "off":
         return False, "forge.auto_merge is off"
-    if state.tier == Tier.T0:
-        return False, "T0 ticket has no PR to merge"
+    if state.conclusion is not None:
+        return False, "non-code ticket has no PR to merge"
 
-    max_tier = Tier(cfg.forge.auto_merge_max_tier)
-    if TIER_RANK[state.tier] > TIER_RANK[max_tier]:
-        return False, f"tier {state.tier.value} exceeds forge.auto_merge_max_tier ({max_tier.value})"
+    if state.review_reasons:
+        return False, "manual merge required: " + ", ".join(state.review_reasons)
 
     if report.waived_gates:
         return False, f"waived gate(s) present: {', '.join(report.waived_gates)}"
+
+    non_ci_blockers = blocking_unaccepted_items(report, ignore_ci_pending=True)
+    if non_ci_blockers:
+        return False, f"unaccepted blocker(s) remain: {', '.join(non_ci_blockers)}"
 
     required_local = (
         "c1_same_repro_base_and_fix",
@@ -81,10 +84,6 @@ def evaluate_auto_merge_eligibility(
     ci = store.read_json("ci.json")
     if ci and ci.get("head_sha") == state.head_sha and ci.get("status") == "fail":
         return False, "CI checks failed on current head"
-
-    non_ci_blockers = blocking_unaccepted_items(report, ignore_ci_pending=True)
-    if non_ci_blockers:
-        return False, f"unaccepted blocker(s) remain: {', '.join(non_ci_blockers)}"
 
     # Allow `"Fixed"` unconditionally; allow `"Partly fixed"` ONLY if `c4_ci_green` (CI pending)
     # was the sole reason the label was downgraded before CI finished.
@@ -102,29 +101,29 @@ def evaluate_auto_merge_eligibility(
     return True, "eligible"
 
 
-def evaluate_t0_issue_close(
+def evaluate_noncode_issue_close(
     state: TicketState,
     cfg: FixctlConfig,
     *,
     no_auto_merge: bool = False,
 ) -> tuple[bool, str, str]:
-    """Return `(should_close, reason_for_tracker, detail)` for T0 non-code ticket conclusions."""
-    if state.tier != Tier.T0:
-        return False, "", "not a T0 ticket"
+    """Return `(should_close, reason_for_tracker, detail)` for non-code ticket conclusions."""
+    if state.conclusion is None:
+        return False, "", "not a non-code ticket"
     if no_auto_merge:
         return False, "", "disabled by --no-auto-merge"
-    mode = cfg.tracker.close_t0_issue
+    mode = cfg.tracker.close_noncode_issue
     if mode == "off":
-        return False, "", "tracker.close_t0_issue is off"
+        return False, "", "tracker.close_noncode_issue is off"
     if mode == "fixed_on_main":
         if state.conclusion == Verdict.FIXED_ON_MAIN:
-            return True, "completed", "T0 fixed_on_main"
+            return True, "completed", "non-code fixed_on_main"
         conc = state.conclusion.value if state.conclusion else "none"
-        return False, "", f"T0 conclusion {conc!r} not covered by close_t0_issue=fixed_on_main"
+        return False, "", f"non-code conclusion {conc!r} not covered by close_noncode_issue=fixed_on_main"
     # mode == "all"
     close_reason = "completed" if state.conclusion == Verdict.FIXED_ON_MAIN else "not planned"
     conc = state.conclusion.value if state.conclusion else "closed"
-    return True, close_reason, f"T0 {conc}"
+    return True, close_reason, f"non-code {conc}"
 
 
 def wait_for_ci(
