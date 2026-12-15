@@ -17,7 +17,7 @@ BASE = "284c7045ace32c5cfc60e124cb618e4952ebdbb3"
 
 
 def candidate(tmp: Path, case: str) -> dict:
-    from workload import REVIEWER, cli
+    from workload import INVESTIGATION, REVIEWER, cli
 
     from fixctl.decision import observe
     from fixctl.store import Ticket, git, write
@@ -47,7 +47,13 @@ environment_id="fixture-v1"
     git(repo, "config", "--local", "fixctl.reviewer", f'"{sys.executable}" "{path}"')
     cli(t, "start", "--offline", "--title", "add")
     probe = t.artifacts / "repro"
-    write(probe / "ac.json", {"items": [dict(id="AC-1", kind="defect", description="sum")]})
+    write(
+        probe / "ac.json",
+        {
+            "investigation": dict(INVESTIGATION, where="app/calc.py add"),
+            "items": [dict(id="AC-1", kind="defect", description="sum")],
+        },
+    )
     (
         probe / "run.sh"
     ).write_text("""python3 -c 'import app.calc; assert app.calc.add(2, 3) == 5' >/dev/null 2>&1

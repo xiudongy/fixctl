@@ -11,6 +11,12 @@ Finish existing tickets with their matching CLI and skill, or open a new ticket 
 | `revise` | Address all findings in the same ticket worktree. Commit, verify and obtain independent review again. |
 | `publish` | Explicit Draft PR or local receipt. Review-only partial drafts, issue comments, classification, closing without code and automatic merges are outside this CLI. |
 
+## Upgrading from the first five-command release
+
+Reinstall the CLI and run `fixctl init --runtime <runtime>`. The installer replaces the stock Reproducer profile with Investigator and leaves customized legacy files untouched. Route the initial task `investigate` to `fixctl-investigator`. Keep the existing `artifacts/repro/` location. Add [the four answers](TECH-DESIGN.md#example-probe) to `ac.json`. For existing frozen records, finish with the original version or use `start --refresh` before changing the probe. Legacy approvals do not authorize sharing images.
+
+External reviewers must inspect the new `comparisons` entries and supply `visuals` for UI approvals. No new fields are needed for text-only review. Set up the optional image uploader before opening the ticket.
+
 ## Configuration
 
 Use `version = 2` in new projects. Existing version 1 files can supply `project.default_branch`, `project.worktree_setup_cmd`, `verifier.timeout_seconds`, `packages[].path` and `test_cmd`, `privacy.secret_env_files` and `extra_patterns`, `governance.require_seals`, GitHub repo and account checks and `tracker.close_issue_on_merge`. Each configured test command runs on the patch in its package directory. Replace old placeholders with executable commands. Use `test_command` at the top level for a single suite. Any config edit invalidates the ticket.

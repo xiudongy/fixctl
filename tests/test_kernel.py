@@ -44,7 +44,7 @@ def test_no_unsafe_decision():
 
 def test_end_to_end_restart_reuse_and_revision(ticket):
     t = ticket
-    assert observe(t)["task"] == "reproduce"
+    assert observe(t)["task"] == "investigate"
     cli(t, "publish", ok=False)
     cli(t, "verify")
     base = t.load("evidence")["base"]
@@ -207,7 +207,7 @@ def test_runtime(tmp_path, runtime):
     first = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     install(tmp_path, runtime)
     assert first == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
-    assert {"reproducer", "fixer", "reviewer"} == {p.stem for p in first if p.parent.name == "roles"}
+    assert {"investigator", "fixer", "reviewer"} == {p.stem for p in first if p.parent.name == "roles"}
 
 
 def test_host_seals_and_worktree_gate(tmp_path):
@@ -313,9 +313,13 @@ def test_role_boundaries_and_ticket_numbers(ticket):
 
     assert guard("fixctl-fixer", "Edit", file_path=str(t.root / "calc.py")) == 2
     assert guard("fixctl-fixer", "Write", file_path=str(t.artifacts / "repro/run.sh")) == 2
-    assert guard("fixctl-reproducer", "Write", file_path=str(t.artifacts / "repro/run.sh")) == 0
+    assert guard("fixctl-investigator", "Write", file_path=str(t.artifacts / "repro/run.sh")) == 0
+    assert guard("fixctl-investigator", "Write", file_path=str(t.artifacts / "scratch/check.py")) == 0
     assert guard("fixctl-fixer", "Bash", command="git -C .fixctl/worktrees/4680 commit -m test") == 0
     assert guard("fixctl-fixer", "Bash", command="git -C .fixctl/worktrees/468 commit -m test") == 2
+    cli(t, "verify")
+    assert guard("fixctl-investigator", "Edit", file_path=str(t.wt / "calc.py")) == 2
+    assert guard("fixctl-investigator", "Edit", file_path=str(t.artifacts / "repro/ac.json")) == 2
 
 
 def test_review_is_idempotent(fixed):

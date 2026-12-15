@@ -26,6 +26,19 @@ fixctl init --runtime codex
 
 从原 checkout 操作控制器。在返回的 worktree 内修代码。参数可用数字、`GH-468` 或完整 GitHub URL。Shell 中的 `'#468'` 要加引号。离线演练用 `fixctl start 468 --offline --title "合计错误"`，此模式只记录本地结果。
 
+## 调查与截图对比
+
+Investigator 自主阅读代码、准备本地环境、做实验和复现。向 Fixer 交接时，在 `ac.json` 中说明 **What、Where、Why、Proof**，即实际现象、代码位置、原因和可重复的证据。Fixer 修复根因并补回归测试。Reviewer 独立寻找反例，核实修复和证据。
+
+UI 工单按 AC 配对截图。Reviewer 逐对查看，并用 `share` 或 `private` 标记。默认只在本地保存。需要把对比图放进 PR 时，在 `start` 前[配置可信的图片上传程序](docs/TECH-DESIGN.md#ui-comparisons)，然后在审查通过后执行以下命令。
+
+```bash
+fixctl publish 468 --screenshots --dry-run  # 本地预览，不上传
+fixctl publish 468 --screenshots            # 获得图片分享授权后执行
+```
+
+只有标为 `share` 的图片会进入 PR。截图不写入 Git。离线工单只能预览。程序会检查图片完整性与元数据，画面中的敏感信息由 Reviewer 人工或视觉审查。
+
 ## 升级
 
 旧版命令与工单格式已变更。[迁移说明](docs/ADAPTIVE-DELIVERY.md) 列出了替代操作。旧工单和证据保留在原目录，不能用于批准新补丁。fixctl 不会合并 PR。

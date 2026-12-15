@@ -129,7 +129,7 @@ def test_failed_rerun_revokes_ready(tmp_path):
     cli(t, "verify", "--review")
     (t.artifacts / "broken").touch()
     cli(t, "verify", "--rerun", ok=False)
-    assert observe(t)["task"] == "reproduce"
+    assert observe(t)["task"] == "investigate"
     cli(t, "publish", ok=False)
     script.write_text("exit 0")
     cli(t, "verify", ok=False)
@@ -149,7 +149,7 @@ def test_refresh_archives_prior_records(tmp_path):
     cli(t, "verify")
     old = t.load("evidence")
     cli(t, "start", "--offline", "--refresh")
-    assert observe(t)["task"] == "reproduce"
+    assert observe(t)["task"] == "investigate"
     assert read(next(t.artifacts.glob("previous-*/evidence.json"))) == old
     assert (t.artifacts / old["base"]["run"] / "ac.jsonl").is_file()
 
@@ -161,3 +161,41 @@ def test_reviewer_command_changed(tmp_path):
     git(t.root, "config", "fixctl.reviewer", "never-run")
     cli(t, "verify", "--review", ok=False)
     assert observe(t)["task"] == "review"
+
+
+def test_investigator_handoff(tmp_path):
+    from workload import INVESTIGATION
+
+    from fixctl.proof import check_investigation
+
+    t = fixture(tmp_path)
+    repro = t.artifacts / "repro"
+    spec = read(repro / "ac.json")
+    for field in ("what", "where", "why", "proof"):
+        spec["investigation"] = dict(INVESTIGATION, **{field: "  "})
+        write(repro / "ac.json", spec)
+        with pytest.raises(ValueError, match=field):
+            check_investigation(repro, t.artifacts)
+    cli(t, "verify", ok=False)
+    assert any(t.artifacts.glob("*/ac.jsonl"))
+    assert observe(t)["task"] == "investigate"
+    spec["investigation"] = INVESTIGATION
+    write(repro / "ac.json", spec)
+    cli(t, "verify")
+    spec["investigation"] = dict(INVESTIGATION, why="different cause")
+    write(repro / "ac.json", spec)
+    cli(t, "next", ok=False)
+
+
+def test_png_publication_rejects_hidden_metadata():
+    import zlib
+
+    from fixctl.screenshots import check_png
+
+    data = base64.b64decode(PNG)
+    check_png(data)
+    meta = b"tEXtAuthor\x00private"
+    chunk = (len(meta) - 4).to_bytes(4, "big") + meta + zlib.crc32(meta).to_bytes(4, "big")
+    for bad in (data[:33] + chunk + data[33:], data + b"trailing", data[:-3], data[:-6] + b"x" + data[-5:]):
+        with pytest.raises(ValueError):
+            check_png(bad)

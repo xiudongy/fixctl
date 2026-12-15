@@ -8,6 +8,13 @@ from pathlib import Path
 from fixctl.cli import main
 from fixctl.store import Ticket, git, write
 
+INVESTIGATION = dict(
+    what="2 + 3 gives -1",
+    where="calc.py add",
+    why="The return expression subtracts b",
+    proof="AC-1 exercises add(2, 3) on base",
+)
+
 ORACLE = """set -eu
 if python3 -c 'from calc import add; assert add(2,3)==5'; then
   status=pass
@@ -57,10 +64,11 @@ def fixture(root: Path, config: str = "") -> Ticket:
     write(
         repro / "ac.json",
         {
+            "investigation": INVESTIGATION,
             "items": [
                 dict(id="AC-1", kind="defect", description="positive sum"),
                 dict(id="AC-2", kind="guard", description="zero"),
-            ]
+            ],
         },
     )
     (repro / "run.sh").write_text(ORACLE)

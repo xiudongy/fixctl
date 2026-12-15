@@ -19,8 +19,24 @@ from fixctl.store import Record, Ticket, digest, git, read, require, settings, s
 LEVEL = {"unit": 1, "job": 1, "integration": 2, "api": 2, "ui": 3, "e2e": 3}
 
 
+def check_investigation(repro: Path, folder: Path) -> None:
+    # Experiments can precede a diagnosis. Only a complete handoff earns RED.
+    spec = read(repro / "ac.json")
+    answers = spec.get("investigation", {})
+    missing = [
+        k
+        for k in ("what", "where", "why", "proof")
+        if not isinstance(answers, dict) or not isinstance(answers.get(k), str) or not answers[k].strip()
+    ]
+    require(
+        not missing,
+        f"Investigator must answer {', '.join(missing)} in ac.json investigation. Base observations are in {folder}",
+    )
+
+
 def criteria(repro: Path) -> dict[str, Record]:
-    items = read(repro / "ac.json")["items"]
+    spec = read(repro / "ac.json")
+    items = spec["items"]
     require(isinstance(items, list) and items, "Define acceptance criteria in ac.json")
     result: dict[str, Record] = {}
     for ac in items:
@@ -91,7 +107,9 @@ def check_row(ac: Record, row: Record, side: str, folder: Path) -> None:
         require(f.read() == b"\0\0\0\0IEND\xaeB`\x82", "Incomplete PNG")
 
 
-def observations(folder: Path, acs: dict[str, Record], side: str) -> dict[str, str]:
+def observations(
+    folder: Path, acs: dict[str, Record], side: str, captures: Record | None = None
+) -> dict[str, str]:
     log = folder / "ac.jsonl"
     require(log.is_file() and not log.is_symlink(), "Expected JSONL in FIXCTL_AC_LOG")
     statuses = {}
@@ -102,6 +120,11 @@ def observations(folder: Path, acs: dict[str, Record], side: str) -> dict[str, s
         require(key in acs and key not in statuses, "Unexpected or duplicate observation")
         check_row(acs[key], row, side, folder)
         statuses[key] = row["status"]
+        if captures is not None and row.get("level") in ("ui", "e2e"):
+            name = row["ui"]["capture"]
+            captures[key] = dict(
+                file=name, sha256=sha(folder / name), role=row["ui"]["role"], scenario=row.get("scenario")
+            )
     require(acs.keys() == statuses.keys(), f"Missing observations for {sorted(acs.keys() - statuses.keys())}")
     return statuses
 
@@ -173,7 +196,8 @@ def measure(t: Ticket, commit: str, side: str, cfg: Record) -> Record:
                 require(not git(checkout, "status", "--porcelain"), "Setup changed the checkout")
             code = execute(["bash", str(repro / "run.sh")], checkout, env, timeout, folder / "probe.log")
             require(code == (1 if side == "base" else 0), f"Unexpected {side} exit {code}, see {folder}")
-            statuses = observations(folder, acs, side)
+            captures: Record = {}
+            statuses = observations(folder, acs, side, captures)
             if side == "fix":
                 for i, (rel, cmd) in enumerate(commands):
                     cwd = (checkout / rel).resolve()
@@ -189,7 +213,11 @@ def measure(t: Ticket, commit: str, side: str, cfg: Record) -> Record:
                 == [f"# branch.oid {commit}", "# branch.head (detached)"],
                 "Verification changed checkout",
             )
-            require(observations(folder, acs, side) == statuses, "Observations changed during tests")
+            checked: Record = {}
+            require(
+                observations(folder, acs, side, checked) == statuses and checked == captures,
+                "Observations changed during tests",
+            )
         finally:
             git(t.root, "worktree", "remove", "--force", str(checkout))
     return dict(
@@ -197,6 +225,7 @@ def measure(t: Ticket, commit: str, side: str, cfg: Record) -> Record:
         run=folder.name,
         digest=digest(folder),
         acs=statuses,
+        captures=captures,
         seconds=round(time.monotonic() - started, 3),
     )
 
@@ -220,6 +249,10 @@ def unchanged(t: Ticket, issue: Record, proof: Record) -> None:
         )
 
 
+def subjects(result: Record):
+    return {key: (v["role"], v["scenario"]) for key, v in result.get("captures", {}).items()}
+
+
 def verify(t: Ticket, rerun: bool = False) -> None:
     issue = t.load("issue")
     proof = t.load("evidence")
@@ -240,6 +273,13 @@ def verify(t: Ticket, rerun: bool = False) -> None:
         if side == "fix" or t.load("evidence"):
             t.pin("evidence", proof)
         proof[side] = measure(t, commit, side, cfg)
+        if side == "base":
+            check_investigation(t.artifacts / "repro", t.artifacts / proof[side]["run"])
+        else:
+            require(
+                subjects(proof["base"]) == subjects(proof["fix"]),
+                "UI comparisons need matching criteria, roles and scenarios on both sides",
+            )
         unchanged(t, issue, proof)
         require(t.head == head, "Commit changed during verification")
         t.pin("evidence", proof)

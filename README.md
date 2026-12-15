@@ -26,6 +26,12 @@ Choose `codex`, `claude` or `antigravity` for project integration. Omit the runt
 
 Run these commands in the original checkout. Use a number, `GH-468` or the matching GitHub URL. Quote `'#468'` in a shell. For a local exercise use `fixctl start 468 --offline --title "Wrong total"`. Offline publication records a local result and never pushes.
 
+## Investigation and UI evidence
+
+The Investigator explores the codebase and local environment freely and hands off **What, Where, Why and Proof**. The Fixer corrects the cause and adds regression tests. The Reviewer independently challenges both the patch and the evidence.
+
+UI review includes paired captures for every UI AC. Use `fixctl publish 468 --screenshots --dry-run` to preview the pairs cleared for sharing. Only publish with `--screenshots` after explicit authorization and [uploader setup](docs/TECH-DESIGN.md#ui-comparisons). The default keeps images local.
+
 ## Upgrading
 
 This release breaks the previous CLI and ticket format. See the [migration guide](docs/ADAPTIVE-DELIVERY.md) before using a previous configuration. Old approvals never satisfy a new ticket. The CLI never merges a PR.
