@@ -157,7 +157,6 @@ Developers invoke the bundled **`/fixctl` Skill** inside Claude Code, Codex, or 
 | `fixctl waive / decide / accept <ticket> ...` | Human-only governance commands (refused by `fixctl hook` inside agent sessions) |
 | `fixctl render <ticket>` | Deterministically render PR body, evidence table, and issue summary with privacy secret checks |
 | `fixctl publish <ticket> [--dry-run]` | Push branch, create/update Draft PR via `ForgeAdapter`, post evidence comment via `TrackerAdapter`, and **auto-pass** the `publish` gate |
-| `fixctl harvest <ticket> \| --all` | Collect reusable `facts`, `shapes`, and `gaps` at ticket close |
 | `fixctl scorecard <ticket> \| --all` | Report elapsed time, gate failures, rework loops, and token/cost usage |
 | `fixctl setup <claude\|codex\|antigravity>` | Install bundled universal `fixing-bugs` skill, agent roles, and guardrail hooks for the chosen runtime |
 | `fixctl doctor` | Validate Git, `gh`, test runners, config schema, hooks, and environment health |

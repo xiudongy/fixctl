@@ -211,8 +211,8 @@ def test_full_e2e_python_bugfix_and_incremental_revise(
     assert snapshot["first_round_pass"]
     assert snapshot["engineering_seconds"] is not None
     assert main(["--repo", str(repo), "scorecard", "--all", "--last", "1", "--timeline"]) == 0
-    # 10. Harvest + Scorecard
-    assert main(["--repo", str(repo), "harvest", "GH-418"]) == 0
+    # Keep delivery telemetry without generating new project memory.
+    assert not store.path("harvest.json").exists()
     assert main(["--repo", str(repo), "scorecard", "GH-418"]) == 0
     sc = store.read_json("scorecard.json")
     assert sc["label"] == "Fixed"

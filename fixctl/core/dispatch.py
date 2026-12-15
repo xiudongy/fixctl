@@ -2,25 +2,17 @@
 
 from __future__ import annotations
 
-import difflib
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from fixctl.core.config import FixctlConfig
-from fixctl.core.context_pack import (
-    build_context_pack,
-    build_rework_pack,
-    build_shard_context_pack,
-    current_failures,
-    facts_entry,
-)
 from fixctl.core.evidence import evidence_digest
-from fixctl.core.gates import current_plan, plan_review_required, required_review_kinds, scope_shards
+from fixctl.core.gates import current_plan, plan_review_required, required_review_kinds
 from fixctl.core.models import STEP_ACTORS, NextInstruction, ReviewKind, Step, StopReason
 from fixctl.core.seals import sha256_file
 from fixctl.core.state import ReviewIssue, TicketState, TicketStore, utc_now
+from fixctl.core.summary import current_failures, facts_entry
 
 RESULT_FILES: dict[Step, str] = {
     Step.INTAKE: "preflight.json",
@@ -33,52 +25,6 @@ RESULT_FILES: dict[Step, str] = {
     Step.EVIDENCE: "review-evidence.json",
     Step.PUBLISH: "published.json",
 }
-
-
-def _write_plan_delta(store: TicketStore, cur_round: int, prev_review: ReviewIssue | None) -> str:
-    """Write a compact delta pack for plan review round 2+ (`scope.json` diff + open findings only)."""
-    cur_text = store.path("scope.json").read_text(encoding="utf-8", errors="replace").splitlines()
-    prev_snap = store.path(f"scope-P{cur_round - 1}.json")
-    prev_text = (
-        prev_snap.read_text(encoding="utf-8", errors="replace").splitlines() if prev_snap.is_file() else []
-    )
-    diff_lines = list(
-        difflib.unified_diff(
-            prev_text,
-            cur_text,
-            fromfile=f"scope-P{cur_round - 1}.json",
-            tofile="scope.json",
-            n=2,
-            lineterm="",
-        )
-    )
-    lines = [
-        f"# Plan Delta Pack (P{cur_round}-plan)",
-        "",
-        "> Review ONLY the changes since the previous plan round and verify open findings are resolved.",
-        "",
-    ]
-    if prev_review is not None:
-        prev_data = store.read_json(prev_review.file)
-        open_f = [
-            f
-            for f in (prev_data.get("findings") or [])
-            if isinstance(f, dict) and str(f.get("severity", "")).lower() != "note"
-        ]
-        if open_f:
-            lines.append(f"## Open Findings from {prev_review.id}")
-            for f in open_f:
-                lines.append(
-                    f"- [{f.get('severity')}] `{f.get('id', '?')}`: {f.get('title', '')} — {str(f.get('detail', ''))[:240]}"
-                )
-            lines.append("")
-    lines.append("## Scope Diff")
-    lines.append("```diff")
-    lines.extend(diff_lines[:250] if diff_lines else ["(no textual diff captured; read scope.json)"])
-    lines.append("```")
-    out = store.path(f"plan-delta-P{cur_round}.md")
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return str(out)
 
 
 def _ensure_plan_review_issue(store: TicketStore, state: TicketState) -> ReviewIssue:
@@ -215,24 +161,8 @@ class Dispatch:
         if step == Step.DIAGNOSE:
             brief += f". Trace on locked base. Run fixctl done {state.ticket} diagnose. Stop on a decision, otherwise prepare scope.json. No production edits."
         elif step == Step.SCOPE:
-            brief += self.navigation("scope") + "; return the plan to main before coding"
+            brief += "; return the plan to main before coding"
         return self.task(step, brief, action="resume_investigation" if step != Step.INTAKE else "")
-
-    def navigation(self, name: str, *, blind: bool = False, previous: str = "") -> str:
-        if self.state.conclusion or not self.state.worktree or not Path(self.state.worktree).is_dir():
-            return ""
-        try:
-            pack = build_context_pack(
-                self.store,
-                self.state,
-                self.cfg,
-                prev_head=previous,
-                out_md=f"context-pack-{name}.md",
-                include_blind_safe_only=blind,
-            )
-            return f"; mode {pack.get('delta_mode', 'full')}; read {pack['markdown_file']}"
-        except (OSError, ValueError, RuntimeError, KeyError):
-            return "; navigation unavailable, inspect original sources"
 
     def fix(self) -> NextInstruction:
         store, state, cfg = self.store, self.state, self.cfg
@@ -244,41 +174,18 @@ class Dispatch:
                 brief = f"{reason}: {notes}. Inspect verify.json and fixctl summary {state.ticket} --failed."
             else:
                 last = max((r.round for r in state.reviews if r.kind != "plan"), default=1)
-                try:
-                    pack = build_rework_pack(store, state, cfg, round_num=last)
-                    brief = f"Read {pack}. Fix only open findings."
-                except (OSError, ValueError, RuntimeError, KeyError):
-                    brief = f"Inspect review round {last}."
+                file = f"dispositions-{last}.json"
+                findings = [
+                    str(item["finding"])
+                    for item in store.read_json(file).get("items", [])
+                    if isinstance(item, dict) and item.get("action") == "fix" and item.get("finding")
+                ]
+                brief = f"Read {file} and review-R{last}-*.json. Address only open fixes: {', '.join(findings)[:400]}."
             return self.task(Step.FIX, self.location + brief, action="rework_fix", fresh=True)
-        shards = scope_shards(store.read_json("scope.json")) if cfg.governance.parallel_fix_shards else []
-        if len(shards) < 2:
-            return self.task(
-                Step.FIX,
-                self.location + f"read {facts_entry(store, cfg)} and scope.json" + self.navigation("fix"),
-            )
-        tasks = []
-        for shard in shards:
-            sid, files = shard["id"], shard["files"]
-            pack = build_shard_context_pack(store, state, cfg, shard, shards)
-            tasks.append(
-                dict(
-                    id=f"fix-{sid}",
-                    shard_id=sid,
-                    files=files,
-                    actor="fixer",
-                    session="fresh",
-                    result_file=str(store.path(RESULT_FILES[Step.FIX])),
-                    agent_line=cfg.models.fixer,
-                    brief=self.location
-                    + f"shard {sid}; read {pack}; edit ONLY {', '.join(files)}. Leave commit to the coordinating fixer.",
-                )
-            )
         return self.task(
             Step.FIX,
-            self.location + "Coordinate disjoint shards, then commit and check the combined change as fixer.",
-            action="parallel_fix",
-            fresh=True,
-            tasks=tuple(tasks),
+            self.location
+            + f"read {facts_entry(store, cfg)} and scope.json. Commit the fix and regression tests.",
         )
 
     def plan(self) -> NextInstruction:
@@ -313,7 +220,7 @@ class Dispatch:
             snap.write_bytes(scope.read_bytes())
         note = "independently review scope.json against diagnosis.json"
         if completed and issue.round > completed[-1].round:
-            note = f"read plan delta {_write_plan_delta(store, issue.round, completed[-1])} and check open findings"
+            note += f". Compare scope-P{completed[-1].round}.json and resolve {completed[-1].file}"
         return self.task(
             Step.SCOPE,
             self.location
@@ -348,8 +255,9 @@ class Dispatch:
                 action="record_dispositions",
                 file=file,
             )
-        previous = next((r.head for r in reversed(prior) if r.head and r.head != state.head_sha), "")
-        note = self.navigation(f"R{rnd}", blind=True, previous=previous)
+        note = "; inspect the complete base..head diff, ac.json, related.json and test-quality.json"
+        if state.conclusion:
+            note = "; check the original issue and conclusion.json"
 
         def brief(r: ReviewIssue) -> str:
             audit = ""

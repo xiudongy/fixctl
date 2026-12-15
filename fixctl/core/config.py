@@ -98,8 +98,6 @@ class GovernanceConfig:
     drift_check: bool = True
     drift_max_commits: int = 0
     parallel_reviews: bool = True
-    parallel_fix_shards: bool = False
-    auto_harvest_on_publish: bool = True
     verify_tests_timeout_seconds: int = 15
     slow_test_globs: tuple[str, ...] = ()
     slow_test_timeout_seconds: int = 180
@@ -165,7 +163,6 @@ class FixctlConfig:
     default_branch: str = "main"
     ticket_dir: str = ".fixctl/tickets"
     worktree_dir: str = ".fixctl/worktrees"
-    checklists_dir: str = ".fixctl/checklists"
     cache_dir: str = ".fixctl/cache"
     worktree_setup_cmd: str = ""
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
@@ -185,11 +182,6 @@ class FixctlConfig:
     @property
     def worktrees_root(self) -> Path:
         p = Path(self.worktree_dir).expanduser()
-        return p if p.is_absolute() else (self.repo_root / p).resolve()
-
-    @property
-    def checklists_root(self) -> Path:
-        p = Path(self.checklists_dir).expanduser()
         return p if p.is_absolute() else (self.repo_root / p).resolve()
 
     @property
@@ -298,6 +290,9 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
     ver_raw = raw.get("verifier") or {}
     pkgs_raw = raw.get("packages") or []
 
+    # Old generated settings must not prevent existing projects from resuming.
+    gov_raw.pop("auto_harvest_on_publish", None)
+    gov_raw.pop("parallel_fix_shards", None)
     unknown = set(gov_raw) - {option.name for option in fields(GovernanceConfig)}
     if unknown:
         raise ValueError(
@@ -366,7 +361,6 @@ def load_config(repo_root: Path | None = None) -> FixctlConfig:
         default_branch=str(project.get("default_branch", "main")),
         ticket_dir=str(project.get("ticket_dir", ".fixctl/tickets")),
         worktree_dir=str(project.get("worktree_dir", ".fixctl/worktrees")),
-        checklists_dir=str(project.get("checklists_dir", ".fixctl/checklists")),
         cache_dir=str(project.get("cache_dir", ".fixctl/cache")),
         worktree_setup_cmd=str(project.get("worktree_setup_cmd", "")),
         tracker=_section(
@@ -422,7 +416,6 @@ def render_config_toml(cfg: FixctlConfig) -> str:
         "default_branch",
         "ticket_dir",
         "worktree_dir",
-        "checklists_dir",
         "cache_dir",
         "worktree_setup_cmd",
     ):

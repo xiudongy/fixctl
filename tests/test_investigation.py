@@ -9,7 +9,6 @@ from test_delivery_verifier import prepare, ui_script
 
 from fixctl.cli import main
 from fixctl.core.config import load_config
-from fixctl.core.context_pack import proof_summary
 from fixctl.core.engine import compute_next, run_done_gate
 from fixctl.core.label import compute_label
 from fixctl.core.models import Step
@@ -78,6 +77,8 @@ def test_current_counterexample_preserves_script_result_and_blocks_delivery(tmp_
     assert not run_done_gate(store, Step.REVIEW, cfg).passed
     row = compute_label(store, store.read()).ac_rows[0]
     assert (row.base_status, row.fix_status, row.met) == ("fail", "pass", False)
+    from fixctl.core.summary import proof_summary
+
     assert "A3" in str(proof_summary(store, ac=None, failed=True))
     assert build_scorecard(store)["ac_met"] == 0
     assert main([*args, "publish", "GH-8"]) == 1
@@ -246,6 +247,8 @@ def test_late_evidence_review_rejects_a_green_script(tmp_path):
         ),
     )
     assert run_done_gate(store, Step.EVIDENCE, cfg).next_action == "rework_fix"
+    from fixctl.core.summary import proof_summary
+
     assert "F1" in str(proof_summary(store, ac=None, failed=True))
     assert build_scorecard(store)["ac_met"] == 0
     assert main([*args, "publish", "GH-8"]) == 1

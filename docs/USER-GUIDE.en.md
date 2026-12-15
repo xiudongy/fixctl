@@ -38,8 +38,8 @@ Risk determines review depth. Verification cost determines order. Both schedules
    - [Scenario 8: High-Velocity Main Branches — Automatic Drift Protection (`base_drift` & `STALE_BASE`)](#scenario-8-high-velocity-main-branches--automatic-drift-protection-base_drift--stale_base)
    - [Scenario 9: Validating "Not a Bug / Fixed on Main / By Design"](#scenario-9-validating-not-a-bug--fixed-on-main--by-design)
    - [Scenario 10: Air-Gapped / Offline / Pre-Issue Local Debugging (`--offline`)](#scenario-10-air-gapped--offline--pre-issue-local-debugging---offline)
-   - [Scenario 11: Slashing Latency & Token Cost — 2-Hop Context Packs, Smart Delta Packs & Role Routing (`pack` & `[models]`)](#scenario-11-slashing-latency--token-cost--2-hop-context-packs-smart-delta-packs--role-routing-pack--models)
-   - [Scenario 12: Compounding Engineering Memory & Objective Telemetry (`harvest --promote-checklists` & `scorecard`)](#scenario-12-compounding-engineering-memory--objective-telemetry-harvest---promote-checklists--scorecard)
+   - [Scenario 11 Direct handoffs](#scenario-11-direct-handoffs)
+   - [Scenario 12 Ticket metrics](#scenario-12-ticket-metrics)
 5. [Reading Your Audit Trail: Honest Verdict Labels & Ticket Workspace Anatomy](#5-reading-your-audit-trail-honest-verdict-labels--ticket-workspace-anatomy)
 6. [`.fixctl.toml` Configuration Cookbook](#6-fixctltoml-configuration-cookbook)
 7. [Quick-Reference Cheat Sheets (GitHub Comment Commands & CLI Overview)](#7-quick-reference-cheat-sheets-github-comment-commands--cli-overview)
@@ -135,7 +135,7 @@ You never need to memorize control-plane CLI flags. Speak naturally or use `/` s
 | **Inspect progress** | *"Where is GH-418 right now? Any open review findings or blockers waiting on me?"* | — | `status GH-418` + summary of `state.json` / `review-*.json` |
 | **Verify non-bug** | *"Check if #502 is already fixed on main or works as designed — don't edit code, post verified evidence."* | `/fixctl #502` | `intake → repro → classify --conclusion → blind conclusion review → issue comment` |
 | **Offline local bugfix** | *"Fix a local bug offline with fixctl: average() divides by zero on empty arrays."* | `/fixctl BUG-101 --offline Fix divide-by-zero on empty array` | `intake --offline` → full governed loop → local `render/pr_body.md` |
-| **Metrics & retrospectives** | *"Summarize recent fixctl scorecards, mutation kill rates, and promote recurring patterns to checklists."* | — | `scorecard --all` + `harvest --all` + `harvest <T> --promote-checklists` |
+| **Metrics** | *"Summarize recent ticket outcomes and rework."* | — | `scorecard --all` |
 
 ---
 
@@ -157,7 +157,7 @@ You never need to memorize control-plane CLI flags. Speak naturally or use `/` s
 4. The Fixer commits the patch and regression tests, runs `related` and `verify-tests`, then submits `done fix`.
 5. With the default worktree, `verify` runs the frozen script on both sides. AC-1 must change from fail to pass. AC-2 must stay green.
 6. For this change, independent `attack` and `tests` reviewers inspect the complete diff. The tests reviewer checks the original RED, coverage and logs. Without a matching evidence digest, `next` schedules a fresh evidence review. A new commit needs fresh checks.
-7. **`publish`**: Checks `origin/main` for overlapping file drift (`STALE_BASE`), scans outbound text against `.env` secrets + token regexes (`fixctl render`), pushes the branch, opens a **Draft PR**, posts the verified Issue summary, and runs `harvest`.
+7. **`publish`**: Checks `origin/main` for overlapping file drift (`STALE_BASE`), scans outbound text against `.env` secrets + token regexes (`fixctl render`), pushes the branch, opens a **Draft PR** and posts the verified Issue summary.
 
 **Result**: You review a concise Draft PR stamped **`Fixed`** with machine-verified evidence, then click **Merge** yourself.
 
@@ -353,32 +353,16 @@ Need full governance on a flight, inside an air-gapped network, or before filing
 
 ---
 
-### Scenario 11: Slashing Latency & Token Cost — 2-Hop Context Packs, Smart Delta Packs & Role Routing (`pack` & `[models]`)
+### Scenario 11 Direct handoffs
 
-- **Deterministic 2-Hop Context Packs (`fixctl pack`)**: Extracts modified function names and shared state keys (`state.x`, `store.x`, `self.x`), builds a 2-hop caller/state map + recent Git history + `test-quality.json` summary. Fixer packs include matched `.fixctl/checklists/*.md`; reviewer packs use `--blind` to omit fixer notes and checklists.
-- **Smart Delta Packs (`delta` vs. `expanded_delta`)**: On rework rounds (`R2+`), `fixctl` generates a compact delta pack scoped to `prev_head..head` — and automatically expands to `expanded_delta` if rework touched new production files or new shared state keys.
-- Each role inherits the current model by default. Use `[models]` for explicit overrides.
+Run `fixctl next GH-418` to get the next assignment. One fixer works from the scope and
+the cited facts. For rework, open the original review and dispositions for the listed finding IDs.
+Give independent reviewers the full base-to-head diff and the raw proof files.
 
----
+### Scenario 12 Ticket metrics
 
-### Scenario 12: Compounding Engineering Memory & Objective Telemetry (`harvest --promote-checklists` & `scorecard`)
-
-Turn every resolved bug into permanent institutional defense:
-```bash
-# 1. Promote high-signal blind-review findings into compact <=15-line domain checklists (.fixctl/checklists/*.md)
-fixctl harvest GH-418 --promote-checklists
-
-# 2. View objective engineering telemetry across all tickets
-fixctl scorecard --all
-# GH-418      label=Fixed                     fails=1  rework=1  sec=412
-# GH-425      label=Fixed                     fails=0  rework=0  sec=168
-
-# 3. Aggregate cross-ticket facts, recurring defect shapes, and documentation/test gaps
-fixctl harvest --all
-```
-Each `scorecard.json` tracks `first_round_pass`, `rework_count`, `failed_gate_count`, `l0_elimination_triggered`, `drift_detected`, `seals_files_count`, and `test_quality` (mutation kills/survivors).
-
----
+Use `fixctl scorecard GH-418` to inspect one ticket or `fixctl scorecard --all` to compare
+outcomes, rework and elapsed time across tickets.
 
 ## 5. Reading Your Audit Trail: Honest Verdict Labels & Ticket Workspace Anatomy
 
@@ -404,14 +388,13 @@ Each `scorecard.json` tracks `first_round_pass`, `rework_count`, `failed_gate_co
 | `facts.md` | `reproducer` | Operational notes (60 lines or 6 KB suggested, indexed when longer) |
 | `diagnosis.json` | `reproducer` | Git-verified `file:line@sha` root cause + optional L0 `premise_check` |
 | `scan.json` + `scope.json` | `reproducer` | Sibling site scan hits & minimal `fix_plan` |
-| `context-pack-*.md` | `fixctl pack` | 2-hop callers, shared state map, delta expansion & checklists |
 | `risk.json` + `related.json` | `fixctl` | Objective diff risk escalation & base-compared related test results |
 | `test-quality.json` | `fixctl verify-tests` | Base fast-fail/deadlock/tautology, JS leak guard & hunk mutation results |
 | `review-*.json` | Blind `reviewer` | Sealed independent findings (`plan`, `attack`, `tests`, `combined`, `conclusion`, `evidence`) |
 | `dispositions-<r>.json` | `main` | Per-finding dispositions (`fix` / `defer` / `dispute`) for round `<r>` |
 | `verify.json` | `fixctl verify` | Same-script `base` (RED) vs `fix` (GREEN) execution evidence |
 | `drift.json` + `ci.json` | `drift` / `publish` | Main-branch drift snapshot & Forge CI check status |
-| `harvest.json` + `scorecard.json` | `harvest` / `scorecard` | Reusable `fact`/`shape`/`gap` memory & objective telemetry |
+| `scorecard.json` | `scorecard` | Timing, outcomes and rework |
 | `render/pr_body.md` & `issue_comment.md` | `fixctl render` | Privacy-checked, deterministically rendered outbound Markdown |
 
 ---
@@ -436,7 +419,6 @@ name = "acme-core"
 default_branch = "main"
 ticket_dir = ".fixctl/tickets"
 worktree_dir = ".fixctl/worktrees"
-checklists_dir = ".fixctl/checklists"
 worktree_setup_cmd = ""
 
 [tracker]
@@ -521,10 +503,10 @@ Post on a top-level line (outside fenced code blocks and `>` blockquotes), then 
 | --- | --- | --- |
 | **Setup & Health** | `init` · `setup <claude\|codex\|antigravity>` · `doctor` | Auto-detect repo, install Skill/roles/hooks, verify readiness |
 | **Control Plane** *(composed by Skill)* | `intake` · `classify` · `next` · `done` · `status` · `stop` · `resume` · `revise` | State machine, gates, non-code conclusions, revisions |
-| **Deterministic Audits** | `verify` · `verify-tests` · `risk` · `related` · `scan` · `drift` · `pack` | Base-vs-fix proof, mutation/leak test audit, review triggers, drift & 2-hop packs |
+| **Deterministic Audits** | `verify` · `verify-tests` · `risk` · `related` · `scan` · `drift` | Base-vs-fix proof, mutation/leak test audit, review triggers, drift |
 | **Output & Publishing** | `render` · `publish [--dry-run] [--allow-drift]` | Privacy scan, deterministic PR/comment render, Draft PR creation |
 | **Human-Only Red Lines** *(hook-blocked for AI)* | `waive` · `accept` · `decide` | Scoped review waivers, NV/OP/architecture acceptance, AC reachability decisions |
-| **Memory & Telemetry** | `harvest [--all] [--promote-checklists]` · `scorecard [--all]` | Promote domain checklists & track engineering quality scorecards |
+| **Metrics** | `scorecard [--all]` | Inspect ticket outcomes and rework |
 
 ---
 

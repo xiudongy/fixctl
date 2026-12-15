@@ -38,7 +38,7 @@ Risk determines review depth. Verification cost determines order. Both schedules
 | **Trustworthy** | Blind independent reviewers (`combined` or `attack` + `tests`) that never read the fixer's rationalization, deterministic test quality & hunk-level mutation auditing (`verify-tests`), pre-publish `STALE_BASE` drift guard, and outbound privacy checks. |
 | **Tamper-Proof** | SHA-256 frozen acceptance criteria & repro scripts, same-script `base` (RED) vs `fix` (GREEN) proof, cryptographic **Agent Seals** on review files & fixer commits, `PreToolUse` AST shell guardrails, and code-computed verdict labels. |
 | **Clear Human–AI Authority** | AI investigates, patches, and proves in an isolated worktree. Humans exclusively hold red-line authority: `waive`, `accept`, `decide`, `architecture_choice`, and PR merge. Agents literally cannot invoke them. |
-| **Delivery efficiency** | Zero-friction `/fixctl #418` chat UX, zero interruption to your working tree, parallel blind reviews, deterministic 2-hop & Smart Delta Context Packs, base-proof reuse on `revise`, explicit role profiles, and compounding `.fixctl/checklists/`. |
+| **Delivery efficiency** | Start with `/fixctl #418` in chat. Work in a separate worktree, hand off the original evidence directly and reuse matching base observations on revision. Independent reviews can run in parallel. |
 
 ---
 
@@ -210,10 +210,8 @@ Governance shouldn't slow teams down — `fixctl` eliminates the token waste, co
 
 - **Zero Working-Tree Interruption**: Every ticket runs inside `.fixctl/worktrees/<TICKET>` (with optional `worktree_setup_cmd` for `pnpm install` / `uv sync`). Keep working on your own branch while AI fixes bugs in parallel.
 - **Parallel Blind Reviews**: When `parallel_reviews = true` (default), `fixctl next` dispatches `R1-attack` and `R1-tests` concurrently in a single turn.
-- **Deterministic 2-Hop Context Packs & Smart Delta Packs (`fixctl pack`)**: Automatically extracts modified functions & shared state keys, builds a 2-hop caller/state reference map, and switches to compact `delta` (or `expanded_delta` when new files/state keys appear) on rework rounds — slashing reviewer token usage while keeping blind reviewers strictly isolated (`--blind`).
 - Each revision checks the new commit and reuses matching base observations.
 - Each role inherits the current model by default. Use `[models]` for explicit overrides.
-- **Compounding Engineering Memory (`harvest --promote-checklists`)**: High-signal blind review findings automatically distill into compact `<= 15`-line domain checklists under `.fixctl/checklists/*.md` (matched by file globs) and get injected into future Fixer context packs so your codebase never repeats the same bug class twice.
 - **Instant Startup, Zero Dependency Bloat**: Pure Python 3.12+ standard library core (`dependencies = []`, `< 40ms` CLI startup).
 
 ---

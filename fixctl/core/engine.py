@@ -15,7 +15,6 @@ from typing import Any
 
 from fixctl.adapters.tracker import resolve_gh_env
 from fixctl.core.config import FixctlConfig, strip_dot_slash
-from fixctl.core.context_pack import facts_entry
 from fixctl.core.decision import Decision, decide, observe, sync_head
 from fixctl.core.decision import steps_for_state as steps_for_state
 from fixctl.core.dispatch import Dispatch
@@ -35,7 +34,6 @@ from fixctl.core.git_ops import (
     resolve_ref,
     run_git,
 )
-from fixctl.core.harvest import collect_harvest, promote_checklists
 from fixctl.core.models import (
     HEAD_BOUND,
     GateOutcome,
@@ -47,6 +45,7 @@ from fixctl.core.models import (
 )
 from fixctl.core.scorecard import record_delivery, reporting_transaction
 from fixctl.core.state import GateRecord, TicketState, TicketStore, utc_now
+from fixctl.core.summary import facts_entry
 
 
 def _file_sha(path: Path) -> str:
@@ -308,12 +307,6 @@ def run_done_gate(
         else:
             _failed(store, state, cfg, step, outcome)
 
-    if step == Step.PUBLISH and outcome.passed and cfg.governance.auto_harvest_on_publish:
-        try:
-            collect_harvest(store)
-            promote_checklists(store, cfg.checklists_root)
-        except Exception:
-            pass
     return outcome
 
 

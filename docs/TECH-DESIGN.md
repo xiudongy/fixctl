@@ -39,7 +39,6 @@ Each ticket lives in `<ticket_dir>/<TICKET_ID>/`:
 ├── review-<id>.json        # Independent blind reviewer output (sealed)
 ├── dispositions-<r>.json   # Main agent dispositions for round <r> findings
 ├── summary.json            # Structured summary + open_points
-├── harvest.json            # Candidate facts/shapes/gaps collected at close
 ├── scorecard.json          # Step timing, rework, gate failure telemetry
 └── render/
     ├── pr_body.md          # Deterministic PR description (privacy checked)

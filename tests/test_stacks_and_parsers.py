@@ -122,7 +122,12 @@ def test_review_reasons_and_revision_scope(tmp_path: Path) -> None:
     r2 = analyze_risk(repo, base, h2, cfg)
     assert any("migration" in reason for reason in r2.reasons)
 
-    state = TicketState("GH-1", worktree=str(repo), head_sha=h2, active_revision={"baseline_head":h1,"baseline_packages":["root"]})
+    state = TicketState(
+        "GH-1",
+        worktree=str(repo),
+        head_sha=h2,
+        active_revision={"baseline_head": h1, "baseline_packages": ["root"]},
+    )
     assert any("migration" in reason for reason in scope_changes(state, cfg))
 
 

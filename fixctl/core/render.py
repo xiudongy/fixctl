@@ -45,7 +45,13 @@ def _extract_github_issue_num(issue_ref: str, ticket: str) -> str:
     return ""
 
 
-def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig, *, state: TicketState | None = None, decision: Decision | None = None) -> dict[str, Any]:
+def render_ticket_outputs(
+    store: TicketStore,
+    cfg: FixctlConfig,
+    *,
+    state: TicketState | None = None,
+    decision: Decision | None = None,
+) -> dict[str, Any]:
     """Render deterministic `render/pr_body.md`, `render/issue_comment.md`, and `render/manifest.json`."""
     state = state or live_state(store)
     report = compute_label(store, state, cfg, decision=decision)

@@ -38,7 +38,7 @@
 | **可信任（Trustworthy）** | 独立 Reviewer（`combined` 或 `attack` + `tests`）隔离运行且永不读 Fixer 的辩解；确定性 `verify-tests` 自动抓永真测试、死锁、全局泄漏与 Hunk 级变异逃逸；发布前 `STALE_BASE` 漂移拦截 + 隐私检查。 |
 | **不造假（Tamper-Proof）** | 复现后 SHA-256 冻结 `ac.json` 与复现脚本；同脚本 `base (RED)` vs `fix (GREEN)` 对照证明；`SubagentStop` 密码学 **Agent Seals** 签封审查文件与 Fixer Commit；`PreToolUse` AST 级 Shell 护栏禁止篡改状态、禁用印章或跳过门禁；最终结论标签由代码纯确定性计算。 |
 | **人机权责清晰（Clear Authority）** | AI 负责隔离区内的排查、编码、测试与举证；`fixctl` 负责确定性执法；**人类独占一切红线拍板权**（`waive`、`accept`、`decide`、`architecture_choice` 与最终合并 PR），Agent 从技术上无法越权代签。 |
-| **极大提升效率（Delivery efficiency）** | 对话里一句 `/fixctl #418` 或自然语言即可跑完全流程；绝不打断你当前分支开发；`attack + tests` 并行盲审；确定性 2-Hop 上下文包与 Smart Delta Pack 大幅省 Token；`revise` 复用 `base` 证明；`harvest --promote-checklists` 让每次修 Bug 沉淀为领域 Checklist 自动反哺下一次修复。 |
+| **交付效率** | 用 `/fixctl #418` 启动，在独立 worktree 中修复。角色间直接传递原始证据的路径，返工时复用仍然有效的 base 记录，独立审查可以并行。 |
 
 ---
 
@@ -208,10 +208,8 @@ fixctl doctor
 
 - **零工作区打断**：每单都在 `.fixctl/worktrees/<TICKET>` 独立运行（支持 `worktree_setup_cmd` 自动装依赖），你继续在主工作区写业务，AI 在后台并行修 Bug。
 - **双盲审并行提速**：默认 `parallel_reviews = true`，同一轮并发拉起 `R1-attack` 与 `R1-tests`，实际节省时间取决于两项任务的耗时。
-- **确定性 2-Hop 上下文导航包 & Smart Delta Pack（`fixctl pack`）**：自动提取修改函数与共享状态键、生成 2-Hop 调用者/状态读写地图；返工轮自动切换 `delta`（新增文件或状态键时自动扩为 `expanded_delta`），大幅降低 Reviewer Token 消耗且对盲审严格隐藏 Fixer 解释（`--blind`）。
 - 每次返工都验证新提交，输入匹配时复用 base 结果。
 - 三个角色默认继承当前模型，可用 `[models]` 分别指定。
-- **工程记忆自动复利（`harvest --promote-checklists`）**：每单高价值盲审发现自动提炼为 `<= 15` 行的领域 Checklist 写入 `.fixctl/checklists/*.md`（按文件 glob 精准匹配），后续修同类代码自动注入 Fixer 上下文，**帮助发现同类问题**。
 - **纯标准库极速启动**：Python 3.12+ 零外部依赖（`dependencies = []`），CLI 启动 `< 40ms`。
 
 ---

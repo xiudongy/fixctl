@@ -8,7 +8,6 @@ from pathlib import Path
 from fixctl.adapters.tracker import GitHubCommentChannel
 from fixctl.cli import main
 from fixctl.core.config import FixctlConfig, GovernanceConfig, PackageConfig, load_config, render_config_toml
-from fixctl.core.context_pack import build_ticket_summary
 from fixctl.core.engine import compute_next
 from fixctl.core.gates import gate_verify
 from fixctl.core.git_ops import current_head
@@ -16,6 +15,7 @@ from fixctl.core.label import compute_label
 from fixctl.core.related import run_related_tests
 from fixctl.core.scorecard import build_scorecard
 from fixctl.core.state import TicketStore
+from fixctl.core.summary import build_ticket_summary
 from fixctl.core.test_quality import (
     _build_test_command,
     _replace_outside_strings,
@@ -125,7 +125,7 @@ def test_scope_size_cap_new_file_and_delta_plan_review(python_bug_repo: Path) ->
     assert p1.review_id == "P1-plan"
     assert store.path("scope-P1.json").is_file()
 
-    # Reject P1-plan, update scope.json -> P2-plan gets delta pack (`plan-delta-P2.md`).
+    # Reject P1-plan, update scope.json -> P2-plan points to original findings.
     store.write_json(
         "review-P1-plan.json",
         {
@@ -149,10 +149,9 @@ def test_scope_size_cap_new_file_and_delta_plan_review(python_bug_repo: Path) ->
     )
     p2 = compute_next(store, cfg)
     assert p2.review_id == "P2-plan"
-    assert "plan-delta-P2.md" in p2.brief
-    delta_text = store.path("plan-delta-P2.md").read_text(encoding="utf-8")
-    assert "mention negative discount guard" in delta_text
-    assert "D3: reject negative discount" in delta_text
+    assert "scope-P1.json" in p2.brief and "review-P1-plan.json" in p2.brief
+    assert not store.path("plan-delta-P2.md").exists()
+    assert "D3: reject negative discount" in store.path("scope-P2.json").read_text()
 
     # If P2-plan also rejects, reaching max_plan_rechecks=2 stops IMMEDIATELY without a wasted scope rewrite!
     store.write_json(
@@ -513,7 +512,7 @@ def test_proof_level_honesty_t0_git_ancestor_and_matrix_validation(python_bug_re
     assert sc["post_plan_defects"] == 0
 
 
-def test_risk_gated_plan_review_and_combined_diagnose_scope_and_auto_harvest(python_bug_repo: Path) -> None:
+def test_old_harvest_setting_cannot_create_files_at_publish(python_bug_repo: Path) -> None:
     repo = python_bug_repo
     assert main(["--repo", str(repo), "init"]) == 0
     cfg_path = repo / ".fixctl.toml"
@@ -522,7 +521,7 @@ def test_risk_gated_plan_review_and_combined_diagnose_scope_and_auto_harvest(pyt
         .replace('provider = "github"', 'provider = "local"')
         .replace(
             "size_review_lines = 50",
-            "size_review_lines = 50\nauto_harvest_on_publish = true",
+            "size_review_lines = 50\nauto_harvest_on_publish = true\nparallel_fix_shards = true",
         )
     )
     cfg_path.write_text(txt, encoding="utf-8")
@@ -579,10 +578,8 @@ def test_risk_gated_plan_review_and_combined_diagnose_scope_and_auto_harvest(pyt
 
     approve_verified_change(repo, store)
     assert main(["--repo", str(repo), "publish", "GH-810"]) == 0
-    # Auto-harvest ran AFTER publish state commit so harvest.json sees the passed publish gate!
-    assert store.path("harvest.json").is_file()
-    harvest = store.read_json("harvest.json")
-    assert harvest.get("ticket") == "GH-810"
+    assert not store.path("harvest.json").exists()
+    assert not (repo / ".fixctl/checklists").exists()
 
 
 def test_new_file_abuse_and_guard_plan_collision_blocked(python_bug_repo: Path) -> None:
@@ -977,7 +974,9 @@ def test_matrix_edge_cases_t0_empty_sha_doctor_ascii_models_and_scorecard(python
     )
     nxt_rev = compute_next(store, cfg_models)
     assert any(t["review_id"] == "R1-attack" and t["agent_line"] == "attack-pro" for t in nxt_rev.parallel_tasks)
-    assert any(t["review_id"] == "R1-tests" and t["agent_line"] == "attack-pro" for t in nxt_rev.parallel_tasks)
+    assert any(
+        t["review_id"] == "R1-tests" and t["agent_line"] == "attack-pro" for t in nxt_rev.parallel_tasks
+    )
 
     store.write_json("review-R1-tests.json", {"review_id": "R1-tests", "kind": "tests", "head": hm, "verdict": "approve", "findings": []})
     for bad_matrix in ([], {}, {"state_concurrency": {"status": "na", "evidence": "none"}}):
@@ -1021,7 +1020,6 @@ def test_matrix_edge_cases_t0_empty_sha_doctor_ascii_models_and_scorecard(python
                 max_plan_rechecks=3,
                 scope_max_bytes=20000,
                 require_seals=True,
-                auto_harvest_on_publish=False,
             ),
             packages=(
                 PackageConfig(name="app", path=".", test_cmd="pytest", hygiene_cmd="ruff check {files}"),
@@ -1031,5 +1029,5 @@ def test_matrix_edge_cases_t0_empty_sha_doctor_ascii_models_and_scorecard(python
     assert "max_plan_rechecks = 3" in rendered
     assert "scope_max_bytes = 20000" in rendered
     assert "require_seals = true" in rendered
-    assert "auto_harvest_on_publish = false" in rendered
+    assert "auto_harvest_on_publish" not in rendered
     assert 'hygiene_cmd = "ruff check {files}"' in rendered

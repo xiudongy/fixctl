@@ -31,10 +31,13 @@ even when every individual AC passed. This does not change the original publicat
 
 New runtime installs use reproducer, fixer and reviewer. Model overrides apply per role.
 Profiles for individual review types, rework, scanner, builder and harvester are retired.
-Parallel fix shards require explicit `governance.parallel_fix_shards = true` and disjoint files.
+One fixer writes the patch. Independent reviews can still run in parallel.
+The `pack` and `harvest` commands have been removed. Use the paths in `next` to inspect
+the original scope, review findings and proof. Reviewers inspect the full base-to-head diff.
+No new ticket imports historical suggestions. Existing packs and checklists stay on disk.
+Remove the ignored settings `governance.parallel_fix_shards`, `governance.auto_harvest_on_publish`
+and `project.checklists_dir` from old configurations.
 Older runtime files outside the bundled skill are left in place.
-Navigation and rework packs are written once as Markdown. Use `fixctl pack T --json`
-for structured navigation output on stdout.
 
 ## Scheduling
 
@@ -44,7 +47,6 @@ Use `fixctl classify T --conclusion by_design` for a non-code outcome. The old `
 Existing elevated tickets keep separate reviews. Check `review_reasons` in status or summary.
 Changes flagged for migration, cross-package edits, contracts, sensitive patterns, size, multiple defect
 sites or injected conditions require manual merge even if legacy `forge.auto_merge_max_tier` allowed it.
-Shards use the configured fixer profile. The old `fast_fixer` and per-shard tier no longer select a model.
 
 
 An ordinary change gets one independent `combined` review covering code and tests. Changes with review triggers and rework split into `attack` and `tests`. A risky plan triggers independent review before edits.

@@ -20,7 +20,6 @@ from fixctl.adapters.tracker import get_channel, get_forge, get_tracker, resolve
 from fixctl.adapters.verifier import run_verification
 from fixctl.core.acceptance import load_acs, verify_freeze
 from fixctl.core.config import CONFIG_FILENAME, FixctlConfig, find_repo_root, load_config, render_config_toml
-from fixctl.core.context_pack import build_context_pack, build_ticket_summary, proof_summary
 from fixctl.core.decision import decide, live_state, observe
 from fixctl.core.draft import review_draft
 from fixctl.core.engine import (
@@ -49,7 +48,6 @@ from fixctl.core.git_ops import (
     run_git,
     run_worktree_setup,
 )
-from fixctl.core.harvest import aggregate_harvests, collect_harvest, method_hints, promote_checklists
 from fixctl.core.hook import run_hook_from_stdin
 from fixctl.core.label import compute_label
 from fixctl.core.models import RevisionSource, Step, StopReason, Verdict
@@ -66,6 +64,7 @@ from fixctl.core.scan import run_pattern_scan
 from fixctl.core.scorecard import aggregate_scorecards, build_scorecard, cohorts, save_scorecard
 from fixctl.core.seals import seals_enforced, sha256_file
 from fixctl.core.state import TicketStore, normalize_ticket_id, utc_now
+from fixctl.core.summary import build_ticket_summary, proof_summary
 from fixctl.core.test_quality import quality_blocked, run_test_quality
 
 
@@ -228,13 +227,6 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         "packages": [p.name for p in cfg.packages],
         "captured_at": utc_now(),
     }
-    if state.conclusion is None:
-        try:
-            hints = method_hints(store, cfg)
-            if hints:
-                preflight["historical_setup_hints"] = hints
-        except (OSError, ValueError, KeyError, TypeError):
-            pass  # Knowledge is optional. Malformed older tickets must not block intake.
     store.write_json("preflight.json", preflight)
     outcome = run_done_gate(store, Step.INTAKE, cfg)
     if args.json:
@@ -649,27 +641,6 @@ def _verify_tests(args: argparse.Namespace, store: TicketStore, cfg: FixctlConfi
     return 1 if res["blocking"] else 0
 
 
-def _cmd_pack(args: argparse.Namespace) -> int:
-    cfg = _load_ctx(args.repo)
-    store = _store(cfg, args.ticket)
-    state = _synced_state(store)
-    res = build_context_pack(
-        store,
-        state,
-        cfg,
-        prev_head=args.prev_head or "",
-        include_blind_safe_only=bool(args.blind),
-    )
-    if args.json:
-        _out_json(res)
-    else:
-        print(
-            f"PACK: {state.ticket} mode={res['delta_mode']} files={len(res['touched_files'])} "
-            f"2hop_groups={len(res['two_hop_refs'])} checklists={len(res['checklists'])} -> {res['markdown_file']}"
-        )
-    return 0
-
-
 def _cmd_stop(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
@@ -874,7 +845,10 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     decision = decide(observe(store, state, cfg))
     if not args.dry_run:
         if decision.next_step != Step.PUBLISH:
-            print(f"error: cannot publish {state.ticket}: {decision.blocker or 'already published'}", file=sys.stderr)
+            print(
+                f"error: cannot publish {state.ticket}: {decision.blocker or 'already published'}",
+                file=sys.stderr,
+            )
             return 1
         if (
             state.conclusion is None
@@ -1092,23 +1066,6 @@ def _cmd_publish(args: argparse.Namespace) -> int:
             for r in outcome.reasons:
                 print(f"  - {r}")
     return 0 if outcome.passed else 1
-
-
-def _cmd_harvest(args: argparse.Namespace) -> int:
-    cfg = _load_ctx(args.repo)
-    if args.all:
-        agg = aggregate_harvests(cfg.tickets_root)
-        _out_json(agg)
-        return 0
-    if not args.ticket:
-        print("error: provide <ticket> or --all", file=sys.stderr)
-        return 2
-    store = _store(cfg, args.ticket)
-    res = collect_harvest(store)
-    if getattr(args, "promote_checklists", False):
-        res["promoted_checklists"] = promote_checklists(store, cfg.checklists_root)
-    _out_json(res)
-    return 0 if res.get("valid", True) else 1
 
 
 def _cmd_usage(args: argparse.Namespace) -> int:
@@ -1394,12 +1351,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_vt.add_argument("--fresh", action="store_true", help="Rerun even when a matching receipt exists")
     p_vt.add_argument("--timeout", type=int, default=0, help="Per-run timeout in seconds")
 
-    p_pack = ticket_command("pack", _cmd_pack, "Build a two-hop navigation pack")
-    p_pack.add_argument("--prev-head", default="", help="Previous reviewed SHA for Smart Delta Pack")
-    p_pack.add_argument(
-        "--blind", action="store_true", help="Omit checklists/fixer notes for blind reviewers"
-    )
-
     p_stop = ticket_command("stop", _cmd_stop, "Stop a ticket with a typed stop reason", json_output=False)
     p_stop.add_argument("--reason", choices=[r.value for r in StopReason], required=True)
     p_stop.add_argument("--detail", default="")
@@ -1451,16 +1402,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Override forge.auto_merge / tracker.close_noncode_issue for this publish",
     )
-
-    p_har = sub.add_parser("harvest", help="Collect or aggregate reusable facts, shapes, and gaps")
-    p_har.add_argument("ticket", nargs="?")
-    p_har.add_argument("--all", action="store_true")
-    p_har.add_argument(
-        "--promote-checklists",
-        action="store_true",
-        help="Promote harvested defect shapes into compact domain checklists under .fixctl/checklists/",
-    )
-    p_har.set_defaults(func=_cmd_harvest)
 
     p_sc = sub.add_parser("scorecard", help="Generate or aggregate objective ticket scorecards")
     p_sc.add_argument("ticket", nargs="?")

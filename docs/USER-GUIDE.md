@@ -38,8 +38,8 @@
    - [场景 8：高频主干协作——自动防过期主干漂移（`base_drift` & `STALE_BASE`）](#场景-8高频主干协作自动防过期主干漂移base_drift--stale_base)
    - [场景 9：调查后证实“不是 Bug / 主干已修 / 设计如此”](#场景-9调查后证实不是-bug--主干已修--设计如此)
    - [场景 10：纯离线 / 内网隔离 / 未建 Issue 的本地排查（`--offline`）](#场景-10纯离线--内网隔离--未建-issue-的本地排查--offline)
-   - [场景 11：提速降本——2-Hop 上下文包、Smart Delta Pack 与角色模型配置（`pack` & `[models]`）](#场景-11提速降本2-hop-上下文包smart-delta-pack-与角色模型配置pack--models)
-   - [场景 12：工程记忆复利与团队质量大盘（`harvest --promote-checklists` & `scorecard`）](#场景-12工程记忆复利与团队质量大盘harvest---promote-checklists--scorecard)
+   - [场景 11 直接交接](#场景-11-直接交接)
+   - [场景 12 工单指标](#场景-12-工单指标)
 5. [看懂可审计交付物：诚实结论标签 & 工单目录解剖](#五看懂可审计交付物诚实结论标签--工单目录解剖)
 6. [项目配置](#六项目配置)
 7. [两张随手查速查卡（GitHub 评论指令 & CLI 命令全览）](#七两张随手查速查卡github-评论指令--cli-命令全览)
@@ -110,7 +110,7 @@ fixctl doctor
 | **Antigravity (AGY)** | `fixctl setup antigravity` | `fixctl setup antigravity --scope user` | `.agents/skills/fixctl/`<br>`.agents/workflows/fixctl.md`（全局在 `~/.gemini/antigravity/global_workflows/`）<br>`.agents/hooks.json` | `/fixctl #418` |
 
 > **团队协作最佳实践**：
-> - 使用默认 `--scope project`，把 `.fixctl.toml`、宿主 Hook/Skill 配置文件和 `.fixctl/checklists/`（如果你们沉淀了领域 Checklist）提交进仓库；确保 `.fixctl/tickets/` 与 `.fixctl/worktrees/` 被 `.gitignore` 忽略（`fixctl init` 默认忽略整个 `.fixctl/`，如需提交 Checklist，可在 `.gitignore` 中加 `!.fixctl/checklists/`）。
+> - 默认使用 `--scope project`。把 `.fixctl.toml` 和宿主 Hook/Skill 配置提交进仓库，保留 `fixctl init` 为 `.fixctl/` 添加的忽略规则。
 > - 如果项目依赖 `node_modules` 或 `.venv`，强烈建议在 `.fixctl.toml` 的 `[project]` 下配置 `worktree_setup_cmd`，这样新建的隔离 worktree 与 `base` 对照 worktree 都会自动初始化依赖：
 >   ```toml
 >   [project]
@@ -138,7 +138,7 @@ fixctl doctor
 | **查询当前进度与卡点** | *“GH-418 跑到哪一步了？盲审有没有 High 发现？有没有等我拍板的？”* | — | `status GH-418` + 汇总 `state.json` / `review-*.json` |
 | **核查是不是真 Bug** | *“帮我用 fixctl 核查 #502 是不是主干已经修过或设计如此，别改代码，把证据整理好回复 issue”* | `/fixctl #502`（说明先确认是否需要改代码） | `intake` → `repro` → `classify --conclusion` → 盲审结论 → 回复 Issue |
 | **纯离线本地修 Bug** | *“别连 GitHub，离线用 fixctl 帮我修个本地 bug：空数组求平均会除零崩溃”* | `/fixctl BUG-101 --offline 空数组求平均除零崩溃` | `intake --offline` → 完整隔离闭环 → 本地生成 `render/pr_body.md` |
-| **质量大盘与复盘沉淀** | *“汇总最近所有 fixctl 工单的首次盲审通过率、变异测试拦截率和常见缺陷模式，并沉淀 checklist”* | — | `scorecard --all` + `harvest --all` + `harvest <T> --promote-checklists` |
+| **工单指标** | *“汇总最近工单的结论、返工次数和耗时。”* | — | `scorecard --all` |
 
 ---
 
@@ -161,7 +161,7 @@ fixctl doctor
 4. Fixer 提交补丁和回归测试，运行 `related`、`verify-tests`，随后提交 `done fix`。
 5. 普通 worktree 默认先执行 `verify`。同一脚本在 base 和 fix 上执行，AC-1 应从失败变为通过，AC-2 应持续通过。
 6. 本例涉及敏感逻辑，`attack` 和 `tests` Reviewer 独立检查完整 diff。后者还要核实 RED 原因、覆盖范围和日志。缺少匹配的证据 digest 时，`next` 另派 Evidence Reviewer。新提交需要重新检查。
-7. **`publish`（漂移守卫 + 脱敏扫描 + 诚实 Draft PR）**：先自动检测 `origin/main` 是否修改了重叠文件（防 `STALE_BASE`），再由 `fixctl render` 做确定性脱敏扫描与正文渲染，推送分支、创建 **Draft PR**、回写 Issue 证据评论，并自动触发 `harvest` 复盘。
+7. **`publish`（漂移守卫 + 脱敏扫描 + 诚实 Draft PR）**：先自动检测 `origin/main` 是否修改了重叠文件（防 `STALE_BASE`），再由 `fixctl render` 做确定性脱敏扫描与正文渲染，推送分支、创建 **Draft PR**、回写 Issue 证据评论。
 
 **你最终看到的**：一个带 **`Fixed`** 诚实标签、`base RED → fix GREEN` 证据表、风险命中项与盲审摘要的 Draft PR——确认无误后，**由你亲自点击 Merge**。
 
@@ -237,7 +237,7 @@ fixctl verify-tests GH-418
 
 `verify-tests` 的退出码与 FIX Gate 使用同一规则。测试失败、超时、全局状态泄漏或仓库配置的 hygiene 检查失败都会阻断流程。未改测试文件或出现存活的 mutant 时，Agent 和 Reviewer 需要核实覆盖范围，必要时补测。
 
-它依次执行 3 层硬检查，并把结果写入 `test-quality.json`（自动汇入盲审 `context-pack` 与 `scorecard.json`）：
+检查分为三层，结果写入 `test-quality.json`。
 1. **Head 运行 + JS 泄漏守卫**：在 `fix` worktree 跑新增/修改的测试文件；对 Node/JS 测试自动注入 `--import leak-guard.mjs`，捕获 **`GLOBAL_LEAK`** 与 **`UNHANDLED_REJECTION`**。
 2. **Base 快速失败校验**：拉起临时 detached `base` worktree，把新测试覆盖上去并加严格超时（默认 `15s`）：
    - 全绿 → 报高危 **`TAUTOLOGY_ON_BASE`**（测试未覆盖缺陷！）
@@ -434,49 +434,14 @@ fixctl classify GH-502 --conclusion fixed_on_main
 
 ---
 
-### 场景 11：提速降本——2-Hop 上下文包、Smart Delta Pack 与角色模型配置（`pack` & `[models]`）
+### 场景 11 直接交接
 
-**真实背景**：大模型盲审最浪费 Token 和时间的环节，是每个子 Agent 反复 `rg`/`grep` 找调用方、找状态读写点；而返工第 2 轮时如果又全量重审整个 Diff，更是白烧预算。
+运行 `fixctl next GH-418` 获取下一步。由一名 fixer 按 scope 和引用的事实修改代码。
+返工时按 finding ID 查原始 review 和 dispositions。独立 reviewer 检查完整的 base 到 head diff 和原始证据。
 
-**`fixctl` 自动替你做好的 3 项确定性加速**：
-1. **确定性 2-Hop 上下文导航包（`fixctl pack`）**：
-   - 自动提取本单 Diff 改动的**函数名**与**共享状态键**（如 `state.x`、`store.x`、`self.x`），用 `rg` 生成 2-Hop 调用者与读写点地图 + 最近 8 条相关 Git 提交 + `test-quality.json` 摘要，写入 `context-pack-*.md`。
-   - **盲审物理隔离**：给 `fixer` 的 `context-pack-fix.md` 包含匹配的历史领域 Checklist；给盲审 `reviewer` 的 `context-pack-R1.md` 开启 `--blind`，严格剔除 Fixer 解释与 Checklist 偏置。
-2. **返工轮 Smart Delta Pack（`delta` / `expanded_delta`）**：
-   - 返工第 2 轮起，自动传入上一轮的 `--prev-head`，生成增量导航包（仅聚焦 `prev_head..head`）。
-   - 如果返工时**新增了生产文件或新的共享状态键**，自动升级为 `expanded_delta` 并展开新的 2-Hop 影响面，既省 Token 又绝不漏审副作用！
-3. 默认继承当前模型。可在 `[models]` 中分别配置 `reproducer`、`fixer` 和 `reviewer`。
+### 场景 12 工单指标
 
----
-
-### 场景 12：工程记忆复利与团队质量大盘（`harvest --promote-checklists` & `scorecard`）
-
-修完 100 个 Bug 后，普通团队只留下 100 个关掉的 PR；使用 `fixctl` 的团队会沉淀出一套**越修越稳的自动化防呆知识库**与**客观质量度量大盘**。
-
-```bash
-# 1. 自动提炼本单高信号盲审发现，晋升为 <= 15 行的领域 Checklist（写入 .fixctl/checklists/<domain>.md）
-fixctl harvest GH-418 --promote-checklists
-
-# 生成示例（.fixctl/checklists/pricing.md）：
-# <!-- globs: **/pricing.ts -->
-# # Checklist: pricing
-# - [src/billing/pricing.ts] Clamp coupon discount floor at 0 before tax calculation
-# 下次任何工单改到 pricing.ts 时，fixctl pack 会自动把这份 Checklist 注入 Fixer 上下文！
-
-# 2. 查看全团队历史工单的客观质量大盘（等级、诚实结论、门禁失败次数、返工次数、耗时）
-fixctl scorecard --all
-# 示例输出：
-# GH-418      label=Fixed                     fails=1  rework=1  sec=412
-# GH-425      label=Fixed                     fails=0  rework=0  sec=168
-# GH-430      label=Partly fixed              fails=2  rework=1  sec=690
-
-# 3. 聚合跨工单沉淀的 facts / shapes（同类缺陷模式）/ gaps（文档与测试缺口）
-fixctl harvest --all
-```
-
-> 单单 `scorecard.json` 还自动记录：`first_round_pass`（是否一轮盲审即过）、`l0_elimination_triggered`、`drift_detected`、`seals_files_count`、`test_quality`（变异杀伤数与逃逸数），让你用客观工程指标而非体感评估 AI 修 Bug 的真实 ROI。
-
----
+运行 `fixctl scorecard GH-418` 查看单张工单，用 `fixctl scorecard --all` 比较各工单的结论、返工次数和耗时。
 
 ## 五、看懂可审计交付物：诚实结论标签 & 工单目录解剖
 
@@ -512,14 +477,13 @@ fixctl harvest --all
 | `facts.md` | `reproducer` | 精简操作事实备忘（建议 60 行或 6 KB，超出后提供索引并保留原文），杜绝上下文膨胀 |
 | `diagnosis.json` | `reproducer` | 经 `git show` 核验的 `file:line@sha` 根因证据 + 可选 L0 `premise_check` |
 | `scan.json` + `scope.json` | `reproducer` | 同类缺陷全仓扫描结果与最小修改计划 |
-| `context-pack-*.md` | `fixctl pack` | 确定性 2-Hop 调用者/状态导航包与 Smart Delta 增量包 |
 | `risk.json` + `related.json` | `fixctl` | 客观 Diff 风险升档记录与关联测试基线对照结果 |
 | `test-quality.json` | `fixctl verify-tests` | `base` 快速失败/死锁/永真审计 + JS 泄漏检查 + Hunk 级变异测试报告 |
 | `review-*.json` | 独立盲审 `reviewer` | `plan` / `attack` / `tests` / `combined` / `conclusion` / `evidence` 盲审发现（带 SHA-256 印章） |
 | `dispositions-<r>.json` | 主控 `main` | 第 `<r>` 轮每条盲审发现的逐条处置记录（`fix` / `defer` / `dispute`） |
 | `verify.json` | `fixctl verify` | 同脚本 `base (RED)` vs `fix (GREEN)` 实测对照全记录 |
 | `drift.json` + `ci.json` | `fixctl drift` / `publish` | 主干漂移检测快照与 Forge CI 检查状态 |
-| `harvest.json` + `scorecard.json` | `harvest` / `scorecard` | 复利沉淀候选（`fact`/`shape`/`gap`）与客观耗时/返工/变异遥测 |
+| `scorecard.json` | `scorecard` | 工单耗时、结论与返工记录 |
 | `render/pr_body.md` 等 | `fixctl render` | 通过零误报脱敏扫描的确定性 PR 正文与 Issue 评论 |
 
 ---
@@ -544,7 +508,6 @@ name = "acme-core"
 default_branch = "main"
 ticket_dir = ".fixctl/tickets"
 worktree_dir = ".fixctl/worktrees"
-checklists_dir = ".fixctl/checklists"
 # 可选：每次新建独立 worktree 或 base 对照 worktree 时自动执行的依赖初始化命令
 worktree_setup_cmd = ""
 
@@ -645,10 +608,10 @@ related_cmd = "uv run pytest -q --junitxml={junit} {files}"
 | --- | --- | --- |
 | **初始化与体检** | `fixctl init` / `fixctl setup <claude\|codex\|antigravity>` / `fixctl doctor` | 自动探测生成配置、安装 Skill/角色/Hook、检查就绪状态 |
 | **主流程控制面** *(通常由 Skill 自动调)* | `intake` · `classify` · `next` · `done` · `status` · `stop` · `resume` · `revise` | 状态机流转、门禁校验、非代码结论、返工与恢复 |
-| **确定性验证与审计** | `verify` · `verify-tests` · `risk` · `related` · `scan` · `drift` · `pack` | 同脚本对照、测试质量变异审计、风险升档、关联回归、同类扫描、漂移检查、2-Hop 导航包 |
+| **确定性验证与审计** | `verify` · `verify-tests` · `risk` · `related` · `scan` · `drift` | 同脚本对照、测试质量变异审计、审查触发条件、关联回归、同类扫描、漂移检查 |
 | **渲染与发布** | `render` · `publish [--dry-run] [--allow-drift]` | 脱敏扫描 + 确定性渲染 + 创建/更新 Draft PR 与 Issue 评论 |
 | **人类独占红线命令** *(Agent Hook 拦截)* | `waive` · `accept` · `decide` | 豁免盲审发现、接受未验项/架构选择、拍板 AC 可达性 |
-| **复盘与指标** | `harvest [--all] [--promote-checklists]` · `scorecard [--all]` | 沉淀领域 Checklist 与汇总客观质量大盘 |
+| **工单指标** | `scorecard [--all]` | 查看工单结论、返工次数和耗时 |
 
 ---
 

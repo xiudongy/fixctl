@@ -121,27 +121,15 @@ def test_timeout_stops_child_before_recovery(tmp_path: Path):
         assert not (tmp_path / "late").exists()
 
 
-def test_reuse_published_setup_methods_only_with_matching_environment(tmp_path: Path):
-    from fixctl.core.harvest import collect_harvest, method_hints
-    from fixctl.core.state import GateRecord, TicketStore, utc_now
-
+def test_intake_does_not_import_history_or_cached_advice(tmp_path: Path):
     repo, store = prepare(tmp_path)
-    store.path("facts.md").write_text("Fixture: generate a cart with two items\nThe old root cause\n")
-    cfg = load_config(repo)
-    with store.transaction() as state:
-        state.title = "Cart totals are stale"
-        state.facts["verifier"] = "worktree"
-        for step in ("verify", "publish"):
-            state.gates.append(GateRecord(step, True, state.head_sha, utc_now()))
-    collect_harvest(store)
-    current = TicketStore("GH-9", cfg.tickets_root)
-    with current.transaction() as s:
-        s.title = "Cart totals round incorrectly"
-    hints = method_hints(current, cfg)
-    assert len(hints) == 1 and "GH-8" in hints[0] and "root cause" not in str(hints)
-    assert not method_hints(
-        current, load_config(_init_adaptive_repo(tmp_path / "other", verifier_mode="ephemeral"))
-    )
+    store.path("facts.md").write_text("Fixture: old cart setup\\n")
+    history = {"candidates": [{"kind": "fact", "summary": "old advice"}]}
+    store.write_json("harvest.json", history)
+    assert main(["--repo", str(repo), "intake", "GH-9", "--offline", "--title", "Cart totals"]) == 0
+    assert store.read_json("harvest.json") == history
+    preflight = (store.dir.parent / "GH-9" / "preflight.json").read_text()
+    assert "historical_setup_hints" not in preflight and "old advice" not in preflight
 
 
 def test_insufficient_or_stale_evidence_does_not_freeze_repro(tmp_path: Path):

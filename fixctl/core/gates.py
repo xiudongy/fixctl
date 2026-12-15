@@ -353,30 +353,6 @@ def pending_architecture(store: TicketStore, state: TicketState) -> bool:
     )
 
 
-def scope_shards(scope: dict[str, Any]) -> list[dict[str, Any]]:
-    shards = scope.get("shards", [])
-    if not isinstance(shards, list):
-        raise ValueError("scope.json shards must be a list")
-    ids: set[str] = set()
-    owned: set[str] = set()
-    normalized = []
-    for item in shards:
-        if not isinstance(item, dict) or not isinstance(item.get("files"), list):
-            raise ValueError("each shard needs an id and a files list")
-        sid = str(item.get("id", "")).strip()
-        if not re.fullmatch(r"[\w.-]+", sid) or sid in ids:
-            raise ValueError(f"invalid or duplicate shard id {sid!r}")
-        ids.add(sid)
-        files = list(dict.fromkeys(strip_dot_slash(str(f).strip()) for f in item["files"]))
-        if not files or not all(_is_safe_new_relpath(f) for f in files):
-            raise ValueError(f"invalid files in shard {sid}")
-        if overlap := owned.intersection(files):
-            raise ValueError(f"scope.json shards overlap on {sorted(overlap)}")
-        owned.update(files)
-        normalized.append(dict(item, id=sid, files=files))
-    return normalized
-
-
 def current_plan(store: TicketStore, round_number: int) -> bool:
     snapshot = store.path(f"scope-P{round_number}.json")
     return snapshot.is_file() and snapshot.read_bytes() == store.path("scope.json").read_bytes()
@@ -460,11 +436,6 @@ def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
             if label == "same" and action == "fix_here":
                 sibling_sites += 1
 
-    try:
-        scope_shards(scope)
-    except ValueError as error:
-        reasons.append(str(error))
-
     if reasons:
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
@@ -478,7 +449,9 @@ def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
             )
         latest = plan_reviews[-1]
         if not current_plan(store, latest.round):
-            return GateOutcome(False, ("scope changed after plan review was issued",), next_action="review_plan")
+            return GateOutcome(
+                False, ("scope changed after plan review was issued",), next_action="review_plan"
+            )
         if seals_enforced(cfg):
             ok_seal, seal_err = verify_file_seal(store, state, latest.file)
             if not ok_seal:
@@ -563,8 +536,16 @@ def gate_fix(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateO
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
     risk = ticket_risk(store, state, cfg, head)
-    return GateOutcome(True, details={"head_sha": head, "risk": risk.to_dict(),
-        "check_hashes": {name: sha256_file(store.path(name)) for name in ("related.json", "test-quality.json")}})
+    return GateOutcome(
+        True,
+        details={
+            "head_sha": head,
+            "risk": risk.to_dict(),
+            "check_hashes": {
+                name: sha256_file(store.path(name)) for name in ("related.json", "test-quality.json")
+            },
+        },
+    )
 
 
 def _has_scoped_waiver(state: TicketState, gate: str, head: str | None, finding_id: str = "") -> bool:

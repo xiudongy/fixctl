@@ -278,9 +278,9 @@ def test_three_role_adaptive_e2e_hook_gate_verify_first_and_escalation(tmp_path:
     assert n_rev.step == Step.REVIEW
     assert n_rev.review_id == "R1-combined"
     assert n_rev.parallel_tasks == ()
-    rpack_md = store.path("context-pack-R1.md").read_text(encoding="utf-8")
-    assert "Deterministic Base-vs-Fix Verification" in rpack_md
-    assert "AC-1" in rpack_md
+    assert "test-quality.json" in n_rev.brief and "verify.json" in n_rev.brief
+    assert "complete base..head diff" in n_rev.brief
+    assert not store.path("context-pack-R1.md").exists()
 
     # 5. If R1-combined requests rework -> review escalates to split `ATTACK + TESTS` on next round!
     store.write_json(
