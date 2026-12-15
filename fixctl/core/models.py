@@ -129,6 +129,14 @@ class NextInstruction:
     session: str = ""  # "" | "fresh" (instructs orchestrator to spawn a fresh short-context worker)
     parallel_tasks: tuple[dict[str, Any], ...] = ()
 
+    @property
+    def phase(self) -> str | None:
+        if self.step in (Step.INTAKE, Step.REPRO, Step.DIAGNOSE, Step.SCOPE):
+            return "investigate"
+        if self.step in (Step.VERIFY, Step.EVIDENCE):
+            return "proof"
+        return self.step.value if self.step else None
+
     def format_text(self) -> str:
         if self.kind == "ERROR":
             return f"ERROR: {self.detail}\n"
@@ -145,6 +153,7 @@ class NextInstruction:
             return "\n".join(lines) + "\n"
         lines = [
             f"STEP: {self.step.value if self.step else ''}",
+            f"PHASE: {self.phase}",
             f"ACTOR: {self.actor}",
             f"TIER: {self.tier.value}",
         ]

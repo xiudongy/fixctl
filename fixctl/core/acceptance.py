@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fixctl.core.state import TicketStore, utc_now
+from fixctl.core.state import TicketState, TicketStore, utc_now
 
 AC_FILE = "ac.json"
 AC_ID_RE = re.compile(r"^AC-\d+$")
@@ -37,33 +37,32 @@ class AcItem:
     unproven: str | None = None
     withdrawn: str | None = None
     controls: tuple[str, ...] = ()
+    scenario: str = ""
+    submission: bool = False
+    role: str = ""
 
     def effective_required_level(self) -> str:
         return self.required_level or self.level
 
     def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "id": self.id,
-            "kind": self.kind,
-            "description": self.description,
-            "level": self.level,
-            "injected": self.injected,
-            "unproven": self.unproven,
-            "withdrawn": self.withdrawn,
-        }
-        if self.controls:
-            out["controls"] = list(self.controls)
-        if self.required_level:
-            out["required_level"] = self.required_level
-        if self.target_files:
-            out["target_files"] = list(self.target_files)
+        # Preserve the original wire format so optional additions do not change legacy hashes.
+        out = vars(self).copy()
+        for key in ("role", "submission", "scenario", "controls", "required_level", "target_files"):
+            if not out[key]:
+                del out[key]
+            elif isinstance(out[key], tuple):
+                out[key] = list(out[key])
         return out
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> AcItem:
         raw_targets = d.get("target_files")
         controls = d.get("controls", [])
-        targets = tuple(str(x).strip() for x in raw_targets if str(x).strip()) if isinstance(raw_targets, list) else ()
+        targets = (
+            tuple(str(x).strip() for x in raw_targets if str(x).strip())
+            if isinstance(raw_targets, list)
+            else ()
+        )
         return AcItem(
             id=str(d.get("id", "")).strip(),
             kind=str(d.get("kind", "defect")).strip().lower(),
@@ -71,6 +70,9 @@ class AcItem:
             level=str(d.get("level", "unit")).strip().lower(),
             required_level=str(d.get("required_level", "")).strip().lower(),
             target_files=targets,
+            role=str(d.get("role", "")).strip(),
+            submission=d.get("submission") is True,
+            scenario=str(d.get("scenario", "")).strip(),
             controls=tuple(controls) if isinstance(controls, list) else (),
             injected=str(d["injected"]).strip() if d.get("injected") else None,
             unproven=str(d["unproven"]).strip() if d.get("unproven") else None,
@@ -86,6 +88,21 @@ class AcRow:
     measured_level: str
     met: bool
     note: str = ""
+    gaps: tuple[str, ...] = ()
+
+    @property
+    def level_gap(self) -> bool:
+        return LEVEL_RANK.get(self.measured_level, 0) < LEVEL_RANK.get(self.ac.effective_required_level(), 1)
+
+    @property
+    def only_level_gap(self) -> bool:
+        return bool(self.gaps) and all(
+            gap in (f"base: {level_error(self.ac)}", f"fix: {level_error(self.ac)}") for gap in self.gaps
+        )
+
+
+def level_error(item: AcItem) -> str:
+    return f"requires {item.effective_required_level()} proof"
 
 
 def load_acs(store: TicketStore) -> tuple[list[AcItem], list[str]]:
@@ -108,6 +125,18 @@ def load_acs(store: TicketStore) -> tuple[list[AcItem], list[str]]:
             errors.append(f"ac.json items[{idx}] must be an object")
             continue
         item = AcItem.from_dict(entry)
+        if "scenario" in entry and (not isinstance(entry["scenario"], str) or not item.scenario):
+            errors.append(f"{item.id}: scenario must be a nonempty string")
+        if "role" in entry and (
+            not isinstance(entry["role"], str)
+            or not item.role
+            or item.effective_required_level() not in ("ui", "e2e")
+        ):
+            errors.append(f"{item.id}: role must name the expected UI role")
+        if not isinstance(entry.get("submission", False), bool) or (
+            item.submission and item.effective_required_level() not in ("ui", "e2e")
+        ):
+            errors.append(f"{item.id}: submission requires UI or e2e proof")
         if "controls" in entry and (
             not item.controls
             or not all(isinstance(c, str) and re.fullmatch(r"[\w-]{1,64}", c) for c in item.controls)
@@ -218,6 +247,10 @@ def parse_ac_jsonl(path: Path) -> dict[str, dict[str, Any]]:
                 "level": str(obj.get("level", "unit")).strip().lower(),
                 "detail": str(obj.get("detail", "")),
             }
+            if isinstance(obj.get("ui"), dict):
+                results[ac_id]["ui"] = obj["ui"]
+            if "scenario" in obj:
+                results[ac_id]["scenario"] = obj["scenario"]
             if isinstance(obj.get("controls"), dict):
                 results[ac_id]["controls"] = {k: v is True for k, v in obj["controls"].items()}
     return results
@@ -228,59 +261,169 @@ def failed_controls(item: AcItem, observation: dict[str, Any]) -> list[str]:
     return [c for c in item.controls if not isinstance(checks, dict) or checks.get(c) is not True]
 
 
+def valid_log(store: TicketStore, side: dict[str, Any]) -> bool:
+    name = side.get("log")
+    if not isinstance(name, str) or not name.startswith("logs/"):
+        return False
+    path = store.path(name)
+    if path.is_symlink() or path.parent != store.path("logs") or not path.is_file():
+        return False
+    with path.open("rb") as data:
+        return hashlib.file_digest(data, "sha256").hexdigest() == side.get("log_sha256")
+
+
+def observation_error(item: AcItem, side: str, obs: dict[str, Any], capture_dir: Path | None = None) -> str:
+    """Check the observation independently of its business pass/fail result."""
+    if not isinstance(obs, dict) or obs.get("status") not in ("pass", "fail"):
+        return "missing or incomplete observation"
+    if missing := failed_controls(item, obs):
+        return f"failed or missing controls: {', '.join(missing)}"
+    if item.scenario and obs.get("scenario") != item.scenario:
+        return "wrong or missing scenario"
+    level = item.effective_required_level()
+    if LEVEL_RANK.get(str(obs.get("level")), 0) < LEVEL_RANK.get(level, 1):
+        return level_error(item)
+    if level not in ("ui", "e2e") and obs.get("level") not in ("ui", "e2e"):
+        return ""
+    ui = obs.get("ui")
+    if not isinstance(ui, dict) or ui.get("mode") != "live" or ui.get("side") != side:
+        return "requires live UI evidence for this side"
+    if not all(isinstance(ui.get(k), str) and ui[k].strip() for k in ("role", "action", "outcome")):
+        return "missing role, action or business outcome"
+    if item.role and ui["role"] != item.role:
+        return "wrong UI role"
+    if not re.fullmatch(r"/(?!/)[^?#\s]*", str(ui.get("page", ""))):
+        return "missing or unsanitized page"
+    if (item.submission or ui.get("submission")) and (
+        ui.get("network") is not True or ui.get("persisted") is not True
+    ):
+        return "submission lacks a network result or persistence check"
+    name = ui.get("capture")
+    if not capture_dir or not isinstance(name, str) or not re.fullmatch(r"[\w-]+\.png", name):
+        return "missing UI capture"
+    shot = capture_dir / name
+    if capture_dir.is_symlink() or shot.is_symlink() or not shot.is_file():
+        return "missing UI capture"
+    with shot.open("rb") as stream:
+        header = stream.read(24)
+        if not header.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") or len(header) != 24:
+            return "invalid UI capture"
+        stream.seek(-12, 2)
+        if stream.read() != b"\x00\x00\x00\x00IEND\xaeB\x60\x82":
+            return "invalid UI capture"
+        stream.seek(0)
+        if hashlib.file_digest(stream, "sha256").hexdigest() != ui.get("sha256"):
+            return "changed UI capture"
+    return ""
+
+
+def capture_dir(store: TicketStore, record: dict[str, Any], side: str) -> Path | None:
+    lifecycle = record.get("lifecycle")
+    run = lifecycle.get("run_id") if isinstance(lifecycle, dict) else None
+    if not isinstance(run, str) or not re.fullmatch(r"[\w-]+", run) or record.get("log") != f"logs/{run}.log":
+        return None
+    return store.path(f"logs/{run}-{side}")
+
+
+def counterexamples(store: TicketStore, state: TicketState) -> dict[str, list[str]]:
+    """Use explicit AC references only. Never infer an AC from a finding's prose."""
+    conflicts: dict[str, list[str]] = {}
+    for review in state.reviews:
+        if (
+            review.kind == "plan"
+            or review.head != state.head_sha
+            or review.round <= state.facts.get("superseded_round", 0)
+        ):
+            continue
+        data = store.read_json(review.file)
+        if (
+            data.get("head") != review.head
+            or data.get("review_id", review.id) != review.id
+            or data.get("kind", review.kind) != review.kind
+            or not isinstance(data.get("findings"), list)
+        ):
+            continue
+        for f in data["findings"]:
+            if (
+                isinstance(f, dict)
+                and str(f.get("severity")).strip().lower() != "note"
+                and isinstance(f.get("ac"), str)
+            ):
+                conflicts.setdefault(f["ac"], []).append(f"{review.id}:{f.get('id')}")
+    for gate in state.gates:
+        if gate.step == "evidence" and gate.head == state.head_sha and not gate.passed:
+            for ac, ref in gate.details.get("counterexamples", []):
+                conflicts.setdefault(ac, []).append(ref)
+    return conflicts
+
+
 def evaluate_rows(
     items: list[AcItem],
-    base_measured: dict[str, dict[str, str]],
-    fix_measured: dict[str, dict[str, str]],
+    base_measured: dict[str, dict[str, Any]],
+    fix_measured: dict[str, dict[str, Any]],
+    *,
+    captures: dict[str, Path | None] | None = None,
+    conflicts: dict[str, list[str]] | None = None,
+    receipt_errors: tuple[str, ...] = (),
 ) -> list[AcRow]:
-    """Compare frozen ACs against measured `base` and `fix` outcomes."""
-    rows: list[AcRow] = []
+    rows = []
     for ac in items:
-        if ac.withdrawn:
+        if ac.withdrawn or ac.unproven:
+            status = "skip" if ac.withdrawn else "missing"
             rows.append(
                 AcRow(
-                    ac=ac,
-                    base_status="skip",
-                    fix_status="skip",
-                    measured_level=ac.level,
-                    met=True,
-                    note="withdrawn",
+                    ac,
+                    status,
+                    status,
+                    ac.level,
+                    bool(ac.withdrawn),
+                    "withdrawn" if ac.withdrawn else "unproven",
                 )
             )
             continue
-        if ac.unproven:
-            rows.append(
-                AcRow(
-                    ac=ac,
-                    base_status="missing",
-                    fix_status="missing",
-                    measured_level=ac.level,
-                    met=False,
-                    note="unproven",
-                )
-            )
-            continue
-        b = base_measured.get(ac.id, {})
-        f = fix_measured.get(ac.id, {})
-        b_status = b.get("status", "missing")
-        f_status = f.get("status", "missing")
-        if failed_controls(ac, b):
-            b_status = "invalid"
-        if failed_controls(ac, f):
-            f_status = "invalid"
-        level = f.get("level") or b.get("level") or ac.level
-        if ac.kind == "defect":
-            met = b_status == "fail" and f_status == "pass"
-        else:
-            met = b_status == "pass" and f_status == "pass"
+        b, f = base_measured.get(ac.id, {}), fix_measured.get(ac.id, {})
+        before, after = b.get("status", "missing"), f.get("status", "missing")
+        gaps = [
+            f"{side}: {error}"
+            for side, obs in (("base", b), ("fix", f))
+            if (error := observation_error(ac, side, obs, (captures or {}).get(side)))
+        ]
+        gaps.extend(receipt_errors)
+        gaps.extend(f"counterexample {ref}" for ref in (conflicts or {}).get(ac.id, []))
+        met = not gaps and before == ("fail" if ac.kind == "defect" else "pass") and after == "pass"
         rows.append(
             AcRow(
-                ac=ac,
-                base_status=b_status,
-                fix_status=f_status,
-                measured_level=level,
-                met=met,
-                note=f.get("detail", "") or b.get("detail", ""),
+                ac,
+                before,
+                after,
+                f.get("level") or b.get("level") or ac.level,
+                met,
+                f.get("detail") or b.get("detail", ""),
+                tuple(gaps),
             )
         )
     return rows
+
+
+def adjudicate(
+    store: TicketStore, state: TicketState, items: list[AcItem], proof: dict[str, Any]
+) -> list[AcRow]:
+    sides = {s: value if isinstance(value := proof.get(s), dict) else {} for s in ("base", "fix")}
+    errors = []
+    for side, record in sides.items():
+        if ("log_sha256" in record or ("input_digest" in proof and record)) and not valid_log(store, record):
+            errors.append(f"{side}: missing or changed log")
+    if proof.get("ac_digest") and proof["ac_digest"] != ac_digest(items):
+        errors.append("ACs changed")
+    if proof.get("scripts_digest") and proof["scripts_digest"] != check_scripts_digest(store):
+        errors.append("scripts changed")
+    if proof.get("base_sha") and proof["base_sha"] != state.base_sha:
+        errors.append("base changed")
+    return evaluate_rows(
+        items,
+        sides["base"].get("acs") or {},
+        sides["fix"].get("acs") or {},
+        captures={s: capture_dir(store, r, s) for s, r in sides.items()},
+        conflicts=counterexamples(store, state),
+        receipt_errors=tuple(errors),
+    )

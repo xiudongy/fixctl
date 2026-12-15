@@ -113,6 +113,8 @@ def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, An
         )
         for row in report.ac_rows:
             mark = "PASS" if row.met else "UNMET"
+            if row.gaps:
+                mark += " — " + ", ".join(row.gaps)
             extra = f" (injected: {row.ac.injected})" if row.ac.injected else ""
             lines.append(
                 f"| `{row.ac.id}` | {row.ac.kind} | {row.measured_level} | `{row.base_status}` | `{row.fix_status}` | **{mark}**{extra} |"
@@ -241,7 +243,8 @@ def render_partial_draft(store: TicketStore, state: TicketState, cfg: FixctlConf
     lines.extend(f"- Unaccepted blocker — {k}" for k in report.unaccepted_blockers)
     lines.append(f"### Observations for Oracle v{state.facts.get('oracle_version', 1)}")
     lines.extend(
-        f"- {r.ac.id} ({r.ac.kind}) — base {r.base_status}, fix {r.fix_status}" for r in report.ac_rows
+        f"- {r.ac.id} ({r.ac.kind}) — base {r.base_status}, fix {r.fix_status} " + ", ".join(r.gaps)
+        for r in report.ac_rows
     )
     body = "\n\n".join(lines)
     body = re.sub(

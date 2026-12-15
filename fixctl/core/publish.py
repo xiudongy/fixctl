@@ -68,6 +68,10 @@ def evaluate_auto_merge_eligibility(
     if report.waived_gates:
         return False, f"waived gate(s) present: {', '.join(report.waived_gates)}"
 
+    non_ci_blockers = blocking_unaccepted_items(report, ignore_ci_pending=True)
+    if non_ci_blockers:
+        return False, f"unaccepted blocker(s) remain: {', '.join(non_ci_blockers)}"
+
     required_local = (
         "c1_same_repro_base_and_fix",
         "c2_every_ac_expected",
@@ -81,10 +85,6 @@ def evaluate_auto_merge_eligibility(
     ci = store.read_json("ci.json")
     if ci and ci.get("head_sha") == state.head_sha and ci.get("status") == "fail":
         return False, "CI checks failed on current head"
-
-    non_ci_blockers = blocking_unaccepted_items(report, ignore_ci_pending=True)
-    if non_ci_blockers:
-        return False, f"unaccepted blocker(s) remain: {', '.join(non_ci_blockers)}"
 
     # Allow `"Fixed"` unconditionally; allow `"Partly fixed"` ONLY if `c4_ci_green` (CI pending)
     # was the sole reason the label was downgraded before CI finished.

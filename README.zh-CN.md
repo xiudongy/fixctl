@@ -61,10 +61,11 @@
 
 ## 代码交付流程
 
+五个阶段是 Investigate、Fix、Review、Proof 和 Publish。`fixctl next` 同时保留可恢复的 step。详见[证据要求和复用条件](docs/ADAPTIVE-DELIVERY.md)与[本地配对测试结果](docs/DELIVERY-COMPARISON.zh-CN.md)。
+
 ```mermaid
 flowchart TD
-    A["/fixctl #418"] --> B["Reproducer · 确认 base RED，冻结 AC"]
-    B --> C["Builder · diagnose + scope"]
+    A["/fixctl #418"] --> C["Investigator · base RED + diagnose + scope"]
     C -->|风险较高| D["独立方案审查"]
     C -->|常规改动| E["Fix + risk + related + verify-tests"]
     D --> E

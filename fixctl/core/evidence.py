@@ -7,12 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from fixctl.core.acceptance import (
-    LEVEL_RANK,
     AcItem,
     ac_digest,
+    capture_dir,
     check_scripts_digest,
-    failed_controls,
+    counterexamples,
     load_acs,
+    observation_error,
+    valid_log,
     verify_freeze,
 )
 from fixctl.core.config import FixctlConfig
@@ -52,17 +54,6 @@ def input_digest(cfg: FixctlConfig, overlay: dict[str, bytes]) -> str:
     return h.hexdigest()
 
 
-def valid_log(store: TicketStore, side: dict[str, Any]) -> bool:
-    name = side.get("log")
-    if not isinstance(name, str) or not name.startswith("logs/"):
-        return False
-    path = store.path(name)
-    if path.is_symlink() or path.parent != store.path("logs") or not path.is_file():
-        return False
-    with path.open("rb") as data:
-        return hashlib.file_digest(data, "sha256").hexdigest() == side.get("log_sha256")
-
-
 def requires_proof(state: TicketState) -> bool:
     """Code delivery and proof-bearing revisions require independently reviewed evidence."""
     track = (state.active_revision or {}).get("effective_track")
@@ -82,11 +73,12 @@ def verification_error(
     items: list[AcItem],
     *,
     base_only: bool,
+    reuse_base: bool = False,
 ) -> str:
     """Apply identical proof requirements before freezing the Oracle and at delivery."""
     if (
         record.get("base_sha") != state.base_sha
-        or record.get("head_sha") != state.head_sha
+        or (not (base_only and reuse_base) and record.get("head_sha") != state.head_sha)
         or record.get("ac_digest") != ac_digest(items)
         or record.get("scripts_digest") != check_scripts_digest(store)
         or record.get("input_digest") != input_digest(cfg, overlay_inputs(cfg, state))
@@ -96,16 +88,16 @@ def verification_error(
         side = record.get(key) or {}
         if not isinstance(side, dict) or not side.get("ran") or not valid_log(store, side):
             return f"{key} verification unavailable or log changed"
+        if not isinstance(side.get("acs"), dict) or not isinstance(side.get("lifecycle", {}), dict):
+            return f"{key} malformed verification record"
         if side.get("lifecycle", {}).get("down_exit", 0) != 0:
             return f"{key} cleanup incomplete"
         for item in items:
             if item.withdrawn or item.unproven:
                 continue
             observation = side.get("acs", {}).get(item.id, {})
-            if missing := failed_controls(item, observation):
-                return f"{key} {item.id} failed or missing controls: {', '.join(missing)}"
-            if LEVEL_RANK.get(observation.get("level"), 0) < LEVEL_RANK[item.effective_required_level()]:
-                return f"{key} {item.id} requires {item.effective_required_level()} proof"
+            if error := observation_error(item, key, observation, capture_dir(store, side, key)):
+                return f"{key} {item.id} {error}"
     return ""
 
 
@@ -154,7 +146,17 @@ def gate_evidence(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> 
     if data.get("verdict") == "changes_requested":
         findings = data.get("findings")
         if isinstance(findings, list) and findings:
-            return GateOutcome(False, (f"Address evidence findings in {name}",), next_action="rework_fix")
+            refs = [
+                (f["ac"], f"{issued['id']}:{f.get('id')}")
+                for f in findings
+                if isinstance(f, dict) and isinstance(f.get("ac"), str)
+            ]
+            return GateOutcome(
+                False,
+                (f"Address evidence findings in {name}",),
+                next_action="rework_fix",
+                details={"counterexamples": refs},
+            )
     if data.get("verdict") != "approve" or data.get("findings") != []:
         return GateOutcome(False, ("Evidence review requires approval without unresolved findings",))
     return GateOutcome(True, details=approval(store, name, digest))
@@ -210,6 +212,8 @@ def publication_error(store: TicketStore, state: TicketState, cfg: FixctlConfig)
     error = proof_error(store, state, cfg)
     if error:
         return error
+    if conflicts := counterexamples(store, state):
+        return f"unresolved counterexamples for {', '.join(conflicts)}"
     if any(stale_reviews(store, state, cfg, s) for s in (Step.REVIEW, Step.EVIDENCE)):
         return "review artifact changed"
     digest = evidence_digest(store)

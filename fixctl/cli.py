@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,7 @@ from fixctl.core.engine import (
     apply_verification_acceptance,
     compute_next,
     escalate_revision,
+    investigate,
     issue_role_lease,
     list_role_leases,
     missing_prerequisites,
@@ -41,6 +44,7 @@ from fixctl.core.git_ops import (
     check_branch_drift,
     current_head,
     ensure_worktree,
+    is_dirty,
     is_git_repo,
     resolve_ref,
     run_git,
@@ -274,49 +278,34 @@ def _cmd_next(args: argparse.Namespace) -> int:
     store = _store(cfg, args.ticket)
     instr = compute_next(store, cfg)
     if args.json:
-        _out_json(
-            {
-                "kind": instr.kind,
-                "step": instr.step.value if instr.step else None,
-                "actor": instr.actor,
-                "tier": instr.tier.value,
-                "action": instr.action,
-                "session": instr.session,
-                "review_id": instr.review_id,
-                "step_file": instr.step_file,
-                "result_file": instr.result_file,
-                "brief": instr.brief,
-                "agent_line": instr.agent_line,
-                "parallel_tasks": list(instr.parallel_tasks),
-                "stop_reason": instr.stop_reason.value if instr.stop_reason else None,
-                "detail": instr.detail,
-            }
-        )
+        _out_json({**asdict(instr), "phase": instr.phase})
     else:
         sys.stdout.write(instr.format_text())
     return 1 if instr.kind == "ERROR" else 0
 
 
-def _cmd_lint(args: argparse.Namespace) -> int:
-    """Read-only dry-run gate precheck (zero state.json writes, zero failure-count penalty)."""
+def _cmd_gate(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
-    try:
-        step = Step(args.step.strip().lower())
-    except ValueError:
-        print(f"error: unknown step {args.step!r}", file=sys.stderr)
-        return 2
-    outcome = run_lint_gate(store, step, cfg)
-    if args.json:
-        _out_json({"ticket": store.ticket, "step": step.value, "dry_run": True, **outcome.to_dict()})
-    elif outcome.passed:
-        print(f"LINT PASS: {store.ticket} {step.value}")
+    dry = args.command == "lint"
+    if args.step == "investigate":
+        outcome = investigate(store, cfg)
     else:
-        print(f"LINT FAIL: {store.ticket} {step.value}")
-        for r in outcome.reasons:
-            print(f"  - {r}")
+        run = run_lint_gate if dry else run_done_gate
+        outcome = run(store, Step(args.step), cfg)
+    if args.json:
+        extra = {"dry_run": True} if dry else {}
+        _out_json({"ticket": store.ticket, "step": args.step, **extra, **outcome.to_dict()})
+    else:
+        label = "LINT" if dry else "GATE"
+        result = "PASS" if outcome.passed else "FAIL"
+        print(f"{label} {result}: {store.ticket} {args.step}")
+        for reason in outcome.reasons:
+            print(f"  - {reason}")
         if outcome.next_action:
-            print(f"LINT NEXT: {outcome.next_action}")
+            print(f"{label} NEXT: {outcome.next_action}")
+        if outcome.details.get("facts_entry"):
+            print("  Long facts preserved. Start with facts-index.md.")
     return 0 if outcome.passed else 1
 
 
@@ -370,30 +359,6 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_done(args: argparse.Namespace) -> int:
-    cfg = _load_ctx(args.repo)
-    store = _store(cfg, args.ticket)
-    try:
-        step = Step(args.step.strip().lower())
-    except ValueError:
-        print(f"error: unknown step {args.step!r}", file=sys.stderr)
-        return 2
-    outcome = run_done_gate(store, step, cfg)
-    if args.json:
-        _out_json({"ticket": store.ticket, "step": step.value, **outcome.to_dict()})
-    elif outcome.passed:
-        print(f"GATE PASS: {store.ticket} {step.value}")
-    else:
-        print(f"GATE FAIL: {store.ticket} {step.value}")
-        for r in outcome.reasons:
-            print(f"  - {r}")
-        if outcome.next_action:
-            print(f"GATE NEXT: {outcome.next_action}")
-    if not args.json and outcome.details.get("facts_entry"):
-        print("  Long facts preserved. Start with facts-index.md.")
-    return 0 if outcome.passed else 1
-
-
 def _cmd_status(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
@@ -437,9 +402,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_verify(args: argparse.Namespace) -> int:
-    cfg = _load_ctx(args.repo)
-    store = _store(cfg, args.ticket)
+def _synced_state(store: TicketStore):
     state = store.read()
     if state.worktree and Path(state.worktree).is_dir():
         head = current_head(Path(state.worktree))
@@ -447,16 +410,32 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             with store.transaction() as st:
                 st.head_sha = head
             state = store.read()
+    return state
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    cfg = _load_ctx(args.repo)
+    store = _store(cfg, args.ticket)
+    with store.lock(verification=True):
+        return _verify(args, store, cfg)
+
+
+def _verify(args: argparse.Namespace, store: TicketStore, cfg: FixctlConfig) -> int:
+    state = _synced_state(store)
     if (
         requires_proof(state)
         and args.side != "base"
         and (missing := missing_prerequisites(state, Step.VERIFY, cfg))
     ):
         raise ValueError(f"Verification prerequisites pending: {', '.join(missing)}")
-    rec = run_verification(store, state, cfg, side=args.side)
+    rec = run_verification(store, state, cfg, side=args.side, fresh=args.fresh)
     gate_outcome = None
     if args.side == "both" and not missing_prerequisites(state, Step.VERIFY, cfg):
-        gate_outcome = run_done_gate(store, Step.VERIFY, cfg, idempotent=False)
+        gate_outcome = (
+            run_lint_gate(store, Step.VERIFY, cfg)
+            if rec.get("reused_proof")
+            else run_done_gate(store, Step.VERIFY, cfg, idempotent=False)
+        )
 
     if args.json:
         payload = dict(rec)
@@ -473,7 +452,9 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                 print(
                     f"  {s:4s}: exit={entry.get('exit_code')} acs=[{summary[:240]}] log={entry.get('log', '-')}"
                 )
-        if rec.get("reused_base"):
+        if rec.get("reused_proof"):
+            print("  note: verified receipt unchanged")
+        elif rec.get("reused_base"):
             print("  note: reused verified base-side proof from prior run")
         if gate_outcome is not None:
             if gate_outcome.passed:
@@ -532,27 +513,35 @@ def _cmd_related(args: argparse.Namespace) -> int:
     state = store.read()
     wt = Path(state.worktree)
     head = current_head(wt)
+    if is_dirty(wt):
+        raise ValueError("Commit changes before running related on the ticket head")
     prior = store.read_json("related.json")
-    if not args.fresh and prior and prior.get("head_sha") == head and prior.get("base_sha") == state.base_sha:
-        if args.json:
-            _out_json({**prior, "reused": True})
-        else:
-            print(
-                f"RELATED (reused): passed={prior.get('passed')} "
-                f"new_failures={len(prior.get('new_failures', []))}"
-            )
-        return 0 if prior.get("passed") else 1
-
-    state.head_sha = head
-    with measure(store, state, "related") as span:
-        res = run_related_tests(cfg.repo_root, wt, state.base_sha, head, cfg)
-        span["status"] = "ok" if res["passed"] else "failed"
-    store.write_json("related.json", res)
+    identity = hashlib.sha256(
+        repr((cfg.packages, cfg.governance, cfg.worktree_setup_cmd, cfg.verifier)).encode()
+    ).hexdigest()
+    if (
+        not args.fresh
+        and prior.get("passed")
+        and prior.get("head_sha") == head
+        and prior.get("base_sha") == state.base_sha
+        and prior.get("inputs") == identity
+    ):
+        res = {**prior, "reused": True}
+    else:
+        state.head_sha = head
+        with measure(store, state, "related") as span:
+            res = run_related_tests(cfg.repo_root, wt, state.base_sha, head, cfg)
+            span["status"] = "ok" if res["passed"] else "failed"
+        if is_dirty(wt) or current_head(wt) != head:
+            store.path("related.json").unlink(missing_ok=True)
+            raise ValueError("Worktree changed during related")
+        res["inputs"] = identity
+        store.write_json("related.json", res)
     if args.json:
         _out_json(res)
     else:
         print(
-            f"RELATED: passed={res['passed']} new_failures={len(res['new_failures'])} "
+            f"RELATED{' (reused)' if res.get('reused') else ''}: passed={res['passed']} new_failures={len(res['new_failures'])} "
             f"preexisting={len(res['preexisting_failures'])}"
         )
         for nf in res["new_failures"]:
@@ -621,13 +610,12 @@ def _cmd_drift(args: argparse.Namespace) -> int:
 def _cmd_verify_tests(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
-    state = store.read()
-    if state.worktree and Path(state.worktree).is_dir():
-        head = current_head(Path(state.worktree))
-        if head != state.head_sha:
-            with store.transaction() as st:
-                st.head_sha = head
-            state = store.read()
+    with store.lock(verification=True):
+        return _verify_tests(args, store, cfg)
+
+
+def _verify_tests(args: argparse.Namespace, store: TicketStore, cfg: FixctlConfig) -> int:
+    state = _synced_state(store)
     if args.preflight:
         if args.timeout or args.no_mutation:
             raise ValueError("--preflight uses the verifier timeout and cannot run mutation")
@@ -639,16 +627,32 @@ def _cmd_verify_tests(args: argparse.Namespace) -> int:
         outcome = check_baseline(store, state, cfg, items, record)
         _out_json({"preflight": True, "log": record["base"].get("log"), **outcome.to_dict()})
         return 0 if outcome.passed else 1
-    with measure(store, state, "verify-tests") as span:
-        res = run_test_quality(
-            store,
-            state,
-            cfg,
-            run_mutation=False if args.no_mutation else None,
-            timeout_seconds=args.timeout if args.timeout else None,
-        )
-        res["blocking"] = quality_blocked(res)
-        span["status"] = "failed" if res["blocking"] else "ok"
+    path = store.path("test-quality.json")
+    reusable = bool(cfg.verifier.environment_id.strip()) and not args.no_mutation
+    identity = hashlib.sha256(repr((cfg, state.base_sha, state.head_sha, args.timeout)).encode()).hexdigest()
+    if (
+        reusable
+        and not args.fresh
+        and path.is_file()
+        and not path.is_symlink()
+        and state.facts.get("quality_receipt") == [identity, sha256_file(path)]
+        and not is_dirty(Path(state.worktree))
+    ):
+        res = {**store.read_json("test-quality.json"), "reused": True}
+    else:
+        with measure(store, state, "verify-tests") as span:
+            res = run_test_quality(
+                store,
+                state,
+                cfg,
+                run_mutation=False if args.no_mutation else None,
+                timeout_seconds=args.timeout or None,
+            )
+            span["status"] = "failed" if quality_blocked(res) else "ok"
+        if reusable and res.get("passed") and not quality_blocked(res):
+            with store.transaction() as live:
+                live.facts["quality_receipt"] = [identity, sha256_file(path)]
+    res["blocking"] = quality_blocked(res)
     if args.json:
         _out_json(res)
     else:
@@ -668,13 +672,7 @@ def _cmd_verify_tests(args: argparse.Namespace) -> int:
 def _cmd_pack(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
-    state = store.read()
-    if state.worktree and Path(state.worktree).is_dir():
-        head = current_head(Path(state.worktree))
-        if head != state.head_sha:
-            with store.transaction() as st:
-                st.head_sha = head
-            state = store.read()
+    state = _synced_state(store)
     res = build_context_pack(
         store,
         state,
@@ -706,7 +704,7 @@ def _cmd_stop(args: argparse.Namespace) -> int:
 def _cmd_resume(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
-    redo_steps = [Step(s.strip().lower()) for s in (args.redo or [])]
+    redo_steps = [Step.REPRO if s == "investigate" else Step(s) for s in (args.redo or [])]
     applied_cmds: list[str] = []
 
     if args.reply:
@@ -1347,6 +1345,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
+    def ticket_command(name: str, handler: Any, help_text: str, *, json_output: bool = True):
+        command = sub.add_parser(name, help=help_text)
+        command.add_argument("ticket")
+        if json_output:
+            command.add_argument("--json", action="store_true")
+        command.set_defaults(func=handler)
+        return command
+
     p_init = sub.add_parser("init", help="Auto-detect repo topology/stacks and write .fixctl.toml")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing .fixctl.toml")
     p_init.add_argument("--no-gitignore", action="store_true", help="Do not add .fixctl/ to .gitignore")
@@ -1370,142 +1376,82 @@ def build_parser() -> argparse.ArgumentParser:
     p_in.add_argument("--json", action="store_true")
     p_in.set_defaults(func=_cmd_intake)
 
-    p_cls = sub.add_parser("classify", help="Reclassify an existing ticket as T0 non-code conclusion")
-    p_cls.add_argument("ticket")
+    p_cls = ticket_command("classify", _cmd_classify, "Record a T0 conclusion", json_output=False)
     p_cls.add_argument("--t0", choices=[v.value for v in Verdict], required=True)
-    p_cls.set_defaults(func=_cmd_classify)
 
-    p_next = sub.add_parser("next", help="Print the next deterministic step, actor, and brief")
-    p_next.add_argument("ticket")
-    p_next.add_argument("--json", action="store_true")
-    p_next.set_defaults(func=_cmd_next)
+    ticket_command("next", _cmd_next, "Print the next deterministic step, actor, and brief")
 
-    p_done = sub.add_parser("done", help="Run the verification gate for a step")
-    p_done.add_argument("ticket")
-    p_done.add_argument("step", choices=[s.value for s in Step])
-    p_done.add_argument("--json", action="store_true")
-    p_done.set_defaults(func=_cmd_done)
+    p_done = ticket_command("done", _cmd_gate, "Run the verification gate for a step")
+    p_done.add_argument("step", choices=[*Step, "investigate"])
 
-    p_lint = sub.add_parser(
-        "lint",
-        help="Dry-run step gate validation without mutating state.json or incrementing failure counts",
-    )
-    p_lint.add_argument("ticket")
+    p_lint = ticket_command("lint", _cmd_gate, "Check a gate without recording attempts")
     p_lint.add_argument("step", choices=[s.value for s in Step])
-    p_lint.add_argument("--json", action="store_true")
-    p_lint.set_defaults(func=_cmd_lint)
 
-    p_sum = sub.add_parser(
-        "summary",
-        help="Compact orchestrator digest (verdicts, finding IDs, scope size, test quality, ticket overlaps)",
-    )
-    p_sum.add_argument("ticket")
-    p_sum.add_argument("--json", action="store_true")
+    p_sum = ticket_command("summary", _cmd_summary, "Summarize evidence, scope and reviews")
     p_sum.add_argument("--ac", help="Inspect an AC with local evidence paths")
     p_sum.add_argument("--failed", action="store_true", help="Show unmet ACs only")
-    p_sum.set_defaults(func=_cmd_summary)
 
-    p_st = sub.add_parser("status", help="Inspect ticket classification, gates, and verdict preview")
-    p_st.add_argument("ticket")
-    p_st.add_argument("--json", action="store_true")
-    p_st.set_defaults(func=_cmd_status)
+    ticket_command("status", _cmd_status, "Inspect ticket classification, gates, and verdict preview")
 
-    p_ver = sub.add_parser("verify", help="Run frozen ACs on base and/or fix using configured verifier")
-    p_ver.add_argument("ticket")
+    p_ver = ticket_command("verify", _cmd_verify, "Run ACs on base, fix or both")
+    p_ver.add_argument("--fresh", action="store_true", help="Bypass proof reuse")
     p_ver.add_argument("--side", choices=["base", "fix", "both"], default="both")
-    p_ver.add_argument("--json", action="store_true")
-    p_ver.set_defaults(func=_cmd_verify)
 
-    p_risk = sub.add_parser("risk", help="Analyze diff risk patterns and automatic tier escalation")
-    p_risk.add_argument("ticket")
-    p_risk.add_argument("--json", action="store_true")
-    p_risk.set_defaults(func=_cmd_risk)
+    ticket_command("risk", _cmd_risk, "Analyze diff risk patterns and automatic tier escalation")
 
-    p_rel = sub.add_parser(
-        "related", help="Discover and execute related regression tests (with base comparison)"
-    )
-    p_rel.add_argument("ticket")
+    p_rel = ticket_command("related", _cmd_related, "Compare related tests on head and base")
     p_rel.add_argument("--fresh", action="store_true")
-    p_rel.add_argument("--json", action="store_true")
-    p_rel.set_defaults(func=_cmd_related)
 
-    p_scan = sub.add_parser("scan", help="Scan repo for sibling defect sites matching regex pattern(s)")
-    p_scan.add_argument("ticket")
+    p_scan = ticket_command("scan", _cmd_scan, "Scan repo for sibling defect sites matching regex pattern(s)")
     p_scan.add_argument("--pattern", "-p", action="append", required=True)
     p_scan.add_argument("--subpath", default="")
-    p_scan.add_argument("--json", action="store_true")
-    p_scan.set_defaults(func=_cmd_scan)
 
-    p_drift = sub.add_parser(
-        "drift", help="Check whether default branch drifted over ticket files since base"
-    )
-    p_drift.add_argument("ticket")
+    p_drift = ticket_command("drift", _cmd_drift, "Check for upstream changes to ticket files")
     p_drift.add_argument("--fetch", action="store_true", help="Run `git fetch origin` before checking drift")
-    p_drift.add_argument("--json", action="store_true")
-    p_drift.set_defaults(func=_cmd_drift)
 
-    p_reb = sub.add_parser(
-        "rebase",
-        help="Safely rebase ticket worktree onto latest default branch and re-anchor base_sha",
+    p_reb = ticket_command("rebase", _cmd_rebase, "Rebase and refresh the ticket base")
+    p_reb.add_argument(
+        "--onto", default="", help="Explicit target ref/SHA (default: origin/<default_branch>)"
     )
-    p_reb.add_argument("ticket")
-    p_reb.add_argument("--onto", default="", help="Explicit target ref/SHA (default: origin/<default_branch>)")
     p_reb.add_argument("--no-fetch", action="store_true", help="Skip `git fetch origin` before rebasing")
-    p_reb.add_argument("--json", action="store_true")
-    p_reb.set_defaults(func=_cmd_rebase)
 
-    p_lease = sub.add_parser(
-        "lease",
-        help="Issue, list, or revoke runtime-agnostic subagent role leases (for Antigravity/Codex hooks)",
-    )
-    p_lease.add_argument("ticket")
+    p_lease = ticket_command("lease", _cmd_lease, "Issue, list or revoke role leases")
     p_lease.add_argument("role", nargs="?", default="", help="Subagent role (reviewer, fixer, ...)")
-    p_lease.add_argument("--session", default="", help="Bind lease to a specific subagent session/conversation ID")
+    p_lease.add_argument(
+        "--session", default="", help="Bind lease to a specific subagent session/conversation ID"
+    )
     p_lease.add_argument("--file", default="", help="Restrict lease to a specific review filename")
     p_lease.add_argument("--ttl", type=int, default=1800, help="Lease TTL in seconds (default: 1800)")
     p_lease.add_argument("--list", action="store_true", help="List active leases")
     p_lease.add_argument("--revoke", default="", help="Revoke a lease ID or 'all'")
-    p_lease.add_argument("--json", action="store_true")
-    p_lease.set_defaults(func=_cmd_lease)
 
-    p_vt = sub.add_parser(
-        "verify-tests",
-        help="Deterministic test quality audit: base fast-fail/deadlock, global leaks, and hunk-level mutation",
+    p_vt = ticket_command("verify-tests", _cmd_verify_tests, "Check regressions, leaks and mutations")
+    p_vt.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Check the base test overlay against the frozen Oracle without issuing a gate receipt",
     )
-    p_vt.add_argument("ticket")
-    p_vt.add_argument("--preflight", action="store_true", help="Check the base test overlay against the frozen Oracle without issuing a gate receipt")
-    p_vt.add_argument("--no-mutation", action="store_true", help="Skip mutation (preview only when mutation is required)")
+    p_vt.add_argument(
+        "--no-mutation", action="store_true", help="Skip mutation (preview only when mutation is required)"
+    )
+    p_vt.add_argument("--fresh", action="store_true", help="Rerun even when a matching receipt exists")
     p_vt.add_argument("--timeout", type=int, default=0, help="Per-run timeout in seconds")
-    p_vt.add_argument("--json", action="store_true")
-    p_vt.set_defaults(func=_cmd_verify_tests)
 
-    p_pack = sub.add_parser(
-        "pack",
-        help="Generate deterministic 2-hop context pack (callers, shared state map, diff stat, checklists)",
-    )
-    p_pack.add_argument("ticket")
+    p_pack = ticket_command("pack", _cmd_pack, "Build a two-hop navigation pack")
     p_pack.add_argument("--prev-head", default="", help="Previous reviewed SHA for Smart Delta Pack")
     p_pack.add_argument(
         "--blind", action="store_true", help="Omit checklists/fixer notes for blind reviewers"
     )
-    p_pack.add_argument("--json", action="store_true")
-    p_pack.set_defaults(func=_cmd_pack)
 
-    p_stop = sub.add_parser("stop", help="Stop a ticket with a typed stop reason")
-    p_stop.add_argument("ticket")
+    p_stop = ticket_command("stop", _cmd_stop, "Stop a ticket with a typed stop reason", json_output=False)
     p_stop.add_argument("--reason", choices=[r.value for r in StopReason], required=True)
     p_stop.add_argument("--detail", default="")
-    p_stop.set_defaults(func=_cmd_stop)
 
-    p_res = sub.add_parser("resume", help="Resume a stopped ticket and ingest verified human reply commands")
-    p_res.add_argument("ticket")
+    p_res = ticket_command("resume", _cmd_resume, "Resume with verified human replies")
     p_res.add_argument("--reply", default="")
-    p_res.add_argument("--redo", action="append", choices=[s.value for s in Step])
-    p_res.add_argument("--json", action="store_true")
-    p_res.set_defaults(func=_cmd_resume)
+    p_res.add_argument("--redo", action="append", choices=[*Step, "investigate"])
 
-    p_rev = sub.add_parser("revise", help="Open or escalate an incremental post-publish revision")
-    p_rev.add_argument("ticket")
+    p_rev = ticket_command("revise", _cmd_revise, "Open or escalate an incremental post-publish revision")
     p_rev.add_argument("--source", choices=[s.value for s in RevisionSource], default="review")
     p_rev.add_argument("--summary", default="")
     p_rev.add_argument("--ref", default="")
@@ -1514,45 +1460,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--no-proof", action="store_true")
     p_rev.add_argument("--no-ai-review", action="store_true")
     p_rev.add_argument("--escalate", default="")
-    p_rev.add_argument("--json", action="store_true")
-    p_rev.set_defaults(func=_cmd_revise)
 
-    p_waive = sub.add_parser("waive", help="[Human-only] Waive a review finding block with audit trail")
-    p_waive.add_argument("ticket")
+    p_waive = ticket_command("waive", _cmd_waive, "[Human-only] Waive a finding", json_output=False)
     p_waive.add_argument("gate")
     p_waive.add_argument("--finding", default="", help="Optional specific finding ID to scope the waiver")
     p_waive.add_argument("--reason", required=True)
     p_waive.add_argument("--author", default="")
     p_waive.add_argument("--comment", default="")
-    p_waive.set_defaults(func=_cmd_waive)
 
-    p_acc = sub.add_parser("accept", help="[Human-only] Accept an open point, NV-line, or injected condition")
-    p_acc.add_argument("ticket")
+    p_acc = ticket_command("accept", _cmd_accept, "[Human-only] Accept a risk", json_output=False)
     p_acc.add_argument("item")
     p_acc.add_argument("--reason", required=True)
     p_acc.add_argument("--author", default="")
     p_acc.add_argument("--comment", default="")
-    p_acc.set_defaults(func=_cmd_accept)
 
-    p_dec = sub.add_parser("decide", help="[Human-only] Decide reachability of an unproven/not_on_page AC")
-    p_dec.add_argument("ticket")
+    p_dec = ticket_command("decide", _cmd_decide, "[Human-only] Decide AC reachability", json_output=False)
     p_dec.add_argument("ac")
     p_dec.add_argument("--limit", choices=["unproven", "not_on_page"], required=True)
     p_dec.add_argument("--reachable", choices=["yes", "no"], required=True)
     p_dec.add_argument("--reason", required=True)
     p_dec.add_argument("--author", default="")
     p_dec.add_argument("--comment", default="")
-    p_dec.set_defaults(func=_cmd_decide)
 
-    p_ren = sub.add_parser(
-        "render", help="Deterministically render PR body & issue comment with privacy scan"
+    ticket_command(
+        "render", _cmd_render, "Deterministically render PR body & issue comment with privacy scan"
     )
-    p_ren.add_argument("ticket")
-    p_ren.add_argument("--json", action="store_true")
-    p_ren.set_defaults(func=_cmd_render)
 
-    p_pub = sub.add_parser("publish", help="Push branch, create/update Draft PR, and post verified summary")
-    p_pub.add_argument("ticket")
+    p_pub = ticket_command(
+        "publish", _cmd_publish, "Push branch, create/update Draft PR, and post verified summary"
+    )
     p_pub.add_argument("--draft-only", action="store_true", help="Request feedback only, requires --partial")
     p_pub.add_argument("--partial", action="store_true", help="Keep the decision STOP and all gates open")
     p_pub.add_argument("--dry-run", action="store_true")
@@ -1562,8 +1498,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Override forge.auto_merge / tracker.close_t0_issue for this publish",
     )
-    p_pub.add_argument("--json", action="store_true")
-    p_pub.set_defaults(func=_cmd_publish)
 
     p_har = sub.add_parser("harvest", help="Collect or aggregate reusable facts, shapes, and gaps")
     p_har.add_argument("ticket", nargs="?")
@@ -1598,9 +1532,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--json", action="store_true")
     p_doc.set_defaults(func=_cmd_doctor)
 
-    p_usage = sub.add_parser("usage", help="Import scoped per-request token counters from JSONL on stdin")
-    p_usage.add_argument("ticket")
-    p_usage.set_defaults(func=_cmd_usage)
+    ticket_command(
+        "usage", _cmd_usage, "Import scoped per-request token counters from JSONL on stdin", json_output=False
+    )
 
     p_hook = sub.add_parser("hook", help="Execute PreToolUse / SubagentStop / Stop guardrail hook from stdin")
     p_hook.set_defaults(func=_cmd_hook)

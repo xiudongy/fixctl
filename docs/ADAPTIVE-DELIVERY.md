@@ -21,12 +21,27 @@ The runtime can activate seals via `FIXCTL_AGENT_SEALS=1`. Set `require_seals = 
 ## What the agent does
 
 1. Derive acceptance criteria independently from the original Issue. Confirm the business failure on base. During setup, other work can map callers and tests read-only without feeding a hypothesis back to the Oracle.
-2. Keep diagnosis, scope and the fix in one Builder session where permitted. Retain the independent plan checkpoint and disjoint shards when required. Run local checks on the actual commit.
+2. The same independent investigator (runtime role `reproducer`) traces the cause and prepares scope before submitting `fixctl done T investigate`. This command checkpoints repro, diagnosis and scope, pausing for human decisions and independent plan review. `next` reports five phases (investigate, fix, review, proof, publish) alongside the original steps for recovery. A separate fixer implements the approved plan. Run local checks on the actual commit.
 3. Use risk to choose review depth. Ordinary T1 starts with a combined reviewer. Higher risk and escalated tickets use attack and tests reviewers. They inspect the original Issue and the complete diff independently.
 4. Use cost to order the work. Fast runs both sides first. The combined or tests reviewer can attest the exact verification digest in the code review. Expensive runs code review first, then verification. Missing or changed evidence gets a fresh evidence reviewer. Follow the next instruction, including the assigned filename. A repeated successful evidence submission is safe.
 5. Recheck the verification record, source and test identity, log hashes, required proof levels and review files before publication. A required browser check cannot be satisfied by a unit test. Keep the forge's configured PR and merge policy. CI observations enter the same-head rework brief when available.
 
 The CLI can recognize missing commands, interrupted processes and startup failures. A custom script must still distinguish an actual assertion failure from a generic error. Emit one observation per AC with a meaningful detail. Inspect the raw logs and any UI artifacts. Local files are private to the workspace and can contain sensitive data. Keep them out of commits and outbound messages.
+
+## Evidence and reuse
+
+Each AC represents one scenario. See [the observation format](../fixctl/skill/steps/repro.md).
+An actionable finding with an explicit `ac` on the current head prevents delivery even if the script passed.
+The raw statuses remain visible alongside gaps in `fixctl summary T --failed`. No text matching assigns findings to ACs.
+A historical UI observation without a capture is incomplete. Reopen an invalid Oracle before correcting its scripts.
+File hashes establish identity. The independent reviewer must still confirm what the browser actually did.
+
+Set `environment_id` only if all external inputs are pinned. With this identity a frozen, unchanged base
+can be reused for the first fix. A repeat request can reuse successful full proof or mutation receipts on
+the same clean head. A change to the overlay, checks, configuration or referenced files invalidates the
+corresponding evidence. Use `fixctl verify T --fresh` or `fixctl verify-tests T --fresh` to bypass reuse.
+Without a complete AC dependency map, changed inputs rerun the entire affected side. On POSIX, requests
+for verification on a ticket serialize under a separate lock. Read the job result before retrying.
 
 ## Optional isolated environments
 
@@ -146,3 +161,21 @@ Export request deltas using the JSONL example above and run
 are ignored. Conflicting IDs, foreign tickets, invalid counters and extra fields
 are rejected before append. The scorecard reports cache hit rate and uncached
 input plus output by role and step. These are two views of the same requests.
+
+## Reproducing the offline comparison
+
+Run `uv run python tests/bench_delivery.py` in a clone containing commit
+`20886084fb64c11a61cf0d1eee6c457daa4d434f`. The runner loads the archived package and the
+working tree in separate processes in seeded random order. Each uses the same local Git fixture,
+scripted reviews and local forge. Four repeats cover each of six flows. The resume case deliberately
+requests both mutation and verification twice. Revision includes a second commit and local publication.
+The UI cases exercise the repro gate with structural fixtures. They do not open a browser.
+
+For actual paired work, export each scorecard at first delivery or the chosen stop. Hold the issue,
+repository snapshot, model, effort, cache conditions, machine and endpoint constant. Collect usage from
+every role. Run `uv run python tests/compare_delivery.py pairs.jsonl` with one JSON object per distinct
+ticket, containing the two scorecard objects under `base` and `candidate`. The output counts endpoint changes
+separately and reports per-ticket candidate/base ratios for matched publications only. Missing counters
+and zero denominators are excluded. Engineering seconds include waits. Keep independent expected
+outcomes and 14-day same-cause rework labels separate from the CLI verdict. Report correct releases
+and actual completion alongside missed defects.

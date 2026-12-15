@@ -6,7 +6,7 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Any
 
-from fixctl.core.acceptance import LEVEL_RANK, AcRow, evaluate_rows, load_acs
+from fixctl.core.acceptance import AcRow, adjudicate, load_acs
 from fixctl.core.models import RevisionTrack, Step, Tier, Verdict
 from fixctl.core.state import TicketState, TicketStore
 
@@ -54,6 +54,8 @@ class LabelReport:
                     "fix": r.fix_status,
                     "level": r.measured_level,
                     "met": r.met,
+                    "gaps": list(r.gaps),
+                    "scenario": r.ac.scenario,
                     "injected": r.ac.injected,
                 }
                 for r in self.ac_rows
@@ -99,12 +101,9 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
         )
     )
     verify_record = verify if verify_valid else {}
-    base_acs = (verify_record.get("base") or {}).get("acs") or {}
-    fix_acs = (verify_record.get("fix") or {}).get("acs") or {}
-    rows = evaluate_rows(acs, base_acs, fix_acs)
+    rows = adjudicate(store, state, acs, verify_record)
 
     active_defects = [r for r in rows if r.ac.kind == "defect" and not r.ac.withdrawn]
-    active_guards = [r for r in rows if r.ac.kind == "guard" and not r.ac.withdrawn]
 
     c1_repro_base_and_fix = (
         bool(active_defects)
@@ -117,11 +116,7 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
     c3_related_green = (related.get("head_sha") == head and bool(related.get("passed"))) or (
         state.passed_gate(Step.FIX, head=head) is not None and not related
     )
-    c4_ci_green = (
-        not ci
-        or ci.get("head_sha") != head
-        or ci.get("status") in ("pass", "local_skipped")
-    )
+    c4_ci_green = not ci or ci.get("head_sha") != head or ci.get("status") in ("pass", "local_skipped")
 
     review_skipped_by_rev = rev is not None and (
         rev_track == RevisionTrack.LITE or (rev_track == RevisionTrack.UNIT and bool(rev.get("no_ai_review")))
@@ -156,7 +151,9 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
         if text:
             open_points[item_hash_id("OP", text)] = text
 
-    accepted_raw = {str(a.get("item", "")).strip() for a in state.acceptances if str(a.get("item", "")).strip()}
+    accepted_raw = {
+        str(a.get("item", "")).strip() for a in state.acceptances if str(a.get("item", "")).strip()
+    }
     accepted_ci = {item.lower() for item in accepted_raw}
     waived_gates = tuple(
         sorted(
@@ -168,33 +165,18 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
         )
     )
 
-    unaccepted: list[str] = []
-    for nv_id in sorted(not_verified):
-        if nv_id.lower() not in accepted_ci:
-            unaccepted.append(nv_id)
-    for op_id in sorted(open_points):
-        if op_id.lower() not in accepted_ci:
-            unaccepted.append(op_id)
-    for r in active_defects:
-        if r.ac.injected:
-            key = f"{r.ac.id} injected"
-            if key.lower() not in accepted_ci:
-                unaccepted.append(key)
-        if r.ac.unproven:
-            key = f"{r.ac.id} unproven"
-            if key.lower() not in accepted_ci:
-                unaccepted.append(key)
-        req_lvl = r.ac.effective_required_level()
-        if r.met and LEVEL_RANK.get(r.measured_level, 1) < LEVEL_RANK.get(req_lvl, 1):
-            key = f"{r.ac.id} proof_level"
-            if key.lower() not in accepted_ci:
-                unaccepted.append(key)
-
-    unit_only_gap = any(
-        LEVEL_RANK.get(r.measured_level, 1) < LEVEL_RANK.get(r.ac.effective_required_level(), 1)
-        and r.met
-        and f"{r.ac.id} proof_level".lower() not in accepted_ci
-        for r in active_defects
+    blockers = [*sorted(not_verified), *sorted(open_points)]
+    for row in active_defects:
+        if row.ac.injected:
+            blockers.append(f"{row.ac.id} injected")
+        if row.ac.unproven:
+            blockers.append(f"{row.ac.id} unproven")
+        if row.fix_status == "pass" and row.level_gap:
+            blockers.append(f"{row.ac.id} proof_level")
+    unaccepted = [key for key in blockers if key.lower() not in accepted_ci]
+    unit_only_gap = any(key.endswith(" proof_level") for key in unaccepted) and all(
+        row.met or (row.ac.kind == "defect" and row.measured_level == "unit" and row.only_level_gap)
+        for row in rows
     )
     has_injected = any(bool(r.ac.injected) and r.met for r in active_defects)
     has_unproven = any(bool(r.ac.unproven) for r in active_defects)
@@ -202,14 +184,14 @@ def compute_label(store: TicketStore, state: TicketState) -> LabelReport:
     met_count = sum(1 for v in criteria.values() if v)
     if met_count == 0 or not c1_repro_base_and_fix:
         label = "Not proven"
-    elif waived_gates or has_unproven or not all(criteria.values()):
+    elif waived_gates or has_unproven or not (c3_related_green and c4_ci_green and c5_review_settled):
+        label = "Partly fixed"
+    elif unit_only_gap:
+        label = "Unit verified (UI/API not exercised)"
+    elif not c2_all_acs_expected:
         label = "Partly fixed"
     elif has_injected:
         label = "Fixed under injected condition"
-    elif unit_only_gap:
-        label = "Unit verified (UI/API not exercised)"
-    elif active_guards and not all(g.met for g in active_guards):
-        label = "Partly fixed"
     else:
         label = "Fixed"
 

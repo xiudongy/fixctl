@@ -61,10 +61,11 @@ Risk determines review depth. Verification cost determines order. Both schedules
 
 ## Code delivery
 
+The five phases are Investigate, Fix, Review, Proof and Publish. `fixctl next` also reports resumable steps. See [evidence and reuse](docs/ADAPTIVE-DELIVERY.md).
+
 ```mermaid
 flowchart TD
-    A["/fixctl #418"] --> B["Reproducer · base RED + frozen ACs"]
-    B --> C["Builder · diagnose + scope"]
+    A["/fixctl #418"] --> C["Investigator · base RED + diagnose + scope"]
     C -->|risk| D["Independent plan review"]
     C -->|routine| E["Fix + risk + related + verify-tests"]
     D --> E

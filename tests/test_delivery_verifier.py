@@ -7,6 +7,16 @@ from fixctl.core.config import load_config
 from fixctl.core.state import TicketStore
 
 
+def ui_script(observation: str) -> str:
+    # Structural fixture for receipt validation. No live browser claim.
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    return (
+        f"""python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode("{png}"))' """
+        '> "$FIXCTL_CAPTURE_DIR/result.png"\n'
+        f"""echo '{observation}' >> "$FIXCTL_AC_LOG"\nexit 1\n"""
+    )
+
+
 def prepare(tmp_path: Path, options: str = "", mode: str = "worktree") -> tuple[Path, TicketStore]:
     repo = _init_adaptive_repo(tmp_path, verifier_mode=mode)
     config = repo / ".fixctl.toml"
@@ -148,6 +158,14 @@ def test_insufficient_or_stale_evidence_does_not_freeze_repro(tmp_path: Path):
     script.write_text(script.read_text().replace('"unit"', '"ui"'))
     assert main([*args, "done", "GH-8", "repro"]) == 1
     assert "inputs changed" in str(store.read().last_gate("repro"))
+    assert main([*args, "verify", "GH-8", "--side", "base"]) == 0
+    assert main([*args, "lint", "GH-8", "repro"]) == 1
+    script.write_text(
+        ui_script(
+            '{"ac":"AC-1","status":"fail","level":"ui","ui":{"mode":"live","role":"user","side":"base",'
+            '"page":"/","action":"add","outcome":"wrong sum","capture":"result.png"}}'
+        )
+    )
     assert main([*args, "verify", "GH-8", "--side", "base"]) == 0
     assert main([*args, "done", "GH-8", "repro"]) == 0
 

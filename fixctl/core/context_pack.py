@@ -753,28 +753,25 @@ def facts_entry(store: TicketStore, cfg: FixctlConfig) -> str:
 
 def proof_summary(store: TicketStore, *, ac: str | None, failed: bool) -> list[dict[str, Any]]:
     """Expose short per-AC observations. A defect failing on base is expected."""
-    from fixctl.core.acceptance import evaluate_rows, load_acs
+    from fixctl.core.label import compute_label
 
-    items, _ = load_acs(store)
     record = store.read_json("verify.json")
-    base, fix = record.get("base") or {}, record.get("fix") or {}
-    observations = []
-    for row in evaluate_rows(items, base.get("acs", {}), fix.get("acs", {})):
-        if (ac and ac != row.ac.id) or (failed and row.met):
-            continue
-        detail = (fix.get("acs", {}).get(row.ac.id) or {}).get("detail", "")
-        observations.append(
-            {
-                "ac": row.ac.id,
-                "kind": row.ac.kind,
-                "base": row.base_status,
-                "fix": row.fix_status,
-                "met": row.met,
-                "detail": str(detail)[:180],
-                "logs": [side["log"] for side in (base, fix) if side.get("log")],
-            }
+    logs = [side["log"] for side in (record.get("base"), record.get("fix")) if side and side.get("log")]
+    return [
+        dict(
+            ac=r.ac.id,
+            kind=r.ac.kind,
+            scenario=r.ac.scenario,
+            base=r.base_status,
+            fix=r.fix_status,
+            met=r.met,
+            gaps=list(r.gaps),
+            detail="; ".join(r.gaps) or r.note[:180],
+            logs=logs,
         )
-    return observations
+        for r in compute_label(store, store.read()).ac_rows
+        if (not ac or ac == r.ac.id) and (not failed or not r.met)
+    ]
 
 
 def current_failures(store: TicketStore, state: TicketState) -> list[str]:

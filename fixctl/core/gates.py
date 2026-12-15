@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from fixctl.core.acceptance import AcItem, evaluate_rows, freeze_snapshot, load_acs, verify_freeze
+from fixctl.core.acceptance import AcItem, adjudicate, freeze_snapshot, load_acs, verify_freeze
 from fixctl.core.config import FixctlConfig, strip_dot_slash
 from fixctl.core.evidence import (
     evidence_digest,
@@ -263,6 +263,7 @@ def check_baseline(
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
     snap = freeze_snapshot(store, items)
+    snap["proof_digest"] = evidence_digest(store)
     has_injected = any(ac.kind == "defect" and ac.injected for ac in items)
     return GateOutcome(
         passed=True,
@@ -653,6 +654,9 @@ def gate_review(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
         if head and data.get("head") != head:
             reasons.append(f"{rev.file} head ({str(data.get('head', ''))[:10]}) does not match {head[:10]}")
             continue
+        if data.get("review_id", rev.id) != rev.id or data.get("kind", rev.kind) != rev.kind:
+            reasons.append(f"{rev.file} does not match the issued review")
+            continue
         verdict = str(data.get("verdict", "")).lower()
         if verdict not in ("approve", "changes_requested"):
             reasons.append(f"{rev.file} invalid verdict {verdict!r} (expected approve or changes_requested)")
@@ -711,6 +715,14 @@ def gate_review(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
 
     if not actionable:
         return GateOutcome(passed=True, details={"round": current_round, "findings": 0})
+
+    linked = [(rid, f) for rid, f in actionable if "ac" in f]
+    if linked and state.tier != Tier.T0:
+        active = {ac.id for ac in load_acs(store)[0] if not ac.withdrawn}
+        if any(not isinstance(f["ac"], str) or f["ac"] not in active for _, f in linked):
+            return GateOutcome(False, ("Invalid AC reference in review findings",))
+        conflicts = tuple(f"Counterexample {rid}:{f.get('id')} for {f['ac']}" for rid, f in linked)
+        return GateOutcome(False, conflicts, next_action="rework_fix")
 
     disp_file = f"dispositions-{current_round}.json"
     disp_data = store.read_json(disp_file)
@@ -817,14 +829,15 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
         )
     if requires_proof(state) and (error := proof_error(store, state, cfg)):
         return GateOutcome(False, (error,), next_action="refresh_proof")
-    base_acs = (verify.get("base") or {}).get("acs") or {}
-    fix_acs = (verify.get("fix") or {}).get("acs") or {}
-    rows = evaluate_rows(items, base_acs, fix_acs)
+    rows = adjudicate(store, state, items, verify)
 
     accepted_failure = False
     guard_broken = False
     for row in rows:
         if row.ac.withdrawn or row.ac.unproven:
+            continue
+        if row.gaps:
+            reasons.append(f"{row.ac.id}: {', '.join(row.gaps)}")
             continue
         if not row.met:
             # Guard ACs may be explicitly accepted by a human (`/fixctl accept AC-2` or `verify:AC-2`);

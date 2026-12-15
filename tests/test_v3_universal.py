@@ -733,12 +733,13 @@ def test_accept_command_parsing_and_defect_vs_guard_semantics(python_bug_repo: P
         },
     )
     store.path("repro").mkdir(parents=True, exist_ok=True)
-    store.path("repro/run.sh").write_text(
-        "#!/usr/bin/env bash\n"
-        'echo \'{"ac":"AC-1","status":"fail","level":"e2e"}\' > "$FIXCTL_AC_LOG"\n'
-        "exit 1\n",
-        encoding="utf-8",
+    from test_delivery_verifier import ui_script
+
+    script = ui_script(
+        '{"ac":"AC-1","status":"fail","level":"e2e","ui":{"mode":"live","role":"member","side":"SIDE",'
+        '"page":"/cart","action":"add","outcome":"wrong sum","capture":"result.png"}}'
     )
+    store.path("repro/run.sh").write_text(script.replace("SIDE", """'"$FIXCTL_SIDE"'"""))
     assert main(["--repo", str(repo), "verify", "GH-813", "--side", "base"]) == 0
     assert main(["--repo", str(repo), "done", "GH-813", "repro"]) == 0
     with store.transaction() as st:

@@ -25,8 +25,15 @@ from fixctl.core.acceptance import (
     parse_ac_jsonl,
 )
 from fixctl.core.config import FixctlConfig
-from fixctl.core.evidence import input_digest, overlay_inputs, valid_log
+from fixctl.core.evidence import (
+    evidence_digest,
+    input_digest,
+    overlay_inputs,
+    proof_error,
+    verification_error,
+)
 from fixctl.core.git_ops import run_git, run_worktree_setup
+from fixctl.core.models import Step
 from fixctl.core.performance import measure
 from fixctl.core.revise import can_reuse_base_proof
 from fixctl.core.state import TicketState, TicketStore, utc_now
@@ -107,6 +114,9 @@ def _run_ephemeral_side(
         "FIXCTL_PORT": str(port),
         "FIXCTL_AC_LOG": str(ac_log),
     }
+    captures = store.path(f"logs/{run_id}-{side}")
+    captures.mkdir(mode=0o700, parents=True)
+    env["FIXCTL_CAPTURE_DIR"] = str(captures)
     placeholders = {
         "{run_id}": run_id,
         "{port}": str(port),
@@ -236,6 +246,14 @@ def _run_ephemeral_side(
                 "error": "verification command unavailable, interrupted or timed out",
             }
         measured = parse_ac_jsonl(ac_log)
+        for obs in measured.values():
+            if ui := obs.get("ui"):
+                name = ui.get("capture")
+                if isinstance(name, str) and re.fullmatch(r"[\w-]+\.png", name):
+                    path = captures / name
+                    if path.is_file() and not path.is_symlink():
+                        with path.open("rb") as stream:
+                            ui["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
         if ac_log.is_file():
             with log.open("ab") as output:
                 output.write(b"\n--- AC observations ---\n" + ac_log.read_bytes())
@@ -311,9 +329,10 @@ def run_verification(
     *,
     side: str = "both",  # "base" | "fix" | "both"
     preflight: bool = False,
+    fresh: bool = False,
 ) -> dict[str, Any]:
     """Execute frozen ACs on `base` and/or `fix`, reusing verified `base` evidence only when digests match."""
-    items, _ = load_acs(store)
+    items, errors = load_acs(store)
     a_digest = ac_digest(items) if items else ""
     d_digest = defect_digest(items) if items else ""
     s_digest = check_scripts_digest(store)
@@ -321,16 +340,33 @@ def run_verification(
 
     overlay = overlay_inputs(cfg, state)
     inputs = input_digest(cfg, overlay)
-    can_reuse = can_reuse_base_proof(
-        prior,
-        base_sha=state.base_sha,
-        scripts_digest=s_digest,
-        defect_digest=d_digest,
-    ) and (
-        prior.get("ac_digest") == a_digest
-        and prior.get("input_digest") == inputs
-        and valid_log(store, prior["base"])
-        and (cfg.verifier.mode == "worktree" or bool(cfg.verifier.environment_id))
+    # Only an explicit, immutable environment allows sharing a completed job.
+    stable = bool(cfg.verifier.environment_id.strip()) and not (preflight or fresh or errors)
+    verified = state.passed_gate(Step.VERIFY, head=state.head_sha)
+    digest = evidence_digest(store) if stable else ""
+    if (
+        stable
+        and side == "both"
+        and verified
+        and digest
+        and verified.details.get("evidence_digest") == digest
+        and not proof_error(store, state, cfg)
+    ):
+        return {**prior, "reused_proof": True}
+
+    frozen = state.facts.get("ac_freeze") or {}
+    initial = stable and digest and frozen.get("proof_digest") == digest
+    reuse_base = (
+        not fresh
+        and not preflight
+        and not errors
+        and side != "base"
+        and (side == "fix" or state.active_revision or initial)
+        and (cfg.verifier.mode == "worktree" or stable)
+        and can_reuse_base_proof(
+            prior, base_sha=state.base_sha, scripts_digest=s_digest, defect_digest=d_digest
+        )
+        and not verification_error(store, state, cfg, prior, items, base_only=True, reuse_base=True)
     )
 
     fix_wt = Path(state.worktree)
@@ -344,45 +380,41 @@ def run_verification(
         "defect_digest": d_digest,
         "scripts_digest": s_digest,
         "at": utc_now(),
-        "base": prior.get("base") if (side == "fix" and can_reuse) else None,
+        "base": prior.get("base") if reuse_base else None,
         "fix": None,
-        "reused_base": side == "fix" and can_reuse,
+        "reused_base": bool(reuse_base),
     }
 
     with tempfile.TemporaryDirectory(prefix="fixctl-verify-") as td:
         tmp = Path(td)
 
-        if side in ("base", "both"):
-            if side == "both" and state.active_revision and can_reuse:
-                record["base"] = prior["base"]
-                record["reused_base"] = True
-            else:
-                base_wt = tmp / "base-wt"
-                added = run_git(cfg.repo_root, "worktree", "add", "--detach", str(base_wt), state.base_sha)
-                if added.code != 0:
-                    raise RuntimeError(f"Failed to create detached base worktree: {added.stderr.strip()}")
-                try:
-                    if cfg.worktree_setup_cmd:
-                        setup_res = run_worktree_setup(base_wt, cfg.repo_root, cfg.worktree_setup_cmd)
-                        if setup_res.code != 0:
-                            raise RuntimeError(
-                                f"worktree_setup_cmd failed on detached base worktree: {setup_res.output[-400:]}"
-                            )
-                    overlaid = _overlay_new_tests(base_wt, overlay)
-                    base_log = tmp / "base-ac.jsonl"
-                    if side == "both" and cfg.verifier.isolated and cfg.verifier.parallel_sides:
-                        with ThreadPoolExecutor(max_workers=2) as pool:
-                            pending = pool.submit(
-                                _run_side, cfg, store, state, fix_wt, "fix", tmp / "fix-ac.jsonl"
-                            )
-                            base_res = _run_side(cfg, store, state, base_wt, "base", base_log)
-                            record["fix"] = pending.result()
-                    else:
+        if side in ("base", "both") and not reuse_base:
+            base_wt = tmp / "base-wt"
+            added = run_git(cfg.repo_root, "worktree", "add", "--detach", str(base_wt), state.base_sha)
+            if added.code != 0:
+                raise RuntimeError(f"Failed to create detached base worktree: {added.stderr.strip()}")
+            try:
+                if cfg.worktree_setup_cmd:
+                    setup_res = run_worktree_setup(base_wt, cfg.repo_root, cfg.worktree_setup_cmd)
+                    if setup_res.code != 0:
+                        raise RuntimeError(
+                            f"worktree_setup_cmd failed on detached base worktree: {setup_res.output[-400:]}"
+                        )
+                overlaid = _overlay_new_tests(base_wt, overlay)
+                base_log = tmp / "base-ac.jsonl"
+                if side == "both" and cfg.verifier.isolated and cfg.verifier.parallel_sides:
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        pending = pool.submit(
+                            _run_side, cfg, store, state, fix_wt, "fix", tmp / "fix-ac.jsonl"
+                        )
                         base_res = _run_side(cfg, store, state, base_wt, "base", base_log)
-                    base_res["overlaid_tests"] = overlaid
-                    record["base"] = base_res
-                finally:
-                    run_git(cfg.repo_root, "worktree", "remove", "--force", str(base_wt))
+                        record["fix"] = pending.result()
+                else:
+                    base_res = _run_side(cfg, store, state, base_wt, "base", base_log)
+                base_res["overlaid_tests"] = overlaid
+                record["base"] = base_res
+            finally:
+                run_git(cfg.repo_root, "worktree", "remove", "--force", str(base_wt))
 
         if side in ("fix", "both") and record["fix"] is None:
             fix_log = tmp / "fix-ac.jsonl"
