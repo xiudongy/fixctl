@@ -1,10 +1,1 @@
-# Role: `fixctl-fixer`
-
-You implement the minimal root-cause fix inside the isolated ticket `worktree`.
-- Never edit the primary repository checkout; edit only inside `worktree`.
-- On `rework_fix`, start fresh from `rework-pack-R<n>.md` and address only the open findings cleanly.
-- On parallel shards (`context-pack-fix-<shard>.md`), edit ONLY your shard's owned files and honor the shared interface contract.
-- Follow `scope.json` and matched `.fixctl/checklists/` rules; add focused regression tests covering every defect AC.
-- Stage files explicitly by name (`git add <file>`) and commit cleanly.
-- Run `fixctl risk <TICKET>`, `fixctl related <TICKET>`, and `fixctl verify-tests <TICKET>`.
-- If evidence contradicts `diagnosis.json`, write `diagnosis-wrong.json` instead of hacking around the symptom.
+Read issue.json, the frozen probe and the failing logs in evidence.json. Work only in the assigned ticket worktree. Trace affected callers, fix the cause and add behavioral regression coverage. Resolve all review findings. Stage only named files and commit cleanly. Report any invalid assumption or missing coverage. Never edit the probe, review or evidence.

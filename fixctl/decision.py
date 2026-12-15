@@ -1,0 +1,138 @@
+"""One read-only observation, one decision. No scheduling state."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shlex
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from fixctl.proof import unchanged, valid
+from fixctl.store import Record, Ticket, read, require, run, sha, write
+
+
+@dataclass(frozen=True)
+class Observation:
+    head: str
+    red: bool
+    changed: bool
+    green: bool
+    verdict: str = ""
+    published: bool = False
+
+
+def decide(f: Observation) -> str:
+    if not f.red:
+        return "reproduce"
+    if not f.changed or f.verdict == "changes_requested":
+        return "fix"
+    if not f.green:
+        return "verify"
+    if f.verdict != "approve":
+        return "review"
+    return "done" if f.published else "publish"
+
+
+def observe(t: Ticket) -> Record:
+    issue = t.load("issue")
+    require(issue, "Run start first")
+    base = issue["base"]
+    proof = t.load("evidence")
+    unchanged(t, issue, proof)
+    head = t.head
+    red = valid(t, proof.get("base", {}), base)
+    green = red and head != base and valid(t, proof.get("fix", {}), head)
+    receipt = sha(t.path / "evidence.json") if proof else ""
+    review = t.load("review")
+    verdict = ""
+    if review.get("head") == head and (
+        review["verdict"] == "changes_requested" or (green and review["evidence"] == receipt)
+    ):
+        verdict = review["verdict"]
+        if issue["seals"] and verdict == "approve":
+            fix = read(t.private / "fixer")
+            require(
+                fix["head"] == head
+                and fix["actor"] != review["actor"]
+                and review["actor"].startswith("host:"),
+                "Host role seals changed",
+            )
+    publication = t.private / "published"
+    published = read(publication) if publication.exists() else {}
+    current = bool(
+        published
+        and published["evidence"] == receipt
+        and published["head"] == head
+        and review
+        and published["review"] == sha(t.path / "review.json")
+    )
+    facts = Observation(head, red, head != base, green, verdict, current)
+    action = decide(facts)
+    result = dict(
+        ticket=t.id,
+        task=action,
+        base=base,
+        **asdict(facts),
+        evidence=receipt,
+        directory=str(t.path),
+        worktree=str(t.wt),
+        offline=issue["offline"],
+    )
+    if action == "done":
+        result["url"] = published["url"]
+    if verdict == "changes_requested":
+        result["findings"] = review["findings"]
+    return result
+
+
+def submit_review(t: Ticket, data: Record, actor: str) -> None:
+    now = observe(t)
+    require(now["task"] == "review", "Review requires current proof with no outstanding rejection")
+    require(data.get("head") == now["head"] and data.get("evidence") == now["evidence"], "Stale review")
+    findings = data.get("findings")
+    verdict = data.get("verdict")
+    require(
+        isinstance(findings, list)
+        and ((verdict == "approve" and not findings) or (verdict == "changes_requested" and findings)),
+        "Approve without findings or request changes with findings",
+    )
+    require(isinstance(data.get("summary"), str) and data["summary"].strip(), "Explain the review")
+    fixer = t.private / "fixer"
+    if fixer.exists():
+        fix = read(fixer)
+        require(actor != fix["actor"], "Fixer cannot review its patch")
+    if t.load("issue")["seals"]:
+        require(
+            fixer.exists() and read(fixer)["head"] == now["head"] and actor.startswith("host:"),
+            "Missing host role seals",
+        )
+    review = dict(
+        head=now["head"],
+        evidence=now["evidence"],
+        actor=actor,
+        verdict=verdict,
+        findings=findings,
+        summary=data["summary"],
+    )
+    write(t.artifacts / f"review-{now['evidence']}.json", review)
+    t.pin("review", review)
+
+
+def external_review(t: Ticket) -> None:
+    request = observe(t)
+    if request["task"] in ("done", "publish"):
+        return
+    require(request["task"] == "review", "No independent review due")
+    issue = t.load("issue")
+    require(not issue["seals"], "Use named host agents for sealed review")
+    program = t.reviewer()
+    require(
+        hashlib.sha256(program.encode()).hexdigest() == issue["reviewer"],
+        "Reviewer configuration changed. Inspect and start --refresh",
+    )
+    command = shlex.split(program)
+    require(command, "Configure an independent reviewer in local Git settings")
+    request["instructions"] = Path(__file__).parent.joinpath("skill/roles/reviewer.md").read_text()
+    response = run(t.root, *command, stdin=json.dumps(request), timeout=900)
+    submit_review(t, json.loads(response), "external")
