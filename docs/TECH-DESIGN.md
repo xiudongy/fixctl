@@ -6,40 +6,15 @@
 
 ## 1. Architectural Overview
 
-`fixctl` follows a strict **Hexagonal (Ports & Adapters)** architecture with **zero external runtime dependencies** in the core package:
+The CLI uses the Python standard library. Commands share a single decision about local evidence.
 
-```text
-┌──────────────────────────────────────────────────────────────────────┐
-│  CLI (`fixctl/cli.py`) & Guardrail Hook (`fixctl/core/hook.py`)      │
-├──────────────────────────────────────────────────────────────────────┤
-│  Core Control Plane Kernel (`fixctl/core/`) — Pure Stdlib            │
-│  ┌──────────┐ ┌──────────┐ ┌───────────┐ ┌──────────┐ ┌───────────┐  │
-│  │  config  │ │  state   │ │  engine   │ │  gates   │ │  risk     │  │
-│  ├──────────┤ ├──────────┤ ├───────────┤ ├──────────┤ ├───────────┤  │
-│  │acceptance│ │   risk   │ │  related  │ │  seals   │ │  revise   │  │
-│  ├──────────┤ ├──────────┤ ├───────────┤ ├──────────┤ ├───────────┤  │
-│  │  label   │ │ privacy  │ │  render   │ │ harvest  │ │ scorecard │  │
-│  └──────────┘ └──────────┘ └───────────┘ └──────────┘ └───────────┘  │
-├──────────────────────────────────────────────────────────────────────┤
-│  Adapter Ports (`fixctl/adapters/protocols.py`)                      │
-│  • TrackerAdapter   -> github.py | local.py | linear.py (ext stub)   │
-│  • ForgeAdapter     -> github.py | local.py                          │
-│  • ChannelAdapter   -> github_comments.py | cli.py                   │
-│  • VerifierBackend  -> worktree.py | ephemeral.py                    │
-│  • StackDetector    -> presets.py (TS/JS, Python, Java, Go, Custom)  │
-│  • RuntimeAdapter   -> claude.py | codex.py | antigravity.py         │
-├──────────────────────────────────────────────────────────────────────┤
-│  Bundled Universal Skill Pack (`fixctl/skill/`)                      │
-│  SKILL.md · rules.md · steps/*.md · roles/*.md · runtimes/*.md       │
-└──────────────────────────────────────────────────────────────────────┘
-```
+1. `decision.observe` reads current receipts, Git state and review artifacts. A snapshot contains immutable values.
+2. `decision.decide(snapshot)` computes valid steps, invalidated results, the next step and blockers. This function has no I/O.
+3. `status` and `summary` project that decision without allocating work. `next` also reconciles the base before issuing work under the ticket lock. `dispatch.py` builds briefs and allocates review IDs.
+4. `engine.py` validates prerequisites, records gate results and applies success or failure transitions. `gates.py` and `evidence.py` check domain rules and original artifacts.
+5. `publish` checks local readiness before rendering and again before calling the forge. Drift, privacy, authorization, CI and merge policy remain independent checks at execution time.
 
-### Key Design Decisions
-- **Pure Python 3.12+ Stdlib Core**: Uses `tomllib`, `dataclasses`, `subprocess`, `pathlib`, `hashlib`, `xml.etree.ElementTree`, `shlex`, `json`, `re`, `fcntl`. Zero third-party install friction; instant startup (`< 40ms`).
-- **Atomic State Transactions**: `TicketStore` uses `fcntl.flock` + write-to-temp + `os.replace` so concurrent CLI/hook processes never corrupt `state.json`.
-- **Subprocess Safety**: Every external command (`git`, `gh`, test runners, lifecycle hooks) executes with `stdin=subprocess.DEVNULL`, explicit timeouts, and bounded output capture.
-
----
+A stale verify receipt invalidates its evidence audit. Changed review files reopen the corresponding review. A changed local test receipt reopens fix. Newly committed work requires new head-bound evidence. A challenged diagnosis reopens diagnosis and its dependents. Cost changes the order of code review and verification only.
 
 ## 2. Ticket Workspace Layout
 
@@ -279,7 +254,7 @@ Runs before every `render` and `publish`. Never uses lossy entropy/Luhn guessing
 - `SKILL.md` — concise orchestrator contract (runtime-agnostic)
 - `rules.md` — universal engineering rules (evidence, worktree, context discipline, human boundaries)
 - `steps/{intake,repro,diagnose,scope,fix,review,verify,evidence,publish}.md`
-- `roles/{reproducer,builder,scanner,fixer,reviewer,harvester}.md`
+- `roles/{reproducer,fixer,reviewer}.md`
 - `runtimes/{claude,codex,antigravity}.md`
 
 `fixctl setup <claude|codex|antigravity> [--scope project|user]`:

@@ -1,4 +1,4 @@
-"""Tests for language-agnostic presets, monorepo detection, test parsers, revise floors, and runtime setup."""
+"""Tests for language-agnostic presets, monorepo detection, test parsers, revision scope, and runtime setup."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from fixctl.adapters.runtime import setup_runtime
 from fixctl.adapters.stack import detect_repo_config
 from fixctl.adapters.tracker import GitHubCommentChannel
 from fixctl.core.config import load_config
-from fixctl.core.models import RevisionTrack
-from fixctl.core.revise import assess_revision_delta
+from fixctl.core.engine import scope_changes
 from fixctl.core.risk import analyze_risk
+from fixctl.core.state import TicketState
 from fixctl.core.test_parser import parse_go_test_json, parse_junit_xml
 from tests.conftest import git, init_git_repo
 
@@ -87,7 +87,7 @@ def test_junit_and_go_json_parsers(tmp_path: Path) -> None:
     assert go_suite.failed_names() == ["pkg/inv::TestRound"]
 
 
-def test_risk_escalation_and_revise_hard_floors(tmp_path: Path) -> None:
+def test_review_reasons_and_revision_scope(tmp_path: Path) -> None:
     repo = init_git_repo(tmp_path / "risk-repo")
     (repo / "src").mkdir()
     (repo / "src" / "auth.ts").write_text(
@@ -97,7 +97,7 @@ def test_risk_escalation_and_revise_hard_floors(tmp_path: Path) -> None:
     git(repo, "commit", "-m", "init")
     base = git(repo, "rev-parse", "HEAD")
 
-    # Auth edit escalates to T2
+    # Auth changes require independent reviews
     (repo / "src" / "auth.ts").write_text(
         "export function checkRole(r: string) { return r === 'admin'; }\n", encoding="utf-8"
     )
@@ -110,7 +110,7 @@ def test_risk_escalation_and_revise_hard_floors(tmp_path: Path) -> None:
     assert any("auth_permission" in reason for reason in r1.reasons)
     assert "auth_permission" in r1.risk_hits
 
-    # Schema migration escalates to T3 AND forces revise Hard Floor = FULL even with human_no_proof=True
+    # A migration requires the scope to be reconsidered on a revision.
     (repo / "migrations").mkdir()
     (repo / "migrations" / "001_add_index.sql").write_text(
         "CREATE INDEX idx_u ON users(id);\n", encoding="utf-8"
@@ -122,17 +122,8 @@ def test_risk_escalation_and_revise_hard_floors(tmp_path: Path) -> None:
     r2 = analyze_risk(repo, base, h2, cfg)
     assert any("migration" in reason for reason in r2.reasons)
 
-    rev_assess = assess_revision_delta(
-        repo,
-        h1,
-        h2,
-        {"root"},
-        cfg,
-        requested_track=RevisionTrack.UNIT,
-        human_no_proof=True,
-    )
-    assert rev_assess.effective_track == RevisionTrack.FULL
-    assert rev_assess.hard_floor_reasons
+    state = TicketState("GH-1", worktree=str(repo), head_sha=h2, active_revision={"baseline_head":h1,"baseline_packages":["root"]})
+    assert any("migration" in reason for reason in scope_changes(state, cfg))
 
 
 def test_github_comment_channel_parses_human_commands(tmp_path: Path) -> None:
@@ -142,13 +133,13 @@ def test_github_comment_channel_parses_human_commands(tmp_path: Path) -> None:
         "Looks good overall!\n"
         "/fixctl accept NV-3a2b: pre-existing flaky test tracked in #500\n"
         "/fixctl decide AC-2 unproven no: requires external bank sandbox\n"
-        "/fixctl revise unit --no-proof: extract helper function\n"
+        "/fixctl revise: extract helper function\n"
     )
     cmds = ch.parse_commands(body)
     assert [c.kind for c in cmds] == ["accept", "decide", "revise"]
     assert cmds[0].target == "NV-3a2b"
     assert cmds[1].target == "AC-2" and cmds[1].options["reachable"] is False
-    assert cmds[2].target == "unit" and cmds[2].options["no_proof"] is True
+    assert cmds[2].reason == "extract helper function" and not cmds[2].options
 
 
 def test_runtime_setup_installs_skill_and_merges_hooks_idempotently(tmp_path: Path) -> None:

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fixctl.core.config import FixctlConfig, strip_dot_slash
+from fixctl.core.decision import Decision, decide, observe
 from fixctl.core.gates import scope_plan_files
 from fixctl.core.git_ops import (
     changed_files,
@@ -15,6 +16,7 @@ from fixctl.core.git_ops import (
     is_production_file,
     run_git,
 )
+from fixctl.core.label import LabelReport, compute_label
 from fixctl.core.scan import run_pattern_scan
 from fixctl.core.state import TicketState, TicketStore, utc_now
 
@@ -209,7 +211,6 @@ def build_context_pack(
     *,
     prev_head: str = "",
     out_md: str = "context-pack.md",
-    out_json: str = "context-pack.json",
     include_blind_safe_only: bool = False,
 ) -> dict[str, Any]:
     """Generate a deterministic navigation index (2-hop callers + state readers/writers + checklists).
@@ -437,7 +438,6 @@ def build_context_pack(
         "verify": verify_summary,
         "markdown_file": str(store.path(out_md)),
     }
-    store.write_json(out_json, payload)
     return payload
 
 
@@ -456,8 +456,7 @@ def build_rework_pack(
     *,
     round_num: int,
     out_md: str = "",
-    out_json: str = "",
-) -> dict[str, Any]:
+) -> Path:
     """Build a compact, self-contained stateless rework pack for a fresh short-context `fixer` worker.
 
     Includes ONLY open `action='fix'` findings from `dispositions-<round>.json`, their exact diff hunks,
@@ -466,7 +465,6 @@ def build_rework_pack(
     """
     wt = Path(state.worktree) if state.worktree and Path(state.worktree).is_dir() else cfg.repo_root
     out_md = out_md or f"rework-pack-R{round_num}.md"
-    out_json = out_json or f"rework-pack-R{round_num}.json"
 
     disp = store.read_json(f"dispositions-{round_num}.json")
     raw_disp_items = disp.get("items")
@@ -573,20 +571,7 @@ def build_rework_pack(
             md_lines.extend([f"### `{rel}`", "```diff", patch, "```"])
 
     store.path(out_md).write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-    payload: dict[str, Any] = {
-        "ticket": state.ticket,
-        "round": round_num,
-        "generated_at": utc_now(),
-        "head_sha": state.head_sha,
-        "target_files": target_files,
-        "findings": resolved_findings,
-        "checklists": [c["file"] for c in checklists],
-        "other_blockers": ci_failures,
-        "test_quality_findings": tq_findings,
-        "markdown_file": str(store.path(out_md)),
-    }
-    store.write_json(out_json, payload)
-    return payload
+    return store.path(out_md)
 
 
 def build_shard_context_pack(
@@ -597,14 +582,12 @@ def build_shard_context_pack(
     all_shards: list[dict[str, Any]],
     *,
     out_md: str = "",
-    out_json: str = "",
-) -> dict[str, Any]:
+) -> Path:
     """Build a focused context pack for one parallel `fix` shard owning a disjoint set of files."""
     shard_id = str(shard.get("id", "shard")).strip()
     owned_files = [strip_dot_slash(str(f).strip()) for f in (shard.get("files") or []) if str(f).strip()]
     contract = str(shard.get("contract", "")).strip()
     out_md = out_md or f"context-pack-fix-{shard_id}.md"
-    out_json = out_json or f"context-pack-fix-{shard_id}.json"
 
     scope = store.read_json("scope.json")
     plan_for_shard = [
@@ -648,22 +631,12 @@ def build_shard_context_pack(
             md_lines.extend([f"### `{cl['file']}`", cl["body"], ""])
 
     store.path(out_md).write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-    payload: dict[str, Any] = {
-        "ticket": state.ticket,
-        "shard_id": shard_id,
-        "generated_at": utc_now(),
-        "owned_files": owned_files,
-        "contract": contract,
-        "checklists": [c["file"] for c in checklists],
-        "markdown_file": str(store.path(out_md)),
-    }
-    store.write_json(out_json, payload)
-    return payload
+    return store.path(out_md)
 
 
-def build_ticket_summary(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> dict[str, Any]:
+def build_ticket_summary(store: TicketStore, state: TicketState, cfg: FixctlConfig, *, decision: Decision | None = None) -> dict[str, Any]:
     """Build a compact orchestrator digest (verdicts, finding IDs/severities, counts) without full prose."""
-    passed_steps = list(dict.fromkeys(g.step for g in state.gates if g.passed))
+    decision = decision or decide(observe(store, state, cfg))
     review_summaries: list[dict[str, Any]] = []
     for rev in state.reviews:
         rdata = store.read_json(rev.file)
@@ -719,7 +692,7 @@ def build_ticket_summary(store: TicketStore, state: TicketState, cfg: FixctlConf
         "base_sha": state.base_sha[:12],
         "head_sha": state.head_sha[:12] if state.head_sha else "",
         "stopped": state.stopped,
-        "passed_steps": passed_steps,
+        **decision.summary(),
         "scope_bytes": scope_bytes,
         "scope_limit_bytes": cfg.governance.scope_max_bytes,
         "reviews": review_summaries,
@@ -752,10 +725,9 @@ def facts_entry(store: TicketStore, cfg: FixctlConfig) -> str:
 
 
 def proof_summary(
-    store: TicketStore, *, ac: str | None, failed: bool, cfg: FixctlConfig | None = None
+    store: TicketStore, *, ac: str | None, failed: bool, report: LabelReport | None = None
 ) -> list[dict[str, Any]]:
     """Expose short per-AC observations. A defect failing on base is expected."""
-    from fixctl.core.label import compute_label
 
     record = store.read_json("verify.json")
     logs = [side["log"] for side in (record.get("base"), record.get("fix")) if side and side.get("log")]
@@ -771,7 +743,7 @@ def proof_summary(
             detail="; ".join(r.gaps) or r.note[:180],
             logs=logs,
         )
-        for r in compute_label(store, store.read(), cfg).ac_rows
+        for r in (report or compute_label(store, store.read())).ac_rows
         if (not ac or ac == r.ac.id) and (not failed or not r.met)
     ]
 

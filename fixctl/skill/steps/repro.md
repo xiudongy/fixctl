@@ -1,5 +1,7 @@
 # Step: `repro`
 
+For a non-code conclusion check the original issue and write `conclusion.json` with supporting evidence. Include `fixed_by_sha` for `fixed_on_main`. Return to main for review. The steps below apply to code fixes.
+
 1. Read `preflight.json` and define concrete Acceptance Criteria in `ac.json` using the exact `items` schema:
    ```json
    {

@@ -51,7 +51,7 @@
 | **假测试 / 永真测试 / 死锁** | 写出在 `base` 上也能过的“水测试”或泄漏全局状态 | `fixctl verify-tests` 确定性审计：**base 快速失败校验 + 死锁超时 + JS 全局泄漏守卫 + Hunk 级变异测试** |
 | **自写自审（确认偏误）** | 同一个上下文自己写补丁、自己夸自己没问题 | 独立派发**盲审 Subagent**（`attack` + `tests`），不看 Fixer 辩解；`SubagentStop` 落盘 SHA-256 印章 |
 | **高危改动隐身** | “只改一行”悄悄碰了鉴权、计费、锁、SQL 或数据库迁移 | `fixctl risk` 客观扫描 Diff 内容与路径，列出需要独立审查的原因 |
-| **Review 返工夹带私货** | 同事提个小意见，返工时改坏别的模块还跳过验证 | `fixctl revise` 按客观 Diff 定轨（`lite / unit / proof / full`），**Hard/Soft 地板不可绕过**且自动复用 `base` 证据 |
+| **Review 返工夹带私货** | 同事提个小意见，返工时改坏别的模块还跳过验证 | 每个新提交都重新审查和验证，输入匹配时复用 base 证据。 |
 | **弄脏工作区 / 危险 Git 操作** | 直接改你手头的未提交代码，`git add .`、`--no-verify`、强推 | 每单独立 `.fixctl/worktrees/<ID>`；`PreToolUse` Hook 拦截 `git add .`、`--force`、`--no-verify`、直推 `main`、`gh pr merge` |
 | **编造根因行号** | 凭记忆瞎写文件名和行号 | `gate_diagnose` / `gate_scope` 调用 `git show` 在锁定 `base` 上实验每一条 `file:line@sha` 引用 |
 | **PR 泄露 `.env` 密钥** | 把调试输出里的 Token / 数据库连接串贴进 PR 描述 | `fixctl render` 扫描本地 `.env` 真实密钥值与凭证正则，命中直接退出码 `3` 熔断发布 |
@@ -168,7 +168,7 @@ uv tool install git+https://github.com/xiudongy/fixctl.git
 # 2. 自动探测单仓 / Monorepo 技术栈，生成 .fixctl.toml 并把 .fixctl/ 加入 .gitignore
 fixctl init
 
-# 3. 安装 /fixctl Skill、斜杠命令、6 个隔离角色与安全护栏 Hook
+# 3. 安装 /fixctl Skill、斜杠命令、3 个隔离角色与安全护栏 Hook
 fixctl setup claude        # 或：fixctl setup codex | fixctl setup antigravity
                            # 个人跨多仓试用可加 --scope user
 
@@ -184,7 +184,7 @@ fixctl doctor
 # 端到端修一个生产 GitHub Issue：
 /fixctl https://github.com/org/repo/issues/418
 
-# 处理 PR Review / CI / QA 反馈（四轨增量返工，复用已验证的 base 证据）：
+# 处理 PR Review / CI / QA 反馈（增量返工，复用已验证的 base 证据）：
 /fixctl revise GH-418 处理空购物车列表和负数税率边界
 
 # 人类在 GitHub PR 评论回复 /fixctl accept|decide|revise 后恢复推进：
@@ -196,7 +196,7 @@ fixctl doctor
 
 | 宿主运行时 | 装配命令 | 安装的入口与护栏 | 对话唤起方式 |
 | --- | --- | --- | --- |
-| **Claude Code** | `fixctl setup claude` | `.claude/skills/fixctl/`、`.claude/commands/fixctl.md`、6 个 `.claude/agents/fixctl-*.md`、`.claude/settings.json` Hook | `/fixctl #418` |
+| **Claude Code** | `fixctl setup claude` | `.claude/skills/fixctl/`、`.claude/commands/fixctl.md`、3 个 `.claude/agents/fixctl-*.md`、`.claude/settings.json` Hook | `/fixctl #418` |
 | **OpenAI Codex** | `fixctl setup codex` | `.codex/skills/fixctl/`、`.codex/prompts/fixctl.md`、`.codex/hooks.json` | `/prompts:fixctl #418` / `$fixctl` |
 | **Antigravity (AGY)** | `fixctl setup antigravity` | `.agents/skills/fixctl/`、`.agents/workflows/fixctl.md`、`.agents/hooks.json` | `/fixctl #418` |
 
@@ -209,8 +209,8 @@ fixctl doctor
 - **零工作区打断**：每单都在 `.fixctl/worktrees/<TICKET>` 独立运行（支持 `worktree_setup_cmd` 自动装依赖），你继续在主工作区写业务，AI 在后台并行修 Bug。
 - **双盲审并行提速**：默认 `parallel_reviews = true`，同一轮并发拉起 `R1-attack` 与 `R1-tests`，实际节省时间取决于两项任务的耗时。
 - **确定性 2-Hop 上下文导航包 & Smart Delta Pack（`fixctl pack`）**：自动提取修改函数与共享状态键、生成 2-Hop 调用者/状态读写地图；返工轮自动切换 `delta`（新增文件或状态键时自动扩为 `expanded_delta`），大幅降低 Reviewer Token 消耗且对盲审严格隐藏 Fixer 解释（`--blind`）。
-- **四轨增量 `revise` + `base` 证据复用**：PR 打回时无需从头重跑，按改动风险自动路由至 `lite / unit / proof / full`，且复用 SHA-256 匹配的 `base` 侧证明。
-- **按角色分层路由模型与推理力度（`[models]`）**：`builder`、`fixer`、全量 `reviewer` 用高推理档位，`delta_reviewer` 用中档，`harvester` 用低档，质量与成本兼得。
+- 每次返工都验证新提交，输入匹配时复用 base 结果。
+- 三个角色默认继承当前模型，可用 `[models]` 分别指定。
 - **工程记忆自动复利（`harvest --promote-checklists`）**：每单高价值盲审发现自动提炼为 `<= 15` 行的领域 Checklist 写入 `.fixctl/checklists/*.md`（按文件 glob 精准匹配），后续修同类代码自动注入 Fixer 上下文，**帮助发现同类问题**。
 - **纯标准库极速启动**：Python 3.12+ 零外部依赖（`dependencies = []`），CLI 启动 `< 40ms`。
 

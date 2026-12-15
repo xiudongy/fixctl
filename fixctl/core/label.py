@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from fixctl.core.acceptance import AcRow, adjudicate, load_acs
 from fixctl.core.config import FixctlConfig
-from fixctl.core.evidence import requires_proof, runner_matches
-from fixctl.core.models import RevisionTrack, Step, Verdict
+from fixctl.core.decision import Decision, decide, observe, recorded
+from fixctl.core.models import Step, Verdict
 from fixctl.core.state import TicketState, TicketStore
 
 CONCLUSION_LABELS: dict[Verdict, str] = {
@@ -64,17 +63,13 @@ class LabelReport:
         }
 
 
-def _revision_for_head(state: TicketState, head: str) -> dict[str, Any] | None:
-    if state.active_revision:
-        return state.active_revision
-    if state.revisions:
-        last = state.revisions[-1]
-        if last.get("head_sha") == head:
-            return last
-    return None
-
-
-def compute_label(store: TicketStore, state: TicketState, cfg: FixctlConfig | None = None) -> LabelReport:
+def compute_label(
+    store: TicketStore,
+    state: TicketState,
+    cfg: FixctlConfig | None = None,
+    *,
+    decision: Decision | None = None,
+) -> LabelReport:
     """Compute the honest completion label strictly from gate records and verification files."""
     if state.conclusion is not None:
         label = CONCLUSION_LABELS[state.conclusion]
@@ -87,31 +82,10 @@ def compute_label(store: TicketStore, state: TicketState, cfg: FixctlConfig | No
     summary = store.read_json("summary.json")
 
     head = state.head_sha
-    rev = _revision_for_head(state, head)
-    rev_track = RevisionTrack(str(rev.get("effective_track", "proof"))) if rev else None
-    rev_baseline = str(rev.get("baseline_head", "")) if rev else ""
-
-    # On legitimate lite/unit revisions that skip Step.VERIFY, inherit verified proof from baseline_head
-    verify_valid = bool(verify) and (
-        verify.get("head_sha") == head
-        or (
-            rev is not None
-            and rev_track in (RevisionTrack.LITE, RevisionTrack.UNIT)
-            and verify.get("head_sha") == rev_baseline
-            and state.passed_gate(Step.FIX, head=head) is not None
-        )
-    )
-    verify_record = verify if verify_valid else {}
-    # Archived scorecards have no live worktree. For live reports check the same runner as publish.
-    changed = bool(
-        cfg
-        and verify_record.get("input_digest")
-        and requires_proof(state)
-        and state.worktree
-        and Path(state.worktree).is_dir()
-        and not runner_matches(cfg, state, verify_record)
-    )
-    rows = adjudicate(store, state, acs, verify_record, inputs_changed=changed)
+    if decision is None:
+        decision = decide(observe(store, state, cfg) if cfg else recorded(state))
+    verify_record = verify if verify.get("head_sha") == head else {}
+    rows = adjudicate(store, state, acs, verify_record, inputs_changed=Step.VERIFY in decision.invalid)
 
     active_defects = [r for r in rows if r.ac.kind == "defect" and not r.ac.withdrawn]
 
@@ -128,12 +102,7 @@ def compute_label(store: TicketStore, state: TicketState, cfg: FixctlConfig | No
     )
     c4_ci_green = not ci or ci.get("head_sha") != head or ci.get("status") in ("pass", "local_skipped")
 
-    review_skipped_by_rev = rev is not None and (
-        rev_track == RevisionTrack.LITE or (rev_track == RevisionTrack.UNIT and bool(rev.get("no_ai_review")))
-    )
-    c5_review_settled = state.passed_gate(Step.REVIEW, head=head) is not None or (
-        review_skipped_by_rev and state.passed_gate(Step.REVIEW, head=rev_baseline) is not None
-    )
+    c5_review_settled = Step.REVIEW in decision.passed
 
     criteria = {
         "c1_same_repro_base_and_fix": c1_repro_base_and_fix,
@@ -191,14 +160,11 @@ def compute_label(store: TicketStore, state: TicketState, cfg: FixctlConfig | No
     has_injected = any(bool(r.ac.injected) and r.met for r in active_defects)
     has_unproven = any(bool(r.ac.unproven) for r in active_defects)
 
-    met_count = sum(1 for v in criteria.values() if v)
-    if met_count == 0 or not c1_repro_base_and_fix:
+    if not c1_repro_base_and_fix:
         label = "Not proven"
-    elif waived_gates or has_unproven or not (c3_related_green and c4_ci_green and c5_review_settled):
-        label = "Partly fixed"
-    elif unit_only_gap:
+    elif unit_only_gap and not waived_gates and not has_unproven and c3_related_green and c4_ci_green:
         label = "Unit verified (UI/API not exercised)"
-    elif not c2_all_acs_expected:
+    elif waived_gates or has_unproven or not all(criteria.values()) or decision.missing(Step.PUBLISH):
         label = "Partly fixed"
     elif has_injected:
         label = "Fixed under injected condition"

@@ -218,7 +218,7 @@ def test_full_e2e_python_bugfix_and_incremental_revise(
     assert sc["label"] == "Fixed"
     assert sc["stopped_reason"] == "done"
 
-    # 11. Post-publish Incremental Revision (`revise`): test-only edit -> auto `lite` track
+    # 11. Post-publish Incremental Revision (`revise`): changed tests invalidate the old overlay
     assert (
         main(
             [
@@ -230,8 +230,6 @@ def test_full_e2e_python_bugfix_and_incremental_revise(
                 "review",
                 "--summary",
                 "Add edge test",
-                "--track",
-                "lite",
             ]
         )
         == 0
@@ -250,14 +248,31 @@ def test_full_e2e_python_bugfix_and_incremental_revise(
     assert main(["--repo", str(repo), "verify-tests", "GH-418"]) == 0
     assert main(["--repo", str(repo), "done", "GH-418", "fix"]) == 0
 
-    # Lite track goes directly to publish (skips redundant review & full verify) AND preserves Fixed verdict!
-    st_rev = store.read()
-    assert st_rev.active_revision is not None
-    assert st_rev.active_revision["effective_track"] == "lite"
+    # Changing the test overlay invalidates both verification sides and prior reviews.
+    from fixctl.core.engine import compute_next
+    from fixctl.core.models import Step
+
+    assert "effective_track" not in (store.read().active_revision or {})
+    assert main(["--repo", str(repo), "publish", "GH-418"]) == 1
+    assert compute_next(store, cfg).step == Step.VERIFY
+    assert main(["--repo", str(repo), "verify", "GH-418"]) == 0
+    assert not store.read_json("verify.json")["reused_base"]
+    review = compute_next(store, cfg)
+    assert review.step == Step.REVIEW
+    for item in review.parallel_tasks:
+        rid = item["review_id"]
+        data = dict(review_id=rid, kind=item["kind"], head=head2, verdict="approve", findings=[])
+        if item["kind"] == "tests":
+            data["evidence_digest"] = evidence_digest(store)
+        name = f"review-{rid}.json"
+        store.write_json(name, data)
+        record_file_seal(store, name, agent=rid)
+    assert main(["--repo", str(repo), "done", "GH-418", "review"]) == 0
     assert main(["--repo", str(repo), "publish", "GH-418"]) == 0
     assert "**Verdict:** `Fixed`" in store.path("render/pr_body.md").read_text(encoding="utf-8")
     assert main(["--repo", str(repo), "done", "GH-418", "publish"]) == 0
     assert len(store.read().revisions) == 1
+    assert store.read_json("scorecard.json")["first_published_at"] == snapshot["first_published_at"]
 
 
 def test_base_drift_reopens_diagnose_and_scope(python_bug_repo: Path) -> None:

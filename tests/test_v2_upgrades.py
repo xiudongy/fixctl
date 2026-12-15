@@ -297,7 +297,7 @@ def test_l0_architecture_choice_requires_evidence_and_stops_for_human(python_bug
     assert store.read().stopped is None
 
 
-def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: Path) -> None:
+def test_parallel_reviews_keep_the_reviewer_profile_on_delta(python_bug_repo: Path) -> None:
     repo = python_bug_repo
     store, base_sha = _prepare_repro_passed(repo, "GH-706")
     # Configure custom `[models]` routing in .fixctl.toml
@@ -340,6 +340,7 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
     assert instr_fix.step is not None and instr_fix.step.value == "fix"
     assert "context-pack-fix.md" in instr_fix.brief
     assert store.path("context-pack-fix.md").is_file()
+    assert not store.path("context-pack-fix.json").exists()
 
     # Commit fix
     wt = Path(store.read().worktree)
@@ -365,7 +366,7 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
     assert instr_r1.agent_line == "fixctl-reviewer model=pro effort=high"
     assert store.path("context-pack-R1.md").is_file()
 
-    # Request rework in R1, commit narrow change on same file -> Round 2 uses delta mode + delta_reviewer model!
+    # Request rework in R1, commit narrow change on same file -> round 2 changes the pack and retains the reviewer profile.
     h1 = store.read().head_sha
     store.write_json(
         "review-R1-attack.json",
@@ -404,7 +405,7 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
 
     instr_r2 = compute_next(store, cfg)
     assert "mode delta" in instr_r2.brief
-    assert instr_r2.agent_line == "fixctl-reviewer model=flash effort=low"
+    assert instr_r2.agent_line == instr_r1.agent_line
 
     # Harvest + promote checklists + verify blind reviewer pack excludes checklists while fix pack includes them
     collect_harvest(store)
@@ -412,10 +413,10 @@ def test_parallel_reviews_smart_delta_pack_and_models_routing(python_bug_repo: P
     assert len(promoted) == 1
     assert match_domain_checklists(cfg.checklists_root, ["src/calc.py"])
     fix_pack = build_context_pack(
-        store, store.read(), cfg, out_md="p-fix.md", out_json="p-fix.json", include_blind_safe_only=False
+        store, store.read(), cfg, out_md="p-fix.md", include_blind_safe_only=False
     )
     blind_pack = build_context_pack(
-        store, store.read(), cfg, out_md="p-blind.md", out_json="p-blind.json", include_blind_safe_only=True
+        store, store.read(), cfg, out_md="p-blind.md", include_blind_safe_only=True
     )
     assert "Matched Domain Checklists" in Path(fix_pack["markdown_file"]).read_text(encoding="utf-8")
     assert "Matched Domain Checklists" not in Path(blind_pack["markdown_file"]).read_text(encoding="utf-8")

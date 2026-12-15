@@ -5,7 +5,7 @@ argument-hint: "<issue-url | #123 | TICKET | revise TICKET ...>"
 user-invocable: true
 ---
 
-Read [rules.md](rules.md). Drive the CLI for the user. Resolve `$ARGUMENTS` to ticket T. Check active tickets with `fixctl scorecard --all` if needed. Use `fixctl intake T` once, `fixctl revise T --source review|ci|qa --summary "..."` for feedback or `fixctl resume T --reply URL` for a verified decision.
+Read [rules.md](rules.md). Drive the CLI for the user. Resolve `$ARGUMENTS` to ticket T. Preview current evidence with `fixctl status T --json`. Use `fixctl intake T` once, `fixctl revise T --source review|ci|qa --summary "..."` for feedback or `fixctl resume T --reply URL` for a verified decision.
 
 Loop on `fixctl next T`. Read only the assigned step doc. Main handles orchestration. Use each AGENT profile, exact brief and result path. Launch parallel tasks together, honor fresh sessions and seals. Keep handoffs near 2 KB and main near 60 KB. Pass paths, handles and changes. After compaction check existing jobs and `fixctl summary T --failed` before starting work. Import only scoped request deltas via `fixctl usage T`.
 

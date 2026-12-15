@@ -125,7 +125,7 @@ def test_scope_size_cap_new_file_and_delta_plan_review(python_bug_repo: Path) ->
     assert p1.review_id == "P1-plan"
     assert store.path("scope-P1.json").is_file()
 
-    # Reject P1-plan, update scope.json -> P2-plan gets delta pack (`plan-delta-P2.md`) and delta_reviewer!
+    # Reject P1-plan, update scope.json -> P2-plan gets delta pack (`plan-delta-P2.md`).
     store.write_json(
         "review-P1-plan.json",
         {
@@ -550,7 +550,7 @@ def test_risk_gated_plan_review_and_combined_diagnose_scope_and_auto_harvest(pyt
     # Combined warm diagnose brief mentions writing scope.json too
     nxt_diag = compute_next(store, cfg)
     assert nxt_diag.step is not None and nxt_diag.step.value == "diagnose"
-    assert nxt_diag.actor == "builder" and "scope.json" in nxt_diag.brief
+    assert nxt_diag.actor == "reproducer" and "scope.json" in nxt_diag.brief
 
     store.write_json(
         "diagnosis.json",
@@ -968,16 +968,16 @@ def test_matrix_edge_cases_t0_empty_sha_doctor_ascii_models_and_scorecard(python
     assert main(["--repo", str(repo), "verify", "GH-818"]) == 0
     hm = store.read().head_sha
 
-    # Verify tests_reviewer routes separately from attack reviewer in PARALLEL TASKS
+    # Separate blind tasks use the same configured reviewer profile.
     cfg_models = FixctlConfig(
         repo_root=cfg.repo_root,
         project_name=cfg.project_name,
         packages=cfg.packages,
-        models=cfg.models.__class__(reviewer="attack-pro", tests_reviewer="tests-fast"),
+        models=cfg.models.__class__(reviewer="attack-pro"),
     )
     nxt_rev = compute_next(store, cfg_models)
     assert any(t["review_id"] == "R1-attack" and t["agent_line"] == "attack-pro" for t in nxt_rev.parallel_tasks)
-    assert any(t["review_id"] == "R1-tests" and t["agent_line"] == "tests-fast" for t in nxt_rev.parallel_tasks)
+    assert any(t["review_id"] == "R1-tests" and t["agent_line"] == "attack-pro" for t in nxt_rev.parallel_tasks)
 
     store.write_json("review-R1-tests.json", {"review_id": "R1-tests", "kind": "tests", "head": hm, "verdict": "approve", "findings": []})
     for bad_matrix in ([], {}, {"state_concurrency": {"status": "na", "evidence": "none"}}):

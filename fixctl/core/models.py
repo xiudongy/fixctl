@@ -24,8 +24,8 @@ HEAD_BOUND: frozenset[Step] = frozenset({Step.FIX, Step.REVIEW, Step.VERIFY, Ste
 STEP_ACTORS: dict[Step, str] = {
     Step.INTAKE: "main",
     Step.REPRO: "reproducer",
-    Step.DIAGNOSE: "builder",
-    Step.SCOPE: "builder",
+    Step.DIAGNOSE: "reproducer",
+    Step.SCOPE: "reproducer",
     Step.FIX: "fixer",
     Step.REVIEW: "reviewer",
     Step.VERIFY: "script",
@@ -62,22 +62,6 @@ class ReviewKind(StrEnum):
     TESTS = "tests"
     COMBINED = "combined"
     CONCLUSION = "conclusion"
-    RECHECK = "recheck"
-
-
-class RevisionTrack(StrEnum):
-    LITE = "lite"
-    UNIT = "unit"
-    PROOF = "proof"
-    FULL = "full"
-
-
-TRACK_RANK: dict[RevisionTrack, int] = {
-    RevisionTrack.LITE: 0,
-    RevisionTrack.UNIT: 1,
-    RevisionTrack.PROOF: 2,
-    RevisionTrack.FULL: 3,
-}
 
 
 class RevisionSource(StrEnum):

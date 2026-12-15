@@ -11,7 +11,6 @@ from fixctl.core.acceptance import (
     ac_digest,
     capture_dir,
     check_scripts_digest,
-    counterexamples,
     load_acs,
     observation_error,
     valid_log,
@@ -19,7 +18,7 @@ from fixctl.core.acceptance import (
 )
 from fixctl.core.config import FixctlConfig
 from fixctl.core.git_ops import changed_files, current_head, is_dirty, is_test_file, run_git
-from fixctl.core.models import GateOutcome, RevisionTrack, Step
+from fixctl.core.models import GateOutcome, Step
 from fixctl.core.seals import seals_enforced, sha256_file, verify_file_seal
 from fixctl.core.state import TicketState, TicketStore
 
@@ -52,12 +51,6 @@ def input_digest(cfg: FixctlConfig, overlay: dict[str, bytes]) -> str:
         h.update(rel.encode() + b"\0")
         h.update(hashlib.sha256(data).digest())
     return h.hexdigest()
-
-
-def requires_proof(state: TicketState) -> bool:
-    """Code delivery and proof-bearing revisions require independently reviewed evidence."""
-    track = (state.active_revision or {}).get("effective_track")
-    return state.conclusion is None and track not in (RevisionTrack.LITE, RevisionTrack.UNIT)
 
 
 def evidence_digest(store: TicketStore) -> str:
@@ -187,42 +180,3 @@ def stale_reviews(store: TicketStore, state: TicketState, cfg: FixctlConfig, ste
         if seals_enforced(cfg) and not verify_file_seal(store, state, name)[0]:
             return True
     return step == Step.EVIDENCE and gate.details.get("evidence_digest") != evidence_digest(store)
-
-
-def invalidate_stale(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> None:
-    if not requires_proof(state):
-        return
-    invalid = set()
-    verified = state.passed_gate(Step.VERIFY, head=state.head_sha)
-    if verified and (
-        verified.details.get("evidence_digest") != evidence_digest(store) or proof_error(store, state, cfg)
-    ):
-        invalid.update(("verify", "evidence"))
-    if stale_reviews(store, state, cfg, Step.REVIEW):
-        invalid.update(("review", "evidence"))
-        state.facts["superseded_round"] = max((r.round for r in state.reviews if r.kind != "plan"), default=0)
-    if stale_reviews(store, state, cfg, Step.EVIDENCE):
-        invalid.add("evidence")
-    if invalid:
-        state.facts.pop("issued_evidence", None)
-        state.gates = [g for g in state.gates if g.head != state.head_sha or g.step not in invalid]
-
-
-def publication_error(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> str:
-    if (state.stopped or {}).get("reason") in ("product_question", "architecture_choice"):
-        return "Decision STOP is still open. Resolve and resume before publishing"
-    if not requires_proof(state):
-        return ""
-    error = proof_error(store, state, cfg)
-    if error:
-        return error
-    if conflicts := counterexamples(store, state):
-        return f"unresolved counterexamples for {', '.join(conflicts)}"
-    if any(stale_reviews(store, state, cfg, s) for s in (Step.REVIEW, Step.EVIDENCE)):
-        return "review artifact changed"
-    digest = evidence_digest(store)
-    for step in (Step.VERIFY, Step.EVIDENCE):
-        gate = state.passed_gate(step, head=state.head_sha)
-        if not gate or gate.details.get("evidence_digest") != digest:
-            return "verification or evidence review is stale"
-    return ""

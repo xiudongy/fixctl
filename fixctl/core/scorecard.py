@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from fixctl.core.config import FixctlConfig
+from fixctl.core.decision import decide, live_state, observe, recorded
 from fixctl.core.label import compute_label
+from fixctl.core.models import ReviewKind, Step
 from fixctl.core.performance import timings, token_usage
 from fixctl.core.state import TicketState, TicketStore, utc_now
 
@@ -33,6 +35,25 @@ def reporting_transaction(store: TicketStore) -> Iterator[TicketState]:
         save_scorecard(store)
 
 
+def record_delivery(state: TicketState) -> None:
+    head_rec = state.head_sha if state.conclusion is None else None
+    reworks = int(state.facts.get("fix_reworks", 0))
+    rounds = {r.round for r in state.reviews if r.kind != ReviewKind.PLAN.value}
+    prior = next((g for g in state.gates[:-1] if g.step == "publish" and g.passed), None)
+    if prior:
+        state.facts.setdefault("first_delivery", {"at": prior.at, "reworks": None, "first_round_pass": None})
+    state.facts.setdefault(
+        "first_delivery",
+        {
+            "at": state.gates[-1].at,
+            "reworks": reworks,
+            "first_round_pass": rounds == {1}
+            and reworks == 0
+            and state.passed_gate(Step.REVIEW, head=head_rec) is not None,
+        },
+    )
+
+
 def save_scorecard(store: TicketStore) -> None:
     # Reporting must never turn an already completed external write into a retry.
     with contextlib.suppress(Exception):
@@ -42,8 +63,9 @@ def save_scorecard(store: TicketStore) -> None:
 def build_scorecard(
     store: TicketStore, *, timeline: bool = False, cfg: FixctlConfig | None = None
 ) -> dict[str, Any]:
-    state = store.read()
-    label_report = compute_label(store, state, cfg)
+    state = live_state(store) if cfg else store.read()
+    decision = decide(observe(store, state, cfg) if cfg else recorded(state))
+    label_report = compute_label(store, state, cfg, decision=decision)
 
     created = _parse_iso(state.created_at)
     ended = (
@@ -54,7 +76,6 @@ def build_scorecard(
     elapsed_sec = max(0, int((ended - created).total_seconds())) if created and ended else 0
 
     failed_gates = [{"step": g.step, "at": g.at, "reasons": g.reasons} for g in state.gates if not g.passed]
-    passed_steps = [g.step for g in state.gates if g.passed]
     events = state.facts.get("delivery_events", [])
     rework_count = max(
         int(state.facts.get("fix_reworks", 0)), sum(e["action"] == "rework_fix" for e in events)
@@ -129,7 +150,7 @@ def build_scorecard(
         "label": label_report.label,
         "stopped_reason": state.stopped.get("reason") if state.stopped else None,
         "elapsed_seconds": elapsed_sec,
-        "passed_steps": passed_steps,
+        "passed_steps": list(decision.passed),
         "failed_gate_count": len(failed_gates),
         "failed_gates": failed_gates,
         "review_rounds": max((r.round for r in state.reviews), default=0),

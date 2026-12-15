@@ -98,7 +98,7 @@ class GovernanceConfig:
     drift_check: bool = True
     drift_max_commits: int = 0
     parallel_reviews: bool = True
-    parallel_fix_shards: bool = True
+    parallel_fix_shards: bool = False
     auto_harvest_on_publish: bool = True
     verify_tests_timeout_seconds: int = 15
     slow_test_globs: tuple[str, ...] = ()
@@ -111,49 +111,13 @@ class GovernanceConfig:
 
 @dataclass(frozen=True)
 class ModelsConfig:
-    main: str = "main model=inherit effort=medium"
-    reproducer: str = "fixctl-reproducer model=inherit effort=medium"
-    reproducer_high: str = "fixctl-reproducer model=inherit effort=high"
-    scanner: str = "fixctl-scanner model=inherit effort=medium"
-    builder: str = "fixctl-builder model=inherit effort=high"
-    fixer: str = "fixctl-fixer model=inherit effort=high"
-    rework_fixer: str = "fixctl-fixer model=inherit effort=high"
-    reviewer: str = "fixctl-reviewer model=inherit effort=high"
-    tests_reviewer: str = "fixctl-reviewer model=inherit effort=medium"
-    delta_reviewer: str = "fixctl-reviewer model=inherit effort=medium"
-    harvester: str = "fixctl-harvester model=inherit effort=low"
+    main: str = "main model=inherit"
+    reproducer: str = "fixctl-reproducer model=inherit"
+    fixer: str = "fixctl-fixer model=inherit"
+    reviewer: str = "fixctl-reviewer model=inherit"
 
-    def for_role(
-        self,
-        actor: str,
-        *,
-        delta: bool = False,
-        review_kind: str = "",
-        high_risk: bool = False,
-        failed_attempts: int = 0,
-        rework: bool = False,
-    ) -> str:
-        if actor == "reviewer":
-            if review_kind == "tests":
-                return self.reviewer if failed_attempts > 0 else self.tests_reviewer
-            if delta:
-                if high_risk or failed_attempts > 0:
-                    return self.reviewer
-                return self.delta_reviewer
-            return self.reviewer
-        if actor == "reproducer":
-            if high_risk or failed_attempts > 0:
-                return self.reproducer_high
-            return self.reproducer
-        if actor == "fixer":
-            return self.rework_fixer if rework else self.fixer
-        return {
-            "main": self.main,
-            "scanner": self.scanner,
-            "builder": self.builder,
-            "harvester": self.harvester,
-            "script": "script",
-        }.get(actor, actor)
+    def for_role(self, actor: str) -> str:
+        return getattr(self, actor) if actor in self.__dataclass_fields__ else actor
 
 
 @dataclass(frozen=True)

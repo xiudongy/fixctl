@@ -228,7 +228,7 @@ def test_revise_proof_reuses_verified_base_evidence(
     v1 = store.read_json("verify.json")
     assert v1["reused_base"] is False
 
-    # Open follow-up revision on proof track -> verify MUST reuse prior base-side proof!
+    # A follow-up with unchanged base inputs can reuse the prior base observation.
     assert (
         main(
             [
@@ -240,8 +240,6 @@ def test_revise_proof_reuses_verified_base_evidence(
                 "review",
                 "--summary",
                 "Tidy comment",
-                "--track",
-                "proof",
             ]
         )
         == 0

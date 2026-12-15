@@ -21,6 +21,7 @@ from fixctl.adapters.verifier import run_verification
 from fixctl.core.acceptance import load_acs, verify_freeze
 from fixctl.core.config import CONFIG_FILENAME, FixctlConfig, find_repo_root, load_config, render_config_toml
 from fixctl.core.context_pack import build_context_pack, build_ticket_summary, proof_summary
+from fixctl.core.decision import decide, live_state, observe
 from fixctl.core.draft import review_draft
 from fixctl.core.engine import (
     apply_verification_acceptance,
@@ -29,7 +30,6 @@ from fixctl.core.engine import (
     investigate,
     issue_role_lease,
     list_role_leases,
-    missing_prerequisites,
     rebase_ticket,
     resume_ticket,
     revoke_role_lease,
@@ -37,7 +37,6 @@ from fixctl.core.engine import (
     run_lint_gate,
     start_revision,
 )
-from fixctl.core.evidence import publication_error, requires_proof
 from fixctl.core.gates import check_baseline, scope_plan_files
 from fixctl.core.git_ops import (
     changed_files,
@@ -53,7 +52,7 @@ from fixctl.core.git_ops import (
 from fixctl.core.harvest import aggregate_harvests, collect_harvest, method_hints, promote_checklists
 from fixctl.core.hook import run_hook_from_stdin
 from fixctl.core.label import compute_label
-from fixctl.core.models import RevisionSource, RevisionTrack, Step, StopReason, Verdict
+from fixctl.core.models import RevisionSource, Step, StopReason, Verdict
 from fixctl.core.performance import import_usage, measure
 from fixctl.core.publish import (
     evaluate_auto_merge_eligibility,
@@ -229,7 +228,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         "packages": [p.name for p in cfg.packages],
         "captured_at": utc_now(),
     }
-    if requires_proof(state):
+    if state.conclusion is None:
         try:
             hints = method_hints(store, cfg)
             if hints:
@@ -310,13 +309,16 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     """Print an ultra-compact orchestrator digest (verdicts + finding IDs only, no full prose)."""
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
-    state = store.read()
-    digest = build_ticket_summary(store, state, cfg)
+    state = live_state(store)
+    decision = decide(observe(store, state, cfg))
+    report = compute_label(store, state, cfg, decision=decision)
+    digest = build_ticket_summary(store, state, cfg, decision=decision)
+    digest["verdict"] = report.label
     if args.ac or args.failed:
         rec = store.read_json("verify.json")
         digest["proof_head"] = rec.get("head_sha")
         digest["proof_base"] = rec.get("base_sha")
-        digest["observations"] = proof_summary(store, ac=args.ac, failed=args.failed, cfg=cfg)
+        digest["observations"] = proof_summary(store, ac=args.ac, failed=args.failed, report=report)
     if args.json:
         _out_json(digest)
     else:
@@ -327,6 +329,7 @@ def _cmd_summary(args: argparse.Namespace) -> int:
         )
         for reason in state.review_reasons:
             print(f"  Review required: {reason}")
+        print(f"  verdict={report.label} next={decision.next_step or '-'} {decision.blocker}")
         if "observations" in digest:
             print(f"  verify.json base={digest['proof_base']} head={digest['proof_head']}")
             for row in digest["observations"]:
@@ -362,9 +365,11 @@ def _cmd_status(args: argparse.Namespace) -> int:
     if not store.exists():
         print(f"error: ticket {store.ticket} not found", file=sys.stderr)
         return 1
-    state = store.read()
-    label = compute_label(store, state, cfg)
+    state = live_state(store)
+    decision = decide(observe(store, state, cfg))
+    label = compute_label(store, state, cfg, decision=decision)
     payload = {
+        **decision.summary(),
         "ticket": state.ticket,
         "title": state.title,
         "classification": {
@@ -387,13 +392,12 @@ def _cmd_status(args: argparse.Namespace) -> int:
         for reason in state.review_reasons:
             print(f"Review required: {reason}")
         print(f"Verdict:  {label.label}")
+        print(f"Next:     {decision.next_step or '-'} {decision.blocker}")
         print(f"Base:     {state.base_sha[:12]}  Head: {state.head_sha[:12] if state.head_sha else '-'}")
         if state.branch:
             print(f"Branch:   {state.branch}")
         if state.active_revision:
-            print(
-                f"Revision: {state.active_revision['id']} (track={state.active_revision['effective_track']})"
-            )
+            print(f"Revision: {state.active_revision['id']}")
         if state.stopped:
             print(f"Stopped:  {state.stopped['reason']} — {state.stopped.get('detail', '')}")
     return 0
@@ -419,15 +423,12 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 def _verify(args: argparse.Namespace, store: TicketStore, cfg: FixctlConfig) -> int:
     state = _synced_state(store)
-    if (
-        requires_proof(state)
-        and args.side != "base"
-        and (missing := missing_prerequisites(state, Step.VERIFY, cfg))
-    ):
+    missing = decide(observe(store, state, cfg)).missing(Step.VERIFY) if args.side != "base" else []
+    if missing and state.conclusion is None:
         raise ValueError(f"Verification prerequisites pending: {', '.join(missing)}")
     rec = run_verification(store, state, cfg, side=args.side, fresh=args.fresh)
     gate_outcome = None
-    if args.side == "both" and not missing_prerequisites(state, Step.VERIFY, cfg):
+    if args.side == "both" and not missing:
         gate_outcome = (
             run_lint_gate(store, Step.VERIFY, cfg)
             if rec.get("reused_proof")
@@ -726,15 +727,11 @@ def _cmd_resume(args: argparse.Namespace) -> int:
             elif cmd.kind == "revise":
                 start_revision(
                     store,
-                    cfg,
                     source=RevisionSource.REVIEW,
                     summary=cmd.reason,
                     ref=args.reply,
-                    requested_track=RevisionTrack(cmd.target),
-                    no_proof=bool(cmd.options.get("no_proof")),
-                    no_ai_review=bool(cmd.options.get("no_ai_review")),
                 )
-                applied_cmds.append(f"revise:{cmd.target}")
+                applied_cmds.append("revise")
 
     res = resume_ticket(store, reply_ref=args.reply or "", redo_steps=redo_steps, cfg=cfg)
     res["applied_commands"] = applied_cmds
@@ -750,29 +747,16 @@ def _cmd_revise(args: argparse.Namespace) -> int:
     store = _store(cfg, args.ticket)
     if args.escalate:
         rev = escalate_revision(store, args.escalate)
-        print(f"REVISION ESCALATED: {rev['id']} -> track=full")
+        print(f"REVISION ESCALATED: {rev['id']} -> scope reopened")
         return 0
     if not args.summary:
         print("error: --summary is required unless --escalate is passed", file=sys.stderr)
         return 2
-    retest = [x.strip() for x in (args.retest or "").split(",") if x.strip()]
-    rev = start_revision(
-        store,
-        cfg,
-        source=RevisionSource(args.source),
-        summary=args.summary,
-        ref=args.ref or "",
-        requested_track=RevisionTrack(args.track),
-        retest=retest,
-        no_proof=bool(args.no_proof),
-        no_ai_review=bool(args.no_ai_review),
-    )
+    rev = start_revision(store, source=RevisionSource(args.source), summary=args.summary, ref=args.ref or "")
     if args.json:
         _out_json(rev)
     else:
-        print(
-            f"REVISION OPENED: {rev['id']} (track={rev['effective_track']}, baseline={rev['baseline_head'][:10]})"
-        )
+        print(f"REVISION OPENED: {rev['id']} (baseline={rev['baseline_head'][:10]})")
     return 0
 
 
@@ -875,8 +859,6 @@ def _cmd_render(args: argparse.Namespace) -> int:
 def _cmd_publish(args: argparse.Namespace) -> int:
     cfg = _load_ctx(args.repo)
     store = _store(cfg, args.ticket)
-    state = store.read()
-
     if args.draft_only or args.partial:
         if not (args.draft_only and args.partial) or args.allow_drift:
             raise ValueError("Use --draft-only --partial together, without --allow-drift")
@@ -888,19 +870,11 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         _out_json(result)
         return 0
 
+    state = live_state(store)
+    decision = decide(observe(store, state, cfg))
     if not args.dry_run:
-        missing = missing_prerequisites(state, Step.PUBLISH, cfg)
-        if missing:
-            print(
-                f"error: cannot publish {state.ticket}; prerequisite gate(s) not passed: {', '.join(missing)}",
-                file=sys.stderr,
-            )
-            return 1
-        if error := publication_error(store, state, cfg):
-            print(f"error: {error}. Run fixctl next {state.ticket}", file=sys.stderr)
-            return 1
-        if state.conclusion is None and (not state.head_sha or state.head_sha == state.base_sha):
-            print("error: cannot publish code fix with no commit beyond base_sha", file=sys.stderr)
+        if decision.next_step != Step.PUBLISH:
+            print(f"error: cannot publish {state.ticket}: {decision.blocker or 'already published'}", file=sys.stderr)
             return 1
         if (
             state.conclusion is None
@@ -936,7 +910,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
                 return 1
 
     try:
-        manifest = render_ticket_outputs(store, cfg)
+        manifest = render_ticket_outputs(store, cfg, state=state, decision=decision)
     except PrivacyBlockedError as exc:
         print(f"PRIVACY BLOCKED: {exc}", file=sys.stderr)
         return 3
@@ -948,6 +922,11 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         print(f"DRY RUN PUBLISH: {state.ticket} label={manifest['label']} branch={state.branch or 'n/a'}")
         return 0
 
+    current = live_state(store)
+    decision = decide(observe(store, current, cfg))
+    if current != state or decision.next_step != Step.PUBLISH:
+        print(f"error: {decision.blocker or 'ticket changed while rendering'}", file=sys.stderr)
+        return 1
     forge = get_forge(cfg)
     tracker = get_tracker(cfg)
     pr_url = ""
@@ -961,7 +940,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     no_auto_merge = bool(getattr(args, "no_auto_merge", False))
 
     if state.conclusion is None:
-        report = compute_label(store, state, cfg)
+        report = compute_label(store, state, cfg, decision=decision)
         eligible, eligibility_detail = evaluate_auto_merge_eligibility(
             store,
             state,
@@ -1433,10 +1412,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--source", choices=[s.value for s in RevisionSource], default="review")
     p_rev.add_argument("--summary", default="")
     p_rev.add_argument("--ref", default="")
-    p_rev.add_argument("--track", choices=[t.value for t in RevisionTrack], default="proof")
-    p_rev.add_argument("--retest", default="")
-    p_rev.add_argument("--no-proof", action="store_true")
-    p_rev.add_argument("--no-ai-review", action="store_true")
     p_rev.add_argument("--escalate", default="")
 
     p_waive = ticket_command("waive", _cmd_waive, "[Human-only] Waive a finding", json_output=False)

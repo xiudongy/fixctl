@@ -29,7 +29,7 @@ Risk determines review depth. Verification cost determines order. Both schedules
 3. [Zero-Memorization Daily UX (Natural Language & `/` Entrypoints)](#3-zero-memorization-daily-ux-natural-language---entrypoints)
 4. [12 Real-World Production Scenarios](#4-12-real-world-production-scenarios)
    - [Scenario 1: Standard GitHub Issue End-to-End Fix (Intake to Honest Draft PR)](#scenario-1-standard-github-issue-end-to-end-fix-intake-to-honest-draft-pr)
-   - [Scenario 2: PR Review / CI / QA Feedback → 4-Track Incremental `revise`](#scenario-2-pr-review--ci--qa-feedback--4-track-incremental-revise)
+   - [Scenario 2: PR Review / CI / QA Feedback → Incremental `revise`](#scenario-2-pr-review--ci--qa-feedback--incremental-revise)
    - [Scenario 3: Stopping Bad Patches Before Coding — L0 Architectural Elimination (`ARCHITECTURE_CHOICE`)](#scenario-3-stopping-bad-patches-before-coding--l0-architectural-elimination-architecture_choice)
    - [Scenario 4: Catching Fake Tests with Zero LLM Tokens — Deterministic Test Quality & Mutation Audit (`verify-tests`)](#scenario-4-catching-fake-tests-with-zero-llm-tokens--deterministic-test-quality--mutation-audit-verify-tests)
    - [Scenario 5: Polyglot Monorepos (TS + Go + Python + Java) & Cross-Package Escalation](#scenario-5-polyglot-monorepos-ts--go--python--java--cross-package-escalation)
@@ -52,7 +52,7 @@ Risk determines review depth. Verification cost determines order. Both schedules
 Three rules explain the entire operating model:
 
 1. **Configure once per repo**: Run `fixctl init` + `fixctl setup <runtime>` + `fixctl doctor`, commit `.fixctl.toml` and runtime hooks, and every developer on the team shares identical production guardrails.
-2. **Agents make engineering decisions.** The Reproducer derives ACs independently. The Builder investigates, scopes and fixes. Independent reviewers check the diff and evidence. Dispatch the Scanner, Fixer and Harvester as needed.
+2. The Reproducer determines the acceptance criteria and scope, the Fixer implements the change and the Reviewer checks the diff and evidence independently.
 3. **Handle exceptions within authority.** Agents recover from routine failures. Escalate decisions about intent, access, risk acceptance and merge authority to a human.
 
 ```text
@@ -62,8 +62,8 @@ Three rules explain the entire operating model:
                                 │ /fixctl #418 (or natural language)
                                 ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
-│  /fixctl Skill Orchestrator + 6 Isolated Subagent Roles                    │
-│  reproducer · builder   · scanner · fixer · blind reviewer · harvester     │
+│  /fixctl Skill Orchestrator + 3 Isolated Subagent Roles                    │
+│  reproducer · fixer · blind reviewer                                       │
 └───────────────────────────────┬────────────────────────────────────────────┘
                                 │ Governed by deterministic gates + hooks
                                 ▼
@@ -104,7 +104,7 @@ fixctl doctor
 
 | Runtime | Project Scope *(Team Default)* | User Scope *(Personal Multi-Repo)* | Installed Files | Chat Trigger |
 | --- | --- | --- | --- | --- |
-| **Claude Code** | `fixctl setup claude` | `fixctl setup claude --scope user` | `.claude/skills/fixctl/`<br>`.claude/commands/fixctl.md`<br>6 `.claude/agents/fixctl-*.md`<br>`.claude/settings.json` (`FIXCTL_AGENT_SEALS=1` + hooks) | `/fixctl #418` |
+| **Claude Code** | `fixctl setup claude` | `fixctl setup claude --scope user` | `.claude/skills/fixctl/`<br>`.claude/commands/fixctl.md`<br>3 `.claude/agents/fixctl-*.md`<br>`.claude/settings.json` (`FIXCTL_AGENT_SEALS=1` + hooks) | `/fixctl #418` |
 | **OpenAI Codex** | `fixctl setup codex` | `fixctl setup codex --scope user` | `.codex/skills/fixctl/`<br>`.codex/prompts/fixctl.md`<br>`.codex/hooks.json` | `/prompts:fixctl #418`<br>or `$fixctl` |
 | **Antigravity (AGY)** | `fixctl setup antigravity` | `fixctl setup antigravity --scope user` | `.agents/skills/fixctl/`<br>`.agents/workflows/fixctl.md`<br>`.agents/hooks.json` | `/fixctl #418` |
 
@@ -130,7 +130,7 @@ You never need to memorize control-plane CLI flags. Speak naturally or use `/` s
 | Goal | Plain-Language Request | `/` Shortcut | Orchestrated Behind the Scenes |
 | --- | --- | --- | --- |
 | **Fix a production issue** | *"Use fixctl to fix https://github.com/org/repo/issues/418 and open a Draft PR once verified."* | `/fixctl https://github.com/org/repo/issues/418` | `intake → repro → diagnose → scope → fix → review + verify → evidence → publish` |
-| **Address PR review / QA** | *"A reviewer on PR #419 asked to handle empty carts and negative tax rates. Run an incremental fixctl revise."* | `/fixctl revise GH-418 Handle empty cart & negative tax` | `revise --source review` (4-track floor + base-proof reuse) → `next` → `publish` |
+| **Address PR review / QA** | *"A reviewer on PR #419 asked to handle empty carts and negative tax rates. Run an incremental fixctl revise."* | `/fixctl revise GH-418 Handle empty cart & negative tax` | `revise --source review` (base-proof reuse) → `next` → `publish` |
 | **Resume after GitHub reply** | *"I replied with `/fixctl accept NV-a1b2` on PR #419 (URL). Resume GH-418."* | `/fixctl resume GH-418 <comment-url>` | `resume --reply <url>` (verified human check) → `next` → `publish` |
 | **Inspect progress** | *"Where is GH-418 right now? Any open review findings or blockers waiting on me?"* | — | `status GH-418` + summary of `state.json` / `review-*.json` |
 | **Verify non-bug** | *"Check if #502 is already fixed on main or works as designed — don't edit code, post verified evidence."* | `/fixctl #502` | `intake → repro → classify --conclusion → blind conclusion review → issue comment` |
@@ -153,8 +153,8 @@ You never need to memorize control-plane CLI flags. Speak naturally or use `/` s
 **What happens autonomously (with full audit trail)**:
 1. **`intake`**: Fetches `#418` into `preflight.json`, locks `origin/main` as `base_sha`, creates `.fixctl/worktrees/GH-418` on `fix/gh-418`, and runs `worktree_setup_cmd` if configured. Your primary working tree is untouched.
 2. **`repro`**: `fixctl-reproducer` authors `ac.json` (`AC-1` defect + `AC-2` normal checkout guard) and repro checks, proves `AC-1 = fail` and `AC-2 = pass` on `base`, and **SHA-256 freezes** `ac.json` and `repro/`.
-3. The Builder traces the first incorrect decision to `src/billing/pricing.ts:42` on the locked base. It records the citation in `diagnosis.json` and checks for sibling defects in `scope.json`. Billing risk triggers independent plan review.
-4. The Builder or assigned Fixer commits the patch and regression tests. The Agent runs `risk`, `related` and `verify-tests` on that commit.
+3. The Reproducer traces the first incorrect decision to `src/billing/pricing.ts:42` on the locked base. It records the citation in `diagnosis.json` and checks for sibling defects in `scope.json`. Billing risk triggers independent plan review.
+4. The Fixer commits the patch and regression tests, runs `related` and `verify-tests`, then submits `done fix`.
 5. With the default worktree, `verify` runs the frozen script on both sides. AC-1 must change from fail to pass. AC-2 must stay green.
 6. For this change, independent `attack` and `tests` reviewers inspect the complete diff. The tests reviewer checks the original RED, coverage and logs. Without a matching evidence digest, `next` schedules a fresh evidence review. A new commit needs fresh checks.
 7. **`publish`**: Checks `origin/main` for overlapping file drift (`STALE_BASE`), scans outbound text against `.env` secrets + token regexes (`fixctl render`), pushes the branch, opens a **Draft PR**, posts the verified Issue summary, and runs `harvest`.
@@ -163,7 +163,7 @@ You never need to memorize control-plane CLI flags. Speak naturally or use `/` s
 
 ---
 
-### Scenario 2: PR Review / CI / QA Feedback → 4-Track Incremental `revise`
+### Scenario 2: PR Review / CI / QA Feedback → Incremental `revise`
 
 **Situation**: A teammate reviews PR `#419` and requests: *"Extract `clampDiscount` into a helper and add negative tax rate coverage."* Re-running `intake`, `repro`, and `diagnose` from scratch would waste time.
 
@@ -175,21 +175,18 @@ You never need to memorize control-plane CLI flags. Speak naturally or use `/` s
 **Option B (Teammate comments directly on GitHub PR, you resume)**:
 Teammate writes on PR `#419`:
 ```text
-/fixctl revise unit: Extract clampDiscount helper without changing behavior
+/fixctl revise: Extract clampDiscount helper without changing behavior
 ```
 You paste the comment URL in chat:
 ```text
 /fixctl resume GH-418 https://github.com/org/repo/pull/419#issuecomment-123456789
 ```
 
-**How `fixctl` prevents sneaky regressions during "small review tweaks" (4-Track Objective Floor)**:
-
-| Track | Applies When (`baseline_head..head`) | Steps Executed | Automatic Escalation Floor |
-| --- | --- | --- | --- |
-| **`lite`** | Test files only (`0` prod files changed) | `fix → publish` (inherits baseline `Fixed` proof) | Touching any prod file escalates to `unit+` |
-| **`unit`** | Non-sensitive prod refactor inside existing `baseline_packages` | `fix → review (recheck) → publish` (`--no-ai-review` optional for humans) | **Soft Floor**: touching `auth_permission`, `money_billing`, `concurrency_lock`, `destructive_delete`, or contracts escalates to `proof` (unless human explicitly passes `--no-proof`) |
-| **`proof`** *(default)* | Business logic or sensitive-domain changes | Fix, schedule review and verification by cost, audit evidence and publish. Reuse base proof only for matching inputs. | Breaking any Guard AC trips Hard Floor → `full` |
-| **`full`** | **Hard Floor (non-bypassable)** | Reopen scope and run the proof workflow. | Triggered by DB migrations, touching a new monorepo package outside `baseline_packages`, breaking a Guard AC, or `--escalate` |
+Each revision pins the last published head. A new commit requires local checks,
+independent review and verification on that commit. The verifier can reuse base
+observations when the frozen inputs, test overlay, runner and logs match.
+Migrations, edits outside the previous package set, a broken guard or an explicit
+`--escalate` reopen scope. Use `status --json` to inspect the next required step.
 
 ---
 
@@ -198,7 +195,7 @@ You paste the comment URL in chat:
 **Situation**: Many production bugs stem from a fragile legacy shim even though a clean standard utility already exists elsewhere in the repo. Ungoverned agents either slap a band-aid on the shim or perform an unauthorized mega-refactor.
 
 **How `fixctl` handles it cleanly before a single line of code is edited**:
-1. During `diagnose`, if `fixctl-builder` finds concrete in-repo evidence for eliminating the root mechanism, it populates `premise_check` in `diagnosis.json` with `elimination_viable: true`, `existing_alternative`, `option_a_local`, and `option_b_architectural`.
+1. During `diagnose`, if `fixctl-reproducer` finds concrete in-repo evidence for eliminating the root mechanism, it populates `premise_check` in `diagnosis.json` with `elimination_viable: true`, `existing_alternative`, `option_a_local`, and `option_b_architectural`.
 2. `gate_diagnose` verifies all three fields are concrete, then pauses cleanly with **`STOP: architecture_choice`** — laying out Option A (local fix) vs. Option B (architectural elimination).
 3. **You decide** in your terminal (or via GitHub comment):
    ```bash
@@ -263,7 +260,7 @@ related_cmd = "uv run pytest -q --junitxml={junit} {files}"
 ```
 - **Scoped regression speed**: Editing only `services/api` runs related Go tests exclusively in `services/api` with package-relative paths.
 - Changes across two or more production packages require separate code and test reviews.
-- **Hard Floor on revision**: Expanding a `revise` patch into a package outside `baseline_packages` trips the Hard Floor and reopens `scope`.
+- A revision affecting an additional package reopens `scope`.
 
 ---
 
@@ -360,7 +357,7 @@ Need full governance on a flight, inside an air-gapped network, or before filing
 
 - **Deterministic 2-Hop Context Packs (`fixctl pack`)**: Extracts modified function names and shared state keys (`state.x`, `store.x`, `self.x`), builds a 2-hop caller/state map + recent Git history + `test-quality.json` summary. Fixer packs include matched `.fixctl/checklists/*.md`; reviewer packs use `--blind` to omit fixer notes and checklists.
 - **Smart Delta Packs (`delta` vs. `expanded_delta`)**: On rework rounds (`R2+`), `fixctl` generates a compact delta pack scoped to `prev_head..head` — and automatically expands to `expanded_delta` if rework touched new production files or new shared state keys.
-- **Role-Aware Model Routing (`[models]`)**: Assign high effort to `builder`, `fixer`, and full `reviewer`; medium effort to `delta_reviewer`; low effort to `harvester`.
+- Each role inherits the current model by default. Use `[models]` for explicit overrides.
 
 ---
 
@@ -404,13 +401,13 @@ Each `scorecard.json` tracks `first_round_pass`, `rework_count`, `failed_gate_co
 | `state.json` | **`fixctl` only** | Authoritative state, locked SHAs, gate log, AC freeze digests, Agent Seals, waivers/acceptances (write-blocked by hook) |
 | `preflight.json` | `intake` | Issue metadata, locked base ref, worktree path, package list |
 | `ac.json` + `repro/` | `reproducer` | Acceptance criteria & repro scripts (SHA-256 frozen after `repro` gate) |
-| `facts.md` | `reproducer` / `builder` | Operational notes (60 lines or 6 KB suggested, indexed when longer) |
-| `diagnosis.json` | `builder` | Git-verified `file:line@sha` root cause + optional L0 `premise_check` |
-| `scan.json` + `scope.json` | `scanner` | Sibling site scan hits & minimal `fix_plan` |
-| `context-pack-*.md/.json` | `fixctl pack` | 2-hop callers, shared state map, delta expansion & checklists |
+| `facts.md` | `reproducer` | Operational notes (60 lines or 6 KB suggested, indexed when longer) |
+| `diagnosis.json` | `reproducer` | Git-verified `file:line@sha` root cause + optional L0 `premise_check` |
+| `scan.json` + `scope.json` | `reproducer` | Sibling site scan hits & minimal `fix_plan` |
+| `context-pack-*.md` | `fixctl pack` | 2-hop callers, shared state map, delta expansion & checklists |
 | `risk.json` + `related.json` | `fixctl` | Objective diff risk escalation & base-compared related test results |
 | `test-quality.json` | `fixctl verify-tests` | Base fast-fail/deadlock/tautology, JS leak guard & hunk mutation results |
-| `review-*.json` | Blind `reviewer` | Sealed independent findings (`plan`, `attack`, `tests`, `combined`, `conclusion`, `recheck`) |
+| `review-*.json` | Blind `reviewer` | Sealed independent findings (`plan`, `attack`, `tests`, `combined`, `conclusion`, `evidence`) |
 | `dispositions-<r>.json` | `main` | Per-finding dispositions (`fix` / `defer` / `dispute`) for round `<r>` |
 | `verify.json` | `fixctl verify` | Same-script `base` (RED) vs `fix` (GREEN) execution evidence |
 | `drift.json` + `ci.json` | `drift` / `publish` | Main-branch drift snapshot & Forge CI check status |
@@ -479,14 +476,10 @@ pii_compliance = "\\b(ssn|passport|encrypt_pii|gdpr_erase)\\b"
 ledger_settlement = "\\b(settle|reconcile|payout|clearing_batch)\\b"
 
 [models]
-main = "main model=inherit effort=medium"
-reproducer = "fixctl-reproducer model=inherit effort=medium"
-builder = "fixctl-builder model=inherit effort=high"
-scanner = "fixctl-scanner model=inherit effort=medium"
-fixer = "fixctl-fixer model=inherit effort=high"
-reviewer = "fixctl-reviewer model=inherit effort=high"
-delta_reviewer = "fixctl-reviewer model=inherit effort=medium"
-harvester = "fixctl-harvester model=inherit effort=low"
+main = "main model=inherit"
+reproducer = "fixctl-reproducer model=inherit"
+fixer = "fixctl-fixer model=inherit"
+reviewer = "fixctl-reviewer model=inherit"
 
 [privacy]
 secret_env_files = [".env", ".env.local"]
@@ -517,8 +510,8 @@ Post on a top-level line (outside fenced code blocks and `>` blockquotes), then 
 /fixctl accept NV-a1b2: Verified webhook signature in staging
 /fixctl accept architecture: option_b — migrate to Money.clamp()
 /fixctl decide AC-2 unproven no: External sandbox unreachable in CI; covered in staging
-/fixctl revise unit: Extract clampDiscount helper and add empty cart test
-/fixctl revise proof: Fix negative tax rate handling
+/fixctl revise: Extract clampDiscount helper and add empty cart test
+/fixctl revise: Fix negative tax rate handling
 /fixctl redo repro
 ```
 
@@ -527,7 +520,7 @@ Post on a top-level line (outside fenced code blocks and `>` blockquotes), then 
 | Category | Commands | Purpose |
 | --- | --- | --- |
 | **Setup & Health** | `init` · `setup <claude\|codex\|antigravity>` · `doctor` | Auto-detect repo, install Skill/roles/hooks, verify readiness |
-| **Control Plane** *(composed by Skill)* | `intake` · `classify` · `next` · `done` · `status` · `stop` · `resume` · `revise` | State machine, gates, non-code conclusions, 4-track revisions |
+| **Control Plane** *(composed by Skill)* | `intake` · `classify` · `next` · `done` · `status` · `stop` · `resume` · `revise` | State machine, gates, non-code conclusions, revisions |
 | **Deterministic Audits** | `verify` · `verify-tests` · `risk` · `related` · `scan` · `drift` · `pack` | Base-vs-fix proof, mutation/leak test audit, review triggers, drift & 2-hop packs |
 | **Output & Publishing** | `render` · `publish [--dry-run] [--allow-drift]` | Privacy scan, deterministic PR/comment render, Draft PR creation |
 | **Human-Only Red Lines** *(hook-blocked for AI)* | `waive` · `accept` · `decide` | Scoped review waivers, NV/OP/architecture acceptance, AC reachability decisions |
@@ -542,7 +535,7 @@ Post on a top-level line (outside fenced code blocks and `>` blockquotes), then 
 | **`GATE FAIL: cannot pass <step> out of order`** | Attempted to skip a prerequisite step. | Run `fixctl next <TICKET>` and complete the required preceding step. |
 | **`missing fixer seal` / `modified after the reviewer finished`** | Main agent committed code or edited `review-*.json` outside the isolated subagent lifecycle. | Verify `fixctl setup <runtime>` installed subagents & hooks, then re-run that role cleanly. |
 | **`ac.json changed after repro freeze`** | Acceptance criteria or `repro/` scripts were modified after `repro` passed. | If ACs genuinely need revision, reopen explicitly with `fixctl resume <TICKET> --redo repro`. |
-| **`STOP: architecture_choice`** | Builder surfaced an evidence-backed architectural elimination option (L0). | Review Option A vs Option B, run `fixctl accept <T> architecture --reason "option_a|option_b: ..."`, then `/fixctl resume <T>`. |
+| **`STOP: architecture_choice`** | Reproducer surfaced an evidence-backed architectural elimination option (L0). | Review Option A vs Option B, run `fixctl accept <T> architecture --reason "option_a|option_b: ..."`, then `/fixctl resume <T>`. |
 | **`STOP: stale_base`** | `origin/<default_branch>` modified overlapping files since `base_sha`. | Rebase worktree onto latest default branch and re-verify (or override with `fixctl publish <T> --allow-drift` if verified safe). |
 | **`VERIFY-TESTS: TAUTOLOGY_ON_BASE` / `SURVIVED_MUTANT`** | Changed tests pass on unfixed `base`, or reverting a prod diff hunk doesn't fail any test. | Strengthen test assertions so every defect fails fast on `base` and kills every production diff hunk. |
 | **`PRIVACY BLOCKED` (exit `3`)** | Rendered PR/comment matched a local `.env` secret value or known credential pattern. | Scrub sensitive strings from `summary.json` / repro evidence and re-run `fixctl render`. |

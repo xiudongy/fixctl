@@ -10,6 +10,32 @@ Start with `/fixctl <issue>`. Every project uses Adaptive. There is no workflow 
 
 Risk determines review depth. Verification cost determines order. Both schedules require independent review of current proof for code delivery.
 
+## One decision per ticket
+
+Use `fixctl status T --json` or `fixctl summary T --json` for a read-only view of
+`next_step`, `passed_steps`, `ready_to_publish` and `blocker`. Readiness means the
+local prerequisites passed. Publishing still checks drift, privacy, CI and merge policy.
+Only `next` dispatches work. It reconciles upstream changes before allocating a review.
+
+Each revision pins the last published head. A new commit requires local checks,
+independent review and verification on that commit. The verifier can reuse base
+observations when the frozen inputs, test overlay, runner and logs match.
+Migrations, edits outside the previous package set, a broken guard or an explicit
+`--escalate` reopen scope. Use `status --json` to inspect the next required step.
+
+The revision CLI now takes `--summary`, optional `--source` and `--ref`, or `--escalate`.
+Use `/fixctl revise: <reason>` in a human comment. The old track, retest and bypass
+options are removed. Historical fields grant no permission to skip checks. Older
+published tickets without an independent evidence receipt can show `Partly fixed`
+even when every individual AC passed. This does not change the original publication.
+
+New runtime installs use reproducer, fixer and reviewer. Model overrides apply per role.
+Profiles for individual review types, rework, scanner, builder and harvester are retired.
+Parallel fix shards require explicit `governance.parallel_fix_shards = true` and disjoint files.
+Older runtime files outside the bundled skill are left in place.
+Navigation and rework packs are written once as Markdown. Use `fixctl pack T --json`
+for structured navigation output on stdout.
+
 ## Scheduling
 
 `fixctl done T fix` computes review triggers from the actual diff. `fixctl risk T` is an optional preview.
@@ -84,7 +110,7 @@ fixctl scorecard --all --last 20 --cohorts
 - A host can append ticket-scoped usage to `usage.jsonl` in the ticket folder. Use a unique request ID, integer counts and input inclusive of cached tokens. Role, step and actual cost in millionths of a US dollar are optional.
 
 ```json
-{"ticket":"GH-42","id":"req-001","role":"builder","step":"fix","input":5400,"cached":5000,"output":320,"cost_microusd":1250}
+{"ticket":"GH-42","id":"req-001","role":"fixer","step":"fix","input":5400,"cached":5000,"output":320,"cost_microusd":1250}
 ```
 
 The CLI reads only local ticket files. Missing usage stays unknown. Totals cover exported requests only. Do not export prompts or account data.

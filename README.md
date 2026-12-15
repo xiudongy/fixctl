@@ -38,7 +38,7 @@ Risk determines review depth. Verification cost determines order. Both schedules
 | **Trustworthy** | Blind independent reviewers (`combined` or `attack` + `tests`) that never read the fixer's rationalization, deterministic test quality & hunk-level mutation auditing (`verify-tests`), pre-publish `STALE_BASE` drift guard, and outbound privacy checks. |
 | **Tamper-Proof** | SHA-256 frozen acceptance criteria & repro scripts, same-script `base` (RED) vs `fix` (GREEN) proof, cryptographic **Agent Seals** on review files & fixer commits, `PreToolUse` AST shell guardrails, and code-computed verdict labels. |
 | **Clear Human–AI Authority** | AI investigates, patches, and proves in an isolated worktree. Humans exclusively hold red-line authority: `waive`, `accept`, `decide`, `architecture_choice`, and PR merge. Agents literally cannot invoke them. |
-| **Delivery efficiency** | Zero-friction `/fixctl #418` chat UX, zero interruption to your working tree, parallel blind reviews, deterministic 2-hop & Smart Delta Context Packs, base-proof reuse on `revise`, role-aware model routing, and compounding `.fixctl/checklists/`. |
+| **Delivery efficiency** | Zero-friction `/fixctl #418` chat UX, zero interruption to your working tree, parallel blind reviews, deterministic 2-hop & Smart Delta Context Packs, base-proof reuse on `revise`, explicit role profiles, and compounding `.fixctl/checklists/`. |
 
 ---
 
@@ -51,7 +51,7 @@ Risk determines review depth. Verification cost determines order. Both schedules
 | **Fake / tautological tests** | Writes tests that pass even before the bug is fixed, hang forever, or leak globals. | `fixctl verify-tests` enforces **base fast-fail**, deadlock timeouts, JS `globalThis`/rejection guards, and **hunk-level mutation testing**. |
 | **Self-review bias** | Same context window writes the fix and approves its own PR. | Spawns **isolated blind reviewers** (`attack` + `tests`) who never see fixer prose or `facts.md`, sealed via `SubagentStop` SHA-256 hashes. |
 | **Risky diff creep** | "One-line fix" quietly mutates auth, billing, SQL, or DB migrations. | `fixctl risk` scans diff lines & paths and reports concrete review triggers. |
-| **Sneaky PR review rework** | "Small review fix" breaks unrelated packages or skips re-verification. | `fixctl revise` enforces 4 tracks (`lite`/`unit`/`proof`/`full`) with **Hard/Soft Floors** while reusing verified `base` proof. |
+| **Sneaky PR review rework** | "Small review fix" breaks unrelated packages or skips re-verification. | Each new commit requires independent review and verification. Matching base observations can be reused. |
 | **Dirty workspace / bad Git ops** | Edits your uncommitted checkout, runs `git add .`, `--no-verify`, or force-pushes. | Isolates every ticket in `.fixctl/worktrees/<ID>`; `PreToolUse` hook blocks `git add .`, `--force`, `--no-verify`, direct push to `main`, and `gh pr merge`. |
 | **Hallucinated root causes** | Cites nonexistent files or wrong line numbers. | `gate_diagnose` & `gate_scope` run `git show` to verify every `file:line@sha` citation against locked `base`. |
 | **Leaking secrets in PRs** | Pastes `.env` tokens or DSNs from debug logs into GitHub PR descriptions. | `fixctl render` scans exact `.env` secret values + known token regexes; blocks publish with exit code `3`. |
@@ -170,7 +170,7 @@ uv tool install git+https://github.com/xiudongy/fixctl.git
 # 2. Auto-detect single-repo / monorepo stack & write .fixctl.toml (+ .gitignore .fixctl/)
 fixctl init
 
-# 3. Install /fixctl Skill, slash entrypoint, 6 subagent roles & guardrail hooks
+# 3. Install /fixctl Skill, slash entrypoint, 3 subagent roles & guardrail hooks
 fixctl setup claude        # or: fixctl setup codex | fixctl setup antigravity
                            # add --scope user for personal cross-repo setup
 
@@ -198,7 +198,7 @@ Developers **never hand-type control-plane CLI steps**. Invoke `/fixctl` — or 
 
 | Runtime | Setup Command | Installed Entrypoints | Invoke In Chat |
 | --- | --- | --- | --- |
-| **Claude Code** | `fixctl setup claude` | `.claude/skills/fixctl/`, `.claude/commands/fixctl.md`, 6 `.claude/agents/fixctl-*.md`, `.claude/settings.json` hooks | `/fixctl #418` |
+| **Claude Code** | `fixctl setup claude` | `.claude/skills/fixctl/`, `.claude/commands/fixctl.md`, 3 `.claude/agents/fixctl-*.md`, `.claude/settings.json` hooks | `/fixctl #418` |
 | **OpenAI Codex** | `fixctl setup codex` | `.codex/skills/fixctl/`, `.codex/prompts/fixctl.md`, `.codex/hooks.json` | `/prompts:fixctl #418` / `$fixctl` |
 | **Antigravity (AGY)** | `fixctl setup antigravity` | `.agents/skills/fixctl/`, `.agents/workflows/fixctl.md`, `.agents/hooks.json` | `/fixctl #418` |
 
@@ -211,8 +211,8 @@ Governance shouldn't slow teams down — `fixctl` eliminates the token waste, co
 - **Zero Working-Tree Interruption**: Every ticket runs inside `.fixctl/worktrees/<TICKET>` (with optional `worktree_setup_cmd` for `pnpm install` / `uv sync`). Keep working on your own branch while AI fixes bugs in parallel.
 - **Parallel Blind Reviews**: When `parallel_reviews = true` (default), `fixctl next` dispatches `R1-attack` and `R1-tests` concurrently in a single turn.
 - **Deterministic 2-Hop Context Packs & Smart Delta Packs (`fixctl pack`)**: Automatically extracts modified functions & shared state keys, builds a 2-hop caller/state reference map, and switches to compact `delta` (or `expanded_delta` when new files/state keys appear) on rework rounds — slashing reviewer token usage while keeping blind reviewers strictly isolated (`--blind`).
-- **4-Track Incremental `revise` with Base-Proof Reuse**: Post-PR review/CI/QA feedback routes cleanly to `lite` (tests only), `unit` (local safe refactor), `proof` (reuses verified `base` proof, re-runs only `fix`), or `full` (Hard Floor on DB migrations, new monorepo packages, or broken Guard ACs).
-- **Role-Aware Model & Effort Routing (`[models]`)**: Route `builder`, `fixer`, and full `reviewer` to high-effort models, `delta_reviewer` to medium, and `harvester` to low.
+- Each revision checks the new commit and reuses matching base observations.
+- Each role inherits the current model by default. Use `[models]` for explicit overrides.
 - **Compounding Engineering Memory (`harvest --promote-checklists`)**: High-signal blind review findings automatically distill into compact `<= 15`-line domain checklists under `.fixctl/checklists/*.md` (matched by file globs) and get injected into future Fixer context packs so your codebase never repeats the same bug class twice.
 - **Instant Startup, Zero Dependency Bloat**: Pure Python 3.12+ standard library core (`dependencies = []`, `< 40ms` CLI startup).
 

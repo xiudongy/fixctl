@@ -54,21 +54,18 @@ Other conclusions require repro and independent conclusion review. Code changes 
 
 1. **`intake`** (`actor: main`): Validate git repo, fetch base commit (`origin/<default_branch>`), fetch issue metadata via `TrackerAdapter`, create isolated worktree `.fixctl/worktrees/<ticket>`, initialize `state.json` and `preflight.json`.
 2. **`repro`** (`actor: reproducer`): Author `ac.json` (Acceptance Criteria) and executable verification script/tests; run against locked `base` via `VerifierBackend`; prove every defect AC fails (`RED`) on `base`; freeze `ac.json` + check digest.
-3. The Builder traces the first incorrect decision to `src/billing/pricing.ts:42` on the locked base. It records the citation in `diagnosis.json` and checks for sibling defects in `scope.json`. Billing risk triggers independent plan review.
-4. The Builder or assigned Fixer commits the patch and regression tests. The Agent runs `risk`, `related` and `verify-tests` on that commit.
+3. The Reproducer traces the first incorrect decision to `src/billing/pricing.ts:42` on the locked base. It records the citation in `diagnosis.json` and checks for sibling defects in `scope.json`. Billing risk triggers independent plan review.
+4. The Fixer commits the patch and regression tests, runs `related` and `verify-tests`, then submits `done fix`.
 5. With the default worktree, `verify` runs the frozen script on both sides. AC-1 must change from fail to pass. AC-2 must stay green.
 6. For this change, independent `attack` and `tests` reviewers inspect the complete diff. The tests reviewer checks the original RED, coverage and logs. Without a matching evidence digest, `next` schedules a fresh evidence review. A new commit needs fresh checks.
 7. Publish after verifying current evidence identity, drift and privacy. Record the actual outcome.
 
 ### 4.1 Post-Publish Incremental Revision (`fixctl revise`)
-When PR Review, CI, or QA requests changes after `publish`, lock `baseline_head` and route only the delta (`baseline_head..head`):
-
-| Track | Condition | Required Gates |
-| --- | --- | --- |
-| **`lite`** | Test/docs/non-production files only | Delta tests GREEN → CI → incremental publish |
-| **`unit`** | Scoped refactor/cleanup (no Hard/Soft floor hit, or human `--no-proof`) | Delta `fix` + `related` → optional delta review → CI → publish |
-| **`proof`** | Scoped production behavior change or Soft Floor hit (auth/concurrency/billing) | Delta fix, independent review and verification in scheduled order, evidence review and publication |
-| **`full`** | Hard Floor hit (schema/migration, new monorepo package outside baseline, broken guard, or `--escalate`) | Reopens `scope` while preserving cached `base` evidence where inputs did not change |
+Each revision pins the last published head. A new commit requires local checks,
+independent review and verification on that commit. The verifier can reuse base
+observations when the frozen inputs, test overlay, runner and logs match.
+Migrations, edits outside the previous package set, a broken guard or an explicit
+`--escalate` reopen scope. Use `status --json` to inspect the next required step.
 
 ---
 
@@ -154,7 +151,7 @@ Developers invoke the bundled **`/fixctl` Skill** inside Claude Code, Codex, or 
 | `fixctl risk <ticket>` | Compute diff stats, risk pattern hits, contract/migration flags, and review reasons (`risk.json`) |
 | `fixctl related <ticket> [--fresh]` | Discover and execute related tests (Ring 1 diff → Ring 2 `rg` references → Ring 3 native command) |
 | `fixctl scan <ticket> --pattern <regex>` | Run language-agnostic same-defect scan across repo/packages (`scan.json`) |
-| `fixctl revise <ticket> --source review\|ci\|qa --summary <text> [--track lite\|unit\|proof\|full]` | Open incremental post-publish revision with objective diff floor enforcement |
+| `fixctl revise <ticket> --source review\|ci\|qa --summary <text>` | Open incremental post-publish revision with current evidence checks |
 | `fixctl stop <ticket> --reason <reason> --detail <text>` | Record typed stop (`product_question`, `blocked`, `not_reproduced`, etc.) |
 | `fixctl resume <ticket> [--reply <ref>] [--redo <step>]` | Resume stopped ticket and ingest verified human commands (`/fixctl accept|decide|revise`) |
 | `fixctl waive / decide / accept <ticket> ...` | Human-only governance commands (refused by `fixctl hook` inside agent sessions) |
@@ -185,6 +182,6 @@ Computed strictly from gate records (`verify.json`, `related.json`, `ci.json`, `
 
 1. **Zero external runtime dependencies** in core package (Python 3.12+ standard library only; installs cleanly via `uv build --wheel`).
 2. **Full quality gates**: `ruff check`, `ruff format --check`, `pyright` (strict/standard) all **0 errors**.
-3. **Adversarial contract test suite**: Automated tests proving every invariant (tampered review file rejected by seal, fixer-less commit rejected, agent calling `waive`/`accept`/`decide` blocked by hook, `git push --force` / `gh pr merge` blocked by hook, `ac.json` mutation after freeze rejected, base drift reopens diagnosis/scope, privacy scanner catches known token formats & `.env` values without false positives on commit SHAs, `revise` hard/soft floors cannot be bypassed).
+3. **Adversarial contract test suite**: Automated tests proving every invariant (tampered review file rejected by seal, fixer-less commit rejected, agent calling `waive`/`accept`/`decide` blocked by hook, `git push --force` / `gh pr merge` blocked by hook, `ac.json` mutation after freeze rejected, base drift reopens diagnosis/scope, privacy scanner catches known token formats & `.env` values without false positives on commit SHAs, `revise` requires current evidence).
 4. **Real multi-stack end-to-end verification**: Automated E2E tests exercising real Git repositories with `worktree` isolation across Python, TypeScript, Go, Java, and Monorepo layouts, plus `ephemeral` lifecycle teardown verification.
 5. **Skill Contract Verification**: Automated test guaranteeing every CLI command, flag, stop reason, and role referenced in `SKILL.md` / `steps/*.md` matches the live CLI & engine.

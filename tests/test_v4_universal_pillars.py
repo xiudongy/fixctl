@@ -88,28 +88,16 @@ def _pass_prereqs_through_scope(repo: Path, ticket: str, scope_payload: dict[str
 
 
 # ---------------------------------------------------------------------------
-# Pillar 1: Risk-Aware Model Routing + Stateless Short-Context Rework Pack
+# Role profiles and rework context
 # ---------------------------------------------------------------------------
 
 
-def test_risk_aware_model_routing_preserves_critical_nodes() -> None:
-    models = ModelsConfig()
-    # Repro: T1 stays medium, T2/T3 or retried repro escalates to high
-    assert "effort=medium" in models.for_role("reproducer", high_risk=False)
-    assert "effort=high" in models.for_role("reproducer", high_risk=True)
-    assert "effort=high" in models.for_role("reproducer", failed_attempts=1)
-
-    # Reviewer: full attack is high; bounded low-risk delta is medium; high-risk or T3 delta stays high!
-    assert "effort=high" in models.for_role("reviewer", delta=False, review_kind="attack")
-    assert "effort=medium" in models.for_role("reviewer", delta=True, review_kind="attack", high_risk=False)
-    assert "effort=high" in models.for_role("reviewer", delta=True, review_kind="attack", high_risk=True)
-    assert "effort=medium" in models.for_role("reviewer", review_kind="tests")
-    assert "effort=high" in models.for_role("reviewer", review_kind="tests", failed_attempts=1)
-
-    # Fixer: core/rework stays high; all shards use the configured fixer
-    assert "effort=high" in models.for_role("fixer", rework=True)
-    assert "effort=high" in models.for_role("fixer", high_risk=False)
-    assert "effort=high" in models.for_role("fixer", high_risk=True)
+def test_model_choice_depends_only_on_assigned_role() -> None:
+    models = ModelsConfig(reviewer="independent")
+    assert models.for_role("reviewer") == "independent"
+    assert models.for_role("fixer") == "fixctl-fixer model=inherit"
+    assert models.for_role("reproducer") == "fixctl-reproducer model=inherit"
+    assert models.for_role("script") == "script"
 
 
 def test_stateless_rework_pack_and_fresh_session(tmp_path: Path) -> None:
@@ -393,15 +381,17 @@ def test_parallel_disjoint_shards_validation_and_dispatch(tmp_path: Path) -> Non
     ok_res = run_done_gate(store, Step.SCOPE, cfg)
     assert ok_res.passed
 
+    assert compute_next(store, cfg).action != "parallel_fix"
+    cfg = FixctlConfig(repo_root=repo, governance=GovernanceConfig(parallel_fix_shards=True))
     nxt = compute_next(store, cfg)
     assert nxt.step == Step.FIX
     assert nxt.action == "parallel_fix"
     assert nxt.session == "fresh"
     assert len(nxt.parallel_tasks) == 2
     assert nxt.parallel_tasks[0]["id"] == "fix-alpha"
-    assert "effort=high" in nxt.parallel_tasks[0]["agent_line"]
+    assert nxt.parallel_tasks[0]["agent_line"] == cfg.models.fixer
     assert nxt.parallel_tasks[1]["id"] == "fix-beta"
-    assert "effort=high" in nxt.parallel_tasks[1]["agent_line"]
+    assert nxt.parallel_tasks[1]["agent_line"] == cfg.models.fixer
     assert store.path("context-pack-fix-alpha.md").is_file()
     assert "DO NOT edit these files" in store.path("context-pack-fix-alpha.md").read_text(encoding="utf-8")
 

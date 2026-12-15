@@ -35,7 +35,6 @@ from fixctl.core.evidence import (
 from fixctl.core.git_ops import run_git, run_worktree_setup
 from fixctl.core.models import Step
 from fixctl.core.performance import measure
-from fixctl.core.revise import can_reuse_base_proof
 from fixctl.core.state import TicketState, TicketStore, utc_now
 from fixctl.core.test_parser import parse_test_output
 
@@ -363,9 +362,7 @@ def run_verification(
         and side != "base"
         and (side == "fix" or state.active_revision or initial)
         and (cfg.verifier.mode == "worktree" or stable)
-        and can_reuse_base_proof(
-            prior, base_sha=state.base_sha, scripts_digest=s_digest, defect_digest=d_digest
-        )
+        and prior.get("defect_digest") == d_digest
         and not verification_error(store, state, cfg, prior, items, base_only=True, reuse_base=True)
     )
 

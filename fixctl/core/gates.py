@@ -12,8 +12,6 @@ from fixctl.core.evidence import (
     evidence_digest,
     gate_evidence,
     proof_error,
-    publication_error,
-    requires_proof,
     verification_error,
 )
 from fixctl.core.git_ops import (
@@ -27,7 +25,6 @@ from fixctl.core.git_ops import (
 from fixctl.core.models import (
     GateOutcome,
     ReviewKind,
-    RevisionTrack,
     Step,
     Verdict,
 )
@@ -44,14 +41,6 @@ VALID_MATRIX_STATUSES = frozenset({"checked", "ok", "na", "finding"})
 def required_review_kinds(cfg: FixctlConfig, state: TicketState) -> tuple[ReviewKind, ...]:
     if state.conclusion is not None:
         return (ReviewKind.CONCLUSION,)
-    if state.active_revision:
-        track = RevisionTrack(str(state.active_revision.get("effective_track", "proof")))
-        if track == RevisionTrack.LITE:
-            return ()
-        if track == RevisionTrack.UNIT and state.active_revision.get("no_ai_review"):
-            return ()
-        if track == RevisionTrack.UNIT:
-            return (ReviewKind.RECHECK,)
     if not state.review_reasons and not state.facts.get("review_escalated"):
         return (ReviewKind.COMBINED,)
     return (ReviewKind.ATTACK, ReviewKind.TESTS)
@@ -125,6 +114,7 @@ def plan_review_required(cfg: FixctlConfig, state: TicketState, store: TicketSto
     if (
         store is None
         or state.review_reasons
+        or (state.active_revision or {}).get("scope_reasons")
         or state.facts.get("l0_elimination_triggered")
         or state.facts.get("capacity_exceeded")
     ):
@@ -363,6 +353,35 @@ def pending_architecture(store: TicketStore, state: TicketState) -> bool:
     )
 
 
+def scope_shards(scope: dict[str, Any]) -> list[dict[str, Any]]:
+    shards = scope.get("shards", [])
+    if not isinstance(shards, list):
+        raise ValueError("scope.json shards must be a list")
+    ids: set[str] = set()
+    owned: set[str] = set()
+    normalized = []
+    for item in shards:
+        if not isinstance(item, dict) or not isinstance(item.get("files"), list):
+            raise ValueError("each shard needs an id and a files list")
+        sid = str(item.get("id", "")).strip()
+        if not re.fullmatch(r"[\w.-]+", sid) or sid in ids:
+            raise ValueError(f"invalid or duplicate shard id {sid!r}")
+        ids.add(sid)
+        files = list(dict.fromkeys(strip_dot_slash(str(f).strip()) for f in item["files"]))
+        if not files or not all(_is_safe_new_relpath(f) for f in files):
+            raise ValueError(f"invalid files in shard {sid}")
+        if overlap := owned.intersection(files):
+            raise ValueError(f"scope.json shards overlap on {sorted(overlap)}")
+        owned.update(files)
+        normalized.append(dict(item, id=sid, files=files))
+    return normalized
+
+
+def current_plan(store: TicketStore, round_number: int) -> bool:
+    snapshot = store.path(f"scope-P{round_number}.json")
+    return snapshot.is_file() and snapshot.read_bytes() == store.path("scope.json").read_bytes()
+
+
 def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateOutcome:
     reasons: list[str] = []
     items, ac_errors = load_acs(store)
@@ -441,42 +460,10 @@ def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
             if label == "same" and action == "fix_here":
                 sibling_sites += 1
 
-    # Validate optional parallel file-ownership shards (`shards: [{ id, files, contract? }]`)
-    shards = scope.get("shards")
-    if shards is not None:
-        if not isinstance(shards, list):
-            reasons.append("scope.json 'shards' must be a list of {id, files, ...} objects")
-        else:
-            seen_shard_ids: set[str] = set()
-            file_owner: dict[str, str] = {}
-            for idx, shard in enumerate(shards):
-                if not isinstance(shard, dict):
-                    reasons.append(f"scope.json shards[{idx}] must be an object")
-                    continue
-                sid = str(shard.get("id", "")).strip()
-                if not sid:
-                    reasons.append(f"scope.json shards[{idx}] missing non-empty 'id'")
-                    continue
-                if sid in seen_shard_ids:
-                    reasons.append(f"scope.json duplicate shard id {sid!r}")
-                    continue
-                seen_shard_ids.add(sid)
-                sfiles = shard.get("files")
-                if not isinstance(sfiles, list) or not [f for f in sfiles if str(f).strip()]:
-                    reasons.append(f"scope.json shard {sid!r} requires non-empty 'files' list")
-                    continue
-                for raw_sf in sfiles:
-                    sf = strip_dot_slash(str(raw_sf).strip())
-                    if not sf:
-                        continue
-                    prev_owner = file_owner.get(sf)
-                    if prev_owner and prev_owner != sid:
-                        reasons.append(
-                            f"scope.json shards overlap on file {sf!r} (owned by both {prev_owner!r} and {sid!r}); "
-                            "parallel shards must have strictly disjoint file ownership"
-                        )
-                    else:
-                        file_owner[sf] = sid
+    try:
+        scope_shards(scope)
+    except ValueError as error:
+        reasons.append(str(error))
 
     if reasons:
         return GateOutcome(passed=False, reasons=tuple(reasons))
@@ -490,6 +477,8 @@ def gate_scope(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Gat
                 next_action="review_plan",
             )
         latest = plan_reviews[-1]
+        if not current_plan(store, latest.round):
+            return GateOutcome(False, ("scope changed after plan review was issued",), next_action="review_plan")
         if seals_enforced(cfg):
             ok_seal, seal_err = verify_file_seal(store, state, latest.file)
             if not ok_seal:
@@ -574,7 +563,8 @@ def gate_fix(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateO
         return GateOutcome(passed=False, reasons=tuple(reasons))
 
     risk = ticket_risk(store, state, cfg, head)
-    return GateOutcome(True, details={"head_sha": head, "risk": risk.to_dict()})
+    return GateOutcome(True, details={"head_sha": head, "risk": risk.to_dict(),
+        "check_hashes": {name: sha256_file(store.path(name)) for name in ("related.json", "test-quality.json")}})
 
 
 def _has_scoped_waiver(state: TicketState, gate: str, head: str | None, finding_id: str = "") -> bool:
@@ -594,8 +584,6 @@ def _has_scoped_waiver(state: TicketState, gate: str, head: str | None, finding_
 
 def gate_review(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateOutcome:
     kinds = required_review_kinds(cfg, state)
-    if not kinds:
-        return GateOutcome(passed=True, details={"skipped_by_track": True})
 
     head = None if state.conclusion is not None else state.head_sha
     matching = [
@@ -786,11 +774,6 @@ def gate_review(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
 
 
 def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateOutcome:
-    if state.active_revision:
-        track = RevisionTrack(str(state.active_revision.get("effective_track", "proof")))
-        if track in (RevisionTrack.LITE, RevisionTrack.UNIT):
-            return GateOutcome(passed=True, details={"skipped_by_track": track.value})
-
     reasons: list[str] = []
     items, ac_errors = load_acs(store)
     reasons.extend(ac_errors)
@@ -812,7 +795,7 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
             ("Verification unavailable. Inspect lifecycle logs before retrying.",),
             next_action="refresh_proof",
         )
-    if requires_proof(state) and (error := proof_error(store, state, cfg)):
+    if error := proof_error(store, state, cfg):
         return GateOutcome(False, (error,), next_action="refresh_proof")
     rows = adjudicate(store, state, items, verify)
 
@@ -840,7 +823,7 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
             )
 
     exit_code = (verify.get("fix") or {}).get("exit_code")
-    if requires_proof(state) and not reasons and exit_code != 0 and not (exit_code == 1 and accepted_failure):
+    if not reasons and exit_code != 0 and not (exit_code == 1 and accepted_failure):
         return GateOutcome(
             False, ("Fix command exited unsuccessfully despite AC statuses",), next_action="refresh_proof"
         )
@@ -861,8 +844,6 @@ def gate_verify(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> Ga
 
 def gate_publish(store: TicketStore, state: TicketState, cfg: FixctlConfig) -> GateOutcome:
     reasons: list[str] = []
-    if error := publication_error(store, state, cfg):
-        reasons.append(error)
     extra_dirs = [
         p.resolve_path(cfg.repo_root) for p in cfg.packages if p.resolve_path(cfg.repo_root) != cfg.repo_root
     ]

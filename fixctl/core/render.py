@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fixctl.core.config import FixctlConfig
+from fixctl.core.decision import Decision, live_state
 from fixctl.core.label import compute_label
 from fixctl.core.privacy import load_local_secrets, scan_privacy
 from fixctl.core.publish import blocking_unaccepted_items
@@ -44,10 +45,10 @@ def _extract_github_issue_num(issue_ref: str, ticket: str) -> str:
     return ""
 
 
-def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, Any]:
+def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig, *, state: TicketState | None = None, decision: Decision | None = None) -> dict[str, Any]:
     """Render deterministic `render/pr_body.md`, `render/issue_comment.md`, and `render/manifest.json`."""
-    state = store.read()
-    report = compute_label(store, state, cfg)
+    state = state or live_state(store)
+    report = compute_label(store, state, cfg, decision=decision)
     diag = store.read_json("diagnosis.json")
     risk = store.read_json("risk.json")
     related = store.read_json("related.json")
@@ -78,7 +79,7 @@ def render_ticket_outputs(store: TicketStore, cfg: FixctlConfig) -> dict[str, An
         rev = state.active_revision
         lines.extend(
             [
-                f"> **Incremental Revision `{rev.get('id')}`** (`track={rev.get('effective_track')}`, "
+                f"> **Incremental Revision `{rev.get('id')}`** ("
                 f"source=`{rev.get('source')}`): {rev.get('summary', '')}",
                 "",
             ]
