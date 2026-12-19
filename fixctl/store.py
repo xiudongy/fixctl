@@ -55,14 +55,19 @@ def sha(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def digest(path: Path) -> str:
+def snapshot(path: Path) -> tuple[str, frozenset[str]]:
+    """Return the digest and file names from the same directory scan."""
     hashes = {}
     require(path.is_dir() and not path.is_symlink(), f"Missing or unsafe {path.name}")
     for p in sorted(path.rglob("*")):
         require(not p.is_symlink(), "Evidence cannot contain symlinks")
         if not p.is_dir():
             hashes[str(p.relative_to(path))] = sha(p)
-    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest(), frozenset(hashes)
+
+
+def digest(path: Path) -> str:
+    return snapshot(path)[0]
 
 
 def number(ref: str) -> str:
@@ -259,6 +264,10 @@ class Ticket:
             backup.mkdir()
             for name in ("issue", "review", "evidence"):
                 path = self.path / f"{name}.json"
+                if name == "review" and review.get("head") == head and review.get("request"):
+                    # Refresh discards supplements. Keep the original pinned question, never an approval.
+                    write(backup / path.name, review)
+                    continue
                 if path.is_file():
                     path.rename(backup / path.name)
                 (self.private / name).unlink(missing_ok=True)

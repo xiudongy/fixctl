@@ -74,6 +74,10 @@ The base still runs first. The fix probe and each distinct test command get sepa
 
 After a failure, inspect `fixctl next 468 --failed`, resolve the problem and retry `fixctl verify 468`. Successful jobs in `partial` cannot authorize review. Reuse requires matching commit, ticket, frozen probe, config and intact job directory digests. The final `fix.tests` array follows command order. Inspect each referenced run as well as the probe. A changed log invalidates the proof and requires review again. Use `verify --rerun` to discard all reuse. The operator maintains the environment ID, including images, dependencies and fixtures. Update it and refresh when those inputs change.
 
+The controller determines the test list once from the pinned configuration and the file names included in the probe digest. Each isolated test must execute its assigned command and retain its indexed log. On upgrade, run `verify` again for isolated receipts without `test_count`. The controller rechecks the command count and individual logs, reruns missing checks and requires review of the updated digest.
+
+Malformed probe output fails verification while successful independent test receipts remain available for retry. Ctrl-C cancels queued checks and stops active check process groups. The CLI exits with status 130 after worker cleanup. Retry with `verify` after inspecting any external fixtures. Interrupted runs earn no new credit.
+
 ## When to refresh
 
 Preview and publication both compare the current Issue with the pinned copy. Title padding, CRLF vs LF and outer empty lines in the body are ignored. Changes to the number, URL, wording or body indentation require inspection.
@@ -110,6 +114,8 @@ This keeps `task=review` with an empty verdict. Main gathers the focused observa
 ```
 
 Run `fixctl verify 468 --supplement /path/to/answer.json`. The controller snapshots the response in `evidence.json`, changes its digest and requires a fresh verdict. Return to the reviewer with the new digest, or add `--review` to invoke the external process immediately. If that process fails after submission, retry `verify 468 --review` alone. Supplementary text cannot satisfy required ACs, change the probe or replace measured tests and captures. The independent reviewer checks the source and rejects unresolved material gaps. Confirmed rejections still require a new commit. Rebuilding the proof discards supplements.
+
+An outstanding question follows its commit across both `verify --rerun` and `start --refresh`. After refreshing the same HEAD, collect fresh proof, then answer using the new evidence digest. Refresh discards earlier answers and approvals. A different HEAD gets its own verification and review.
 
 ## Local views and measurements
 
