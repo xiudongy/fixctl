@@ -143,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
             return hook()
         print(json.dumps(dispatch(build_parser().parse_args(argv)), ensure_ascii=False))
         return 0
+    except KeyboardInterrupt:
+        print("fixctl: interrupted", file=sys.stderr)
+        return 130
     except (ValueError, TypeError, AttributeError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"fixctl: {exc}", file=sys.stderr)
         return 1

@@ -10,13 +10,14 @@ import signal
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
-from threading import Timer
+from threading import Event, Timer
 from uuid import uuid4
 
 from fixctl.metrics import record
-from fixctl.store import Record, Ticket, digest, git, read, require, settings, sha
+from fixctl.store import Record, Ticket, digest, git, read, require, settings, sha, snapshot
 
 LEVEL = {"unit": 1, "job": 1, "integration": 2, "api": 2, "ui": 3, "e2e": 3}
 
@@ -64,10 +65,15 @@ def check_row(ac: Record, row: Record, side: str, folder: Path) -> None:
     require(row.get("status") == expected, f"{key} on {side} expected {expected}")
     level = row.get("level", "unit")
     required = ac.get("required_level") or ac.get("level", "unit")
-    require(LEVEL.get(level, 0) >= LEVEL[required], f"{key} needs {required} proof")
+    require(
+        isinstance(level, str) and LEVEL.get(level, 0) >= LEVEL[required], f"{key} needs {required} proof"
+    )
     require(not ac.get("scenario") or row.get("scenario") == ac["scenario"], f"{key} wrong scenario")
+    controls = row.get("controls", {})
     for control in ac.get("controls", []):
-        require(row.get("controls", {}).get(control) is True, f"{key} missing control {control}")
+        require(
+            isinstance(controls, dict) and controls.get(control) is True, f"{key} missing control {control}"
+        )
     if LEVEL[level] < 3:
         return
     ui = row.get("ui", {})
@@ -80,11 +86,12 @@ def check_row(ac: Record, row: Record, side: str, folder: Path) -> None:
         "Incomplete UI interaction",
     )
     require(ui["role"] == ac.get("role", ui["role"]), "Wrong UI role")
-    require(re.fullmatch(r"/(?!/)[^?#\s]*", ui.get("page", "")), "Missing or unsanitized UI page")
+    page = ui.get("page")
+    require(isinstance(page, str) and re.fullmatch(r"/(?!/)[^?#\s]*", page), "Missing or unsanitized UI page")
     if ac.get("submission") or ui.get("submission"):
         require(ui.get("network") is True and ui.get("persisted") is True, "Submission was not confirmed")
     name = ui.get("capture", "")
-    require(re.fullmatch(r"[\w-]+\.png", name), "Invalid capture name")
+    require(isinstance(name, str) and re.fullmatch(r"[\w-]+\.png", name), "Invalid capture name")
     path = folder / name
     image_hash = sha(path)
     require(ui.get("sha256", image_hash) == image_hash, "Wrong capture digest")
@@ -104,7 +111,9 @@ def observations(
         row = json.loads(line)
         require(isinstance(row, dict), "Expected observation object")
         key = row.get("ac")
-        require(key in acs and key not in statuses, "Unexpected or duplicate observation")
+        require(
+            isinstance(key, str) and key in acs and key not in statuses, "Unexpected or duplicate observation"
+        )
         check_row(acs[key], row, side, folder)
         statuses[key] = row["status"]
         if captures is not None and row.get("level") in ("ui", "e2e"):
@@ -116,7 +125,11 @@ def observations(
     return statuses
 
 
-def execute(argv: list[str], cwd: Path, env: dict[str, str], timeout: int, log: Path) -> int:
+def execute(
+    argv: list[str], cwd: Path, env: dict[str, str], timeout: int, log: Path, cancel: Event | None = None
+) -> int:
+    if cancel and cancel.is_set():
+        raise CancelledError
     with (
         log.open("xb") as output,
         subprocess.Popen(
@@ -131,6 +144,10 @@ def execute(argv: list[str], cwd: Path, env: dict[str, str], timeout: int, log: 
         alarm = Timer(timeout, stop_group)
         alarm.start()
         try:
+            # SIGINT reaches the controller, not the worker's separate process group.
+            while cancel and proc.poll() is None:
+                if cancel.wait(0.05):
+                    raise CancelledError
             code = proc.wait()
             if code == -signal.SIGKILL:
                 raise subprocess.TimeoutExpired(argv, timeout)
@@ -141,36 +158,46 @@ def execute(argv: list[str], cwd: Path, env: dict[str, str], timeout: int, log: 
             stop_group()
 
 
-def checks(cfg: Record, repro: Path) -> list[tuple[str, str]]:
+type Command = tuple[int, str, str]
+
+
+@dataclass(frozen=True)
+class Check:
+    probe: bool
+    tests: tuple[Command, ...] = ()
+    cancel: Event | None = None
+
+
+def checks(cfg: Record, files: frozenset[str]) -> tuple[Command, ...]:
     commands = [(p.get("path", "."), p["test_cmd"]) for p in cfg.get("packages", []) if p.get("test_cmd")]
     if cfg.get("test_command"):
         commands.append((".", cfg["test_command"]))
-    if (repro / "tests.sh").is_file():
+    if "tests.sh" in files:
         commands.append((".", 'bash "$FIXCTL_REPRO/tests.sh"'))
     require(commands, "Set test_command or supply artifacts/repro/tests.sh")
-    return list(dict.fromkeys(commands))
+    return tuple((i, rel, cmd) for i, (rel, cmd) in enumerate(dict.fromkeys(commands)))
 
 
-def measure(t: Ticket, commit: str, side: str, cfg: Record, job: Record, index: int | None = None) -> Record:
-    """Run a shared checkout (None), an isolated probe (-1), or a single test (>=0)."""
+def measure(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check: Check) -> Record:
+    """Run exactly the probe and commands assigned to this checkout."""
+    if check.cancel and check.cancel.is_set():
+        raise CancelledError
     started = time.monotonic()
     job.update(side=side, phase="inputs", ok=False)
     try:
-        result = run_check(t, commit, side, cfg, job, index)
+        result = run_check(t, commit, side, cfg, job, check)
         job["ok"] = True
     finally:
         job["seconds"] = round(time.monotonic() - started, 3)
     return dict(result, seconds=job["seconds"])
 
 
-def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, index: int | None) -> Record:
+def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check: Check) -> Record:
     repro = t.artifacts / "repro"
-    acs = criteria(repro)
-    commands = checks(cfg, repro)
+    acs = criteria(repro) if check.probe else {}
     folder = t.artifacts / uuid4().hex
     folder.mkdir()
     job.update(run=folder.name, phase="checkout")
-    probe = index is None or index == -1
     statuses: Record = {}
     captures: Record = {}
     timeout = int(cfg.get("verifier", {}).get("timeout_seconds", 300))
@@ -191,7 +218,7 @@ def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, index
         log = folder / f"{phase}.log"
         job.update(phase=phase, log=str(log.relative_to(t.path)), exit=None)
         try:
-            job["exit"] = execute(argv, cwd, env, timeout, log)
+            job["exit"] = execute(argv, cwd, env, timeout, log, check.cancel)
         except subprocess.TimeoutExpired:
             job["timeout"] = True
             raise
@@ -208,22 +235,18 @@ def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, index
                     "Setup failed",
                 )
                 require(not git(checkout, "status", "--porcelain"), "Setup changed the checkout")
-            if probe:
+            if check.probe:
                 code = invoke("probe", ["bash", str(repro / "run.sh")], checkout)
                 require(code == (1 if side == "base" else 0), f"Unexpected {side} exit {code}, see {folder}")
                 statuses = observations(folder, acs, side, captures)
-            if side == "fix":
-                for i, (rel, cmd) in enumerate(commands):
-                    if index is not None and i != index:
-                        continue
-                    cwd = (checkout / rel).resolve()
-                    require(
-                        cwd.is_relative_to(checkout.resolve()), "Project tests must run within the checkout"
-                    )
-                    require(
-                        invoke(f"tests-{i}", ["bash", "-c", cmd], cwd) == 0,
-                        f"Project tests failed in {rel}, see {folder}",
-                    )
+            for i, rel, cmd in check.tests:
+                cwd = (checkout / rel).resolve()
+                require(cwd.is_relative_to(checkout.resolve()), "Project tests must run within the checkout")
+                require(
+                    invoke(f"tests-{i}", ["bash", "-c", cmd], cwd) == 0,
+                    f"Project tests failed in {rel}, see {folder}",
+                )
+                require((folder / f"tests-{i}.log").is_file(), f"Missing test log for {rel}")
             require(
                 git(checkout, "status", "--branch", "--porcelain=v2").splitlines()
                 == [f"# branch.oid {commit}", "# branch.head (detached)"],
@@ -231,7 +254,8 @@ def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, index
             )
             checked: Record = {}
             require(
-                not probe or (observations(folder, acs, side, checked) == statuses and checked == captures),
+                not check.probe
+                or (observations(folder, acs, side, checked) == statuses and checked == captures),
                 "Observations changed during tests",
             )
         finally:
@@ -245,27 +269,35 @@ def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, index
     )
 
 
-def valid(t: Ticket, side: Record, commit: str) -> bool:
+def valid(t: Ticket, side: Record, commit: str, *, test: int | None = None) -> bool:
     if side.get("commit") != commit or not re.fullmatch("[a-f0-9]{32}", side.get("run", "")):
         return False
     path = t.artifacts / side["run"]
-    return (
-        path.is_dir()
-        and digest(path) == side["digest"]
-        and all(valid(t, test, commit) for test in side.get("tests", []))
+    if not path.is_dir() or digest(path) != side["digest"]:
+        return False
+    if test is not None:
+        return (path / f"tests-{test}.log").is_file()
+    if "tests" not in side:
+        return True
+    tests = side["tests"]
+    return side.get("test_count") == len(tests) and all(
+        valid(t, part, commit, test=i) for i, part in enumerate(tests)
     )
 
 
-def unchanged(t: Ticket, issue: Record, proof: Record) -> None:
+def unchanged(t: Ticket, issue: Record, proof: Record) -> frozenset[str]:
     require(
         sha(t.root / ".fixctl.toml") == issue["config"],
         "Configuration changed. Inspect and restart with start --refresh",
     )
     if proof:
+        oracle, files = snapshot(t.artifacts / "repro")
         require(
-            proof["issue"] == issue["run"] and proof["oracle"] == digest(t.artifacts / "repro"),
+            proof["issue"] == issue["run"] and proof["oracle"] == oracle,
             "Frozen oracle changed. Restore it or start --refresh",
         )
+        return files
+    return frozenset()
 
 
 def subjects(result: Record):
@@ -275,14 +307,18 @@ def subjects(result: Record):
 def verify(t: Ticket, rerun: bool = False) -> None:
     issue = t.load("issue")
     proof = t.load("evidence")
-    unchanged(t, issue, proof)
+    files = unchanged(t, issue, proof)
     head = t.check_head(issue["base"])
     cfg = settings(t.root)
     jobs: list[Record] = []
     started = time.monotonic()
     ok = False
     try:
-        collect(t, issue, proof, head, cfg, rerun, jobs)
+        if not proof:
+            oracle, files = snapshot(t.artifacts / "repro")
+            require("run.sh" in files, "Missing artifacts/repro/run.sh")
+            proof = dict(issue=issue["run"], oracle=oracle)
+        collect(t, issue, proof, head, cfg, rerun, jobs, checks(cfg, files))
         ok = True
     finally:
         record(
@@ -296,30 +332,38 @@ def verify(t: Ticket, rerun: bool = False) -> None:
         )
 
 
-def isolated_fix(t: Ticket, head: str, cfg: Record, prior: Record, jobs: list[Record]) -> Record:
-    count = len(checks(cfg, t.artifacts / "repro"))
+def isolated_fix(
+    t: Ticket, head: str, cfg: Record, prior: Record, jobs: list[Record], commands: tuple[Command, ...]
+) -> Record:
+    cancel = Event()
+    plan = [Check(True, cancel=cancel), *(Check(False, (cmd,), cancel) for cmd in commands)]
     parts = [prior, *prior.get("tests", [])]
-    if len(parts) != count + 1:
-        parts = [{} for _ in range(count + 1)]
+    if len(parts) != len(plan):
+        parts = [{} for _ in plan]
     # Validate each receipt independently, including the probe when only a test log changed.
-    parts[0] = {k: v for k, v in parts[0].items() if k != "tests"}
-    missing = [i for i, part in enumerate(parts) if not valid(t, part, head)]
-    for i in missing:
-        parts[i] = {}
+    parts[0] = {k: v for k, v in parts[0].items() if k not in ("tests", "test_count")}
     workers = cfg["verifier"].get("workers", 1)
+    errors = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {}
-        for i in missing:
-            job: Record = {}
-            jobs.append(job)
-            futures[i] = pool.submit(measure, t, head, "fix", cfg, job, i - 1)
-        errors = []
-        for i, future in futures.items():
-            try:
-                parts[i] = future.result()
-            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-                errors.append(exc)
-    result = dict(parts[0], tests=parts[1:])
+        try:
+            for i, check in enumerate(plan):
+                if valid(t, parts[i], head, test=None if check.probe else i - 1):
+                    continue
+                parts[i] = {}
+                job: Record = {}
+                jobs.append(job)
+                futures[i] = pool.submit(measure, t, head, "fix", cfg, job, check)
+            for i, future in futures.items():
+                try:
+                    parts[i] = future.result()
+                except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                    errors.append(exc)
+        except BaseException:
+            cancel.set()
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+    result = dict(parts[0], tests=parts[1:], test_count=len(commands))
     if errors:
         # A partial set never counts as GREEN. Persist only after checking all inputs.
         issue = t.load("issue")
@@ -333,11 +377,15 @@ def isolated_fix(t: Ticket, head: str, cfg: Record, prior: Record, jobs: list[Re
 
 
 def collect(
-    t: Ticket, issue: Record, proof: Record, head: str, cfg: Record, rerun: bool, jobs: list[Record]
+    t: Ticket,
+    issue: Record,
+    proof: Record,
+    head: str,
+    cfg: Record,
+    rerun: bool,
+    jobs: list[Record],
+    commands: tuple[Command, ...],
 ) -> None:
-    if not proof:
-        require((t.artifacts / "repro/run.sh").is_file(), "Missing artifacts/repro/run.sh")
-        proof = dict(issue=issue["run"], oracle=digest(t.artifacts / "repro"))
     for side, commit in (("base", issue["base"]), ("fix", head)):
         if side == "fix" and head == issue["base"]:
             break
@@ -351,10 +399,11 @@ def collect(
         if side == "fix" or t.load("evidence"):
             t.pin("evidence", proof)
         if side == "fix" and cfg.get("verifier", {}).get("isolated_checks"):
-            proof[side] = isolated_fix(t, head, cfg, {} if rerun else prior, jobs)
+            proof[side] = isolated_fix(t, head, cfg, {} if rerun else prior, jobs, commands)
         else:
             jobs.append({})
-            proof[side] = measure(t, commit, side, cfg, jobs[-1])
+            check = Check(True, commands if side == "fix" else ())
+            proof[side] = measure(t, commit, side, cfg, jobs[-1], check)
         if side == "fix":
             require(
                 subjects(proof["base"]) == subjects(proof["fix"]),
