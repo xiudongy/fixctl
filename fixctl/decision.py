@@ -8,6 +8,7 @@ import shlex
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from fixctl.metrics import record
 from fixctl.proof import unchanged, valid
 from fixctl.store import Record, Ticket, read, require, run, sha, write
 
@@ -92,20 +93,53 @@ def observe(t: Ticket) -> Record:
         result["screenshots"] = published.get("screenshots", False)
     if verdict == "changes_requested":
         result["findings"] = review["findings"]
+    if action == "review" and review.get("head") == head and review.get("request"):
+        answers = proof.get("supplements", [])
+        if not answers or answers[-1]["request_digest"] != sha(t.path / "review.json"):
+            result["needs_evidence"] = review["summary"]
     return result
+
+
+def supplement(t: Ticket, path: Path) -> None:
+    """Bind a diagnostic observation to one open request. Never grant AC credit."""
+    now = observe(t)
+    require("needs_evidence" in now, "No evidence requested for current proof")
+    require(path.is_file() and path.stat().st_size <= 16384, "Supply a JSON file up to 16 KiB")
+    answer = read(path)
+    require(
+        set(answer) == {"head", "evidence", "observation"}
+        and answer["head"] == now["head"]
+        and answer["evidence"] == now["evidence"]
+        and isinstance(answer["observation"], str)
+        and answer["observation"].strip(),
+        "Supply current head, evidence and a nonempty observation",
+    )
+    proof = t.load("evidence")
+    proof.setdefault("supplements", []).append(
+        dict(**answer, request=now["needs_evidence"], request_digest=sha(t.path / "review.json"))
+    )
+    t.pin("evidence", proof)
 
 
 def submit_review(t: Ticket, data: Record, actor: str) -> None:
     now = observe(t)
     require(now["task"] == "review", "Review requires current proof with no outstanding rejection")
     require(data.get("head") == now["head"] and data.get("evidence") == now["evidence"], "Stale review")
-    findings = data.get("findings")
-    verdict = data.get("verdict")
-    require(
-        isinstance(findings, list)
-        and ((verdict == "approve" and not findings) or (verdict == "changes_requested" and findings)),
-        "Approve without findings or request changes with findings",
-    )
+    verdict = data.get("verdict", "")
+    findings = data.get("findings", [])
+    if "needs_evidence" in now:
+        require(verdict == "changes_requested", "Supply the requested evidence before approval")
+    if "request" in data:
+        require(
+            data["request"] == "needs_evidence" and set(data) == {"head", "evidence", "summary", "request"},
+            "Request evidence separately from a verdict",
+        )
+    else:
+        require(
+            isinstance(data.get("findings"), list)
+            and ((verdict == "approve" and not findings) or (verdict == "changes_requested" and findings)),
+            "Approve without findings or request changes with findings",
+        )
     require(isinstance(data.get("summary"), str) and data["summary"].strip(), "Explain the review")
     fixer = t.private / "fixer"
     if fixer.exists():
@@ -119,7 +153,7 @@ def submit_review(t: Ticket, data: Record, actor: str) -> None:
     visuals = data.get("visuals", {}) if verdict == "approve" else {}
     require(
         isinstance(visuals, dict)
-        and visuals.keys() == now.get("comparisons", {}).keys()
+        and (verdict != "approve" or visuals.keys() == now.get("comparisons", {}).keys())
         and all(v in ("private", "share") for v in visuals.values()),
         "Review both images and mark each UI AC private or share in visuals",
     )
@@ -132,8 +166,11 @@ def submit_review(t: Ticket, data: Record, actor: str) -> None:
         findings=findings,
         summary=data["summary"],
     )
+    if "request" in data:
+        review["request"] = data["request"]
     write(t.artifacts / f"review-{now['evidence']}.json", review)
     t.pin("review", review)
+    record(t, verdict or "needs_evidence", head=now["head"])
 
 
 def external_review(t: Ticket) -> None:
@@ -141,6 +178,7 @@ def external_review(t: Ticket) -> None:
     if request["task"] in ("done", "publish"):
         return
     require(request["task"] == "review", "No independent review due")
+    require("needs_evidence" not in request, "Supply the requested evidence before review")
     issue = t.load("issue")
     require(not issue["seals"], "Use named host agents for sealed review")
     program = t.reviewer()

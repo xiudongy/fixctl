@@ -10,10 +10,12 @@ import signal
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Timer
 from uuid import uuid4
 
+from fixctl.metrics import record
 from fixctl.store import Record, Ticket, digest, git, read, require, settings, sha
 
 LEVEL = {"unit": 1, "job": 1, "integration": 2, "api": 2, "ui": 3, "e2e": 3}
@@ -149,13 +151,28 @@ def checks(cfg: Record, repro: Path) -> list[tuple[str, str]]:
     return list(dict.fromkeys(commands))
 
 
-def measure(t: Ticket, commit: str, side: str, cfg: Record) -> Record:
+def measure(t: Ticket, commit: str, side: str, cfg: Record, job: Record, index: int | None = None) -> Record:
+    """Run a shared checkout (None), an isolated probe (-1), or a single test (>=0)."""
     started = time.monotonic()
+    job.update(side=side, phase="inputs", ok=False)
+    try:
+        result = run_check(t, commit, side, cfg, job, index)
+        job["ok"] = True
+    finally:
+        job["seconds"] = round(time.monotonic() - started, 3)
+    return dict(result, seconds=job["seconds"])
+
+
+def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, index: int | None) -> Record:
     repro = t.artifacts / "repro"
     acs = criteria(repro)
     commands = checks(cfg, repro)
     folder = t.artifacts / uuid4().hex
     folder.mkdir()
+    job.update(run=folder.name, phase="checkout")
+    probe = index is None or index == -1
+    statuses: Record = {}
+    captures: Record = {}
     timeout = int(cfg.get("verifier", {}).get("timeout_seconds", 300))
     require(timeout > 0, "Expected a positive verification timeout")
     env = dict(
@@ -165,32 +182,46 @@ def measure(t: Ticket, commit: str, side: str, cfg: Record) -> Record:
         FIXCTL_REPRO=str(repro),
         PYTHONDONTWRITEBYTECODE="1",
         FIXCTL_SIDE=side,
+        FIXCTL_RUN_ID=folder.name,
         FIXCTL_CAPTURE_DIR=str(folder),
         FIXCTL_AC_LOG=str(folder / "ac.jsonl"),
     )
+
+    def invoke(phase: str, argv: list[str], cwd: Path) -> int:
+        log = folder / f"{phase}.log"
+        job.update(phase=phase, log=str(log.relative_to(t.path)), exit=None)
+        try:
+            job["exit"] = execute(argv, cwd, env, timeout, log)
+        except subprocess.TimeoutExpired:
+            job["timeout"] = True
+            raise
+        return job["exit"]
+
     with tempfile.TemporaryDirectory() as tmp:
-        checkout = Path(tmp) / "checkout"
+        checkout = Path(tmp) / folder.name
         git(t.root, "worktree", "add", "--detach", str(checkout), commit)
         try:
             setup = cfg.get("project", {}).get("worktree_setup_cmd")
             if setup:
                 require(
-                    execute(["bash", "-c", setup], checkout, env, timeout, folder / "setup.log") == 0,
+                    invoke("setup", ["bash", "-c", setup], checkout) == 0,
                     "Setup failed",
                 )
                 require(not git(checkout, "status", "--porcelain"), "Setup changed the checkout")
-            code = execute(["bash", str(repro / "run.sh")], checkout, env, timeout, folder / "probe.log")
-            require(code == (1 if side == "base" else 0), f"Unexpected {side} exit {code}, see {folder}")
-            captures: Record = {}
-            statuses = observations(folder, acs, side, captures)
+            if probe:
+                code = invoke("probe", ["bash", str(repro / "run.sh")], checkout)
+                require(code == (1 if side == "base" else 0), f"Unexpected {side} exit {code}, see {folder}")
+                statuses = observations(folder, acs, side, captures)
             if side == "fix":
                 for i, (rel, cmd) in enumerate(commands):
+                    if index is not None and i != index:
+                        continue
                     cwd = (checkout / rel).resolve()
                     require(
                         cwd.is_relative_to(checkout.resolve()), "Project tests must run within the checkout"
                     )
                     require(
-                        execute(["bash", "-c", cmd], cwd, env, timeout, folder / f"tests-{i}.log") == 0,
+                        invoke(f"tests-{i}", ["bash", "-c", cmd], cwd) == 0,
                         f"Project tests failed in {rel}, see {folder}",
                     )
             require(
@@ -200,7 +231,7 @@ def measure(t: Ticket, commit: str, side: str, cfg: Record) -> Record:
             )
             checked: Record = {}
             require(
-                observations(folder, acs, side, checked) == statuses and checked == captures,
+                not probe or (observations(folder, acs, side, checked) == statuses and checked == captures),
                 "Observations changed during tests",
             )
         finally:
@@ -211,7 +242,6 @@ def measure(t: Ticket, commit: str, side: str, cfg: Record) -> Record:
         digest=digest(folder),
         acs=statuses,
         captures=captures,
-        seconds=round(time.monotonic() - started, 3),
     )
 
 
@@ -219,7 +249,11 @@ def valid(t: Ticket, side: Record, commit: str) -> bool:
     if side.get("commit") != commit or not re.fullmatch("[a-f0-9]{32}", side.get("run", "")):
         return False
     path = t.artifacts / side["run"]
-    return path.is_dir() and digest(path) == side["digest"]
+    return (
+        path.is_dir()
+        and digest(path) == side["digest"]
+        and all(valid(t, test, commit) for test in side.get("tests", []))
+    )
 
 
 def unchanged(t: Ticket, issue: Record, proof: Record) -> None:
@@ -244,6 +278,63 @@ def verify(t: Ticket, rerun: bool = False) -> None:
     unchanged(t, issue, proof)
     head = t.check_head(issue["base"])
     cfg = settings(t.root)
+    jobs: list[Record] = []
+    started = time.monotonic()
+    ok = False
+    try:
+        collect(t, issue, proof, head, cfg, rerun, jobs)
+        ok = True
+    finally:
+        record(
+            t,
+            "verify",
+            run=issue["run"],
+            head=head,
+            ok=ok,
+            jobs=jobs,
+            seconds=round(time.monotonic() - started, 3),
+        )
+
+
+def isolated_fix(t: Ticket, head: str, cfg: Record, prior: Record, jobs: list[Record]) -> Record:
+    count = len(checks(cfg, t.artifacts / "repro"))
+    parts = [prior, *prior.get("tests", [])]
+    if len(parts) != count + 1:
+        parts = [{} for _ in range(count + 1)]
+    # Validate each receipt independently, including the probe when only a test log changed.
+    parts[0] = {k: v for k, v in parts[0].items() if k != "tests"}
+    missing = [i for i, part in enumerate(parts) if not valid(t, part, head)]
+    for i in missing:
+        parts[i] = {}
+    workers = cfg["verifier"].get("workers", 1)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {}
+        for i in missing:
+            job: Record = {}
+            jobs.append(job)
+            futures[i] = pool.submit(measure, t, head, "fix", cfg, job, i - 1)
+        errors = []
+        for i, future in futures.items():
+            try:
+                parts[i] = future.result()
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                errors.append(exc)
+    result = dict(parts[0], tests=parts[1:])
+    if errors:
+        # A partial set never counts as GREEN. Persist only after checking all inputs.
+        issue = t.load("issue")
+        proof = t.load("evidence")
+        unchanged(t, issue, proof)
+        require(t.head == head, "Commit changed during verification")
+        t.pin("evidence", dict(proof, partial=result))
+        raise errors[0]
+    require(valid(t, result, head), "Verification artifacts changed")
+    return result
+
+
+def collect(
+    t: Ticket, issue: Record, proof: Record, head: str, cfg: Record, rerun: bool, jobs: list[Record]
+) -> None:
     if not proof:
         require((t.artifacts / "repro/run.sh").is_file(), "Missing artifacts/repro/run.sh")
         proof = dict(issue=issue["run"], oracle=digest(t.artifacts / "repro"))
@@ -253,11 +344,17 @@ def verify(t: Ticket, rerun: bool = False) -> None:
         if not rerun and valid(t, proof.get(side, {}), commit):
             continue
         # Invalidate first so a failed rerun cannot leave earlier approval spendable.
+        proof.pop("supplements", None)
+        prior = proof.pop("partial", None) or proof.get("fix", {})
         proof.pop("fix", None)
         proof.pop(side, None)
         if side == "fix" or t.load("evidence"):
             t.pin("evidence", proof)
-        proof[side] = measure(t, commit, side, cfg)
+        if side == "fix" and cfg.get("verifier", {}).get("isolated_checks"):
+            proof[side] = isolated_fix(t, head, cfg, {} if rerun else prior, jobs)
+        else:
+            jobs.append({})
+            proof[side] = measure(t, commit, side, cfg, jobs[-1])
         if side == "fix":
             require(
                 subjects(proof["base"]) == subjects(proof["fix"]),

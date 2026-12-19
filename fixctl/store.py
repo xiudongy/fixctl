@@ -104,6 +104,17 @@ def settings(root: Path) -> Record:
     require(file.is_file() and not file.is_symlink(), "Run fixctl init first")
     cfg = tomllib.loads(file.read_text())
     require(cfg.get("version") in (1, 2), "Unsupported .fixctl.toml")
+    verifier = cfg.get("verifier", {})
+    isolated = verifier.get("isolated_checks", False)
+    workers = verifier.get("workers", 1)
+    environment = verifier.get("environment_id")
+    require(type(isolated) is bool, "Expected a boolean verifier.isolated_checks")
+    require(type(workers) is int and workers in (1, 2), "Set verifier.workers to 1 or 2")
+    require(isolated or workers == 1, "Parallel checks require verifier.isolated_checks")
+    require(
+        not isolated or (isinstance(environment, str) and environment.strip()),
+        "Set verifier.environment_id before reusing isolated checks",
+    )
     require(
         cfg.get("verifier", {}).get("mode", "worktree") == "worktree",
         "Move ephemeral setup and cleanup into the probe first",

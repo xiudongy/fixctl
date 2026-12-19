@@ -7,6 +7,7 @@ import re
 
 from fixctl.core.privacy import load_local_secrets, scan_privacy
 from fixctl.decision import observe
+from fixctl.metrics import record
 from fixctl.screenshots import comparison_table
 from fixctl.store import Record, Ticket, check_user, git, origin, read, require, run, settings, sha, write
 
@@ -173,4 +174,5 @@ def publish(t: Ticket, dry: bool, screenshots: bool = False) -> Record:
     )
     write(t.artifacts / "published.json", receipt)
     write(t.private / "published", receipt)
+    record(t, "published", head=now["head"], offline=issue["offline"])
     return dict(now, task="done", published=True, url=url, screenshots=screenshots)

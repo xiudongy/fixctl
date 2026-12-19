@@ -6,9 +6,11 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from fixctl.decision import external_review, observe
+from fixctl.decision import external_review, observe, supplement
+from fixctl.metrics import failures, record, report
 from fixctl.proof import verify
 from fixctl.publish import publish
 from fixctl.runtime import RUNTIMES, hook, install
@@ -28,7 +30,9 @@ def build_parser() -> argparse.ArgumentParser:
     check = commands.add_parser(
         "verify", help="Run the frozen probe, project checks and optional independent reviewer"
     )
-    check.add_argument("--rerun", action="store_true")
+    mode = check.add_mutually_exclusive_group()
+    mode.add_argument("--rerun", action="store_true")
+    mode.add_argument("--supplement", type=Path, metavar="FILE", help="Answer an open evidence request")
     check.add_argument(
         "--review", action="store_true", help="Call the project's independent reviewer process"
     )
@@ -39,14 +43,46 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include explicitly reviewed Before/After pairs in the draft",
     )
-    for cmd in (
-        start,
-        commands.add_parser("next", help="Inspect current evidence without changing the ticket"),
-        check,
-        send,
-    ):
+    view = commands.add_parser("next", help="Inspect current evidence without changing the ticket")
+    view.add_argument("--role", choices=("main", "investigator", "fixer", "reviewer"))
+    view.add_argument("--failed", action="store_true", help="Locate failures in the current attempt")
+    view.add_argument("--perf", action="store_true", help="Show local timing, reviews and usage")
+    view.add_argument("--timeline", action="store_true", help="Include recorded events and job timings")
+    for cmd in (start, view, check, send):
         cmd.add_argument("issue", help="123, GH-123 or a GitHub issue URL")
     return parser
+
+
+def view_ticket(t: Ticket, args: argparse.Namespace) -> Record:
+    now = observe(t)
+    role = args.role
+    if role:
+        red = now["red"]
+        pending = "needs_evidence" in now
+        rejected = now["verdict"] == "changes_requested"
+        require(
+            role != "reviewer" or not (args.failed or args.perf or args.timeline),
+            "Reviewer starts from requirements alone",
+        )
+        now = {k: now[k] for k in ("ticket", "task", "directory", "worktree", "base", "head", "evidence")}
+        now.update(role=role, issue="issue.json")
+        if role == "reviewer":
+            now["order"] = ["issue.json", "base..head", "evidence.json"]
+        else:
+            if role in ("investigator", "fixer"):
+                now["probe"] = "artifacts/repro"
+                if red:
+                    proof = t.load("evidence")
+                    now["base_log"] = f"artifacts/{proof['base']['run']}/probe.log"
+            if rejected:
+                now["findings_file"] = "review.json"
+            if pending:
+                now["request_file"] = "review.json"
+    if args.failed:
+        now["failures"] = failures(t, now["head"])
+    if args.perf or args.timeline:
+        now["perf"] = report(t, args.timeline)
+    return now
 
 
 def dispatch(args: argparse.Namespace) -> Record:
@@ -78,11 +114,21 @@ def dispatch(args: argparse.Namespace) -> Record:
             require(
                 args.issue.split("#")[0].lower() == t.load("issue").get("url", "").lower(), "Wrong issue URL"
             )
+        if args.action == "next":
+            return view_ticket(t, args)
         if args.action == "start":
+            opened = time.time()
+            existing = t.load("issue")
             t.start(args.issue, args.offline, args.title, args.refresh)
+            if not existing or args.refresh:
+                record(t, "refresh" if existing else "start", opened=opened)
         elif args.action == "verify":
             require(t.load("issue"), "Run start first")
-            verify(t, args.rerun)
+            if args.supplement:
+                supplement(t, args.supplement)
+                record(t, "supplement")
+            else:
+                verify(t, args.rerun)
             if args.review:
                 external_review(t)
         elif args.action == "publish":

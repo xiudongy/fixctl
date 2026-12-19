@@ -41,6 +41,25 @@ fixctl publish 468 --screenshots            # 获得图片分享授权后执行
 
 只有标为 `share` 的图片会进入 PR。截图不写入 Git。离线工单只能预览。程序会检查图片完整性与元数据，画面中的敏感信息由 Reviewer 人工或视觉审查。
 
+## 缩短返工
+
+Reviewer 在同一会话中先读需求，写下预期行为和一个反例，再读完整 diff，最后核对原始证据。缺少关键观测时，`next` 保持 `review` 并返回 `needs_evidence`。用 `fixctl verify 468 --supplement FILE` 提交[补证 JSON](docs/TECH-DESIGN.md#focused-evidence-requests)，同一 HEAD 无需额外 commit。补证会改变 evidence digest，仍需独立审批。已确认的代码问题继续走 `changes_requested`。
+
+| 场景 | 命令 |
+| --- | --- |
+| 恢复角色上下文 | `fixctl next 468 --role fixer`，另支持 `main`、`investigator` 和 `reviewer` |
+| 定位当前验证失败的日志 | `fixctl next 468 --failed` |
+| 查看首次交付耗时、返工次数和可选 Token 统计 | `fixctl next 468 --perf`，用 `--timeline` 展开事件 |
+
+默认按顺序验证。仅当 probe 和各项测试能分别在干净 checkout 中运行，且服务、数据和端口均隔离时，在 `.fixctl.toml` 中启用[独立重试](docs/TECH-DESIGN.md#isolated-checks)。环境、依赖或 fixture 变化时更新 `environment_id` 并执行 `start --refresh`。临时需要全量重跑可用 `verify --rerun`。
+
+```toml
+[verifier]
+isolated_checks = true
+environment_id = "fixture-v1"
+workers = 2
+```
+
 ## 升级
 
 旧版命令与工单格式已变更。[迁移说明](docs/ADAPTIVE-DELIVERY.md) 列出了替代操作。旧工单和证据保留在原目录，不能用于批准新补丁。fixctl 不会合并 PR。

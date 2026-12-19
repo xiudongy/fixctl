@@ -17,6 +17,10 @@ Reinstall the CLI and run `fixctl init --runtime <runtime>`. The installer repla
 
 External reviewers must inspect the new `comparisons` entries and supply `visuals` for UI approvals. No new fields are needed for text-only review. Set up the optional image uploader before opening the ticket.
 
+## Upgrading from d508086
+
+Update the CLI and installed skills together. Existing final review responses remain valid. To request a [focused observation](TECH-DESIGN.md#focused-evidence-requests), update the external reviewer to handle the request and inspect the supplemental evidence. Configure [isolated checks](TECH-DESIGN.md#isolated-checks) only for independent suites. The previous `isolated` setting does not opt in. For rollback, finish new tickets with this version or collect fresh proof in a separate checkout with the previous CLI. Older versions cannot validate individual test receipts or pending requests.
+
 ## Configuration
 
 Use `version = 2` in new projects. Existing version 1 files can supply `project.default_branch`, `project.worktree_setup_cmd`, `verifier.timeout_seconds`, `packages[].path` and `test_cmd`, `privacy.secret_env_files` and `extra_patterns`, `governance.require_seals`, GitHub repo and account checks and `tracker.close_issue_on_merge`. Each configured test command runs on the patch in its package directory. Replace old placeholders with executable commands. Use `test_command` at the top level for a single suite. Any config edit invalidates the ticket.

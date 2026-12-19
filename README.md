@@ -34,6 +34,18 @@ Duplicate test commands in the same directory run once. Issue formatting and [li
 
 UI review includes paired captures for every UI AC. Use `fixctl publish 468 --screenshots --dry-run` to preview the pairs cleared for sharing. Only publish with `--screenshots` after explicit authorization and [uploader setup](docs/TECH-DESIGN.md#ui-comparisons). The default keeps images local.
 
+## Focused retries
+
+One independent reviewer reads requirements, challenges the full diff, then inspects the original evidence. A missing observation keeps the task at `review` with `needs_evidence`. Submit [a focused response](docs/TECH-DESIGN.md#focused-evidence-requests) with `fixctl verify 468 --supplement FILE`. The same commit can receive a new review against the updated digest. A confirmed rejection still requires a new commit.
+
+| Goal | Command |
+| --- | --- |
+| Resume with paths for one role | `fixctl next 468 --role fixer` (also `main`, `investigator`, `reviewer`) |
+| Locate failures in the current verification attempt | `fixctl next 468 --failed` |
+| Inspect first delivery time, rework and optional usage | `fixctl next 468 --perf` or `--timeline` for events |
+
+Verification runs serially by default. Projects with independent services, data, ports and build outputs may enable [isolated checks](docs/TECH-DESIGN.md#isolated-checks) to retry individual jobs and overlap up to two checks.
+
 ## Upgrading
 
 This release breaks the previous CLI and ticket format. See the [migration guide](docs/ADAPTIVE-DELIVERY.md) before using a previous configuration. Old approvals never satisfy a new ticket. The CLI never merges a PR.

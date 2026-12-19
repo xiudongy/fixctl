@@ -51,13 +51,28 @@ echo '{"ac":"AC-1","status":"fail","level":"unit"}' >> "$FIXCTL_AC_LOG"
 exit 1
 ```
 
-Supply `tests.sh` with the project regression command, for example `python3 -m pytest -q`, or configure `test_command` in the top level of `.fixctl.toml` before starting. Each distinct (directory, command) pair runs once in first-seen order. All suites must succeed.
+Supply `tests.sh` with the project regression command, for example `python3 -m pytest -q`, or configure `test_command` in the top level of `.fixctl.toml` before starting. By default, each distinct (directory, command) pair runs once in first-seen order. All suites must succeed.
 
 1. Run `fixctl verify 468` while the ticket worktree still points at base. A measured failure freezes the probe. Defects require fail on base and pass on the patch. Guards require pass on both. Exit 1 represents a reproduced defect, 0 represents success and other exits block credit. A missing, duplicate, unexpected or skipped observation blocks credit.
 2. Commit the patch and regression tests in the returned worktree. Run `fixctl verify 468` again. Each side runs in a fresh detached checkout. Use `$FIXCTL_REPRO` for frozen helper files. Review logs in `artifacts/<run>/`. Matching base results are reusable. Force a fresh run after an external environment change with `--rerun`, or change `verifier.environment_id` and refresh. An unsuccessful rerun invalidates prior proof.
 3. Obtain independent review and inspect `fixctl publish 468 --dry-run`. Only authorized publication may create or update a Draft PR. The CLI pushes the exact reviewed SHA and refuses unrelated drafts and ready PRs.
 
 For `ui` and `e2e` observations supply `scenario`, the expected `role` on the AC, and a `ui` object with `mode=live`, `side` matching `$FIXCTL_SIDE`, `role`, `action`, `page` without query or fragment, `outcome` and a PNG `capture` filename under `$FIXCTL_CAPTURE_DIR`. A submission also requires `network=true` and `persisted=true`. Named AC controls require a matching true entry in each observation. The reviewer checks that the assertions and captures actually represent the reported behavior.
+
+## Isolated checks
+
+The default runs patch tests after the probe in one disposable checkout. A failure discards credit for that side. If each check can start from a fresh checkout and run independently, configure this before opening the ticket.
+
+```toml
+[verifier]
+isolated_checks = true
+environment_id = "toolchain-v3-fixture-v2"
+workers = 2
+```
+
+The base still runs first. The fix probe and each distinct test command get separate detached worktrees, setup runs, logs and `FIXCTL_RUN_ID` values. Use the ID to namespace mutable fixtures. One worker is the default, two allow overlap. Account for repeated setup costs. Keep the default shared checkout for order-dependent suites or shared external state.
+
+After a failure, inspect `fixctl next 468 --failed`, resolve the problem and retry `fixctl verify 468`. Successful jobs in `partial` cannot authorize review. Reuse requires matching commit, ticket, frozen probe, config and intact job directory digests. The final `fix.tests` array follows command order. Inspect each referenced run as well as the probe. A changed log invalidates the proof and requires review again. Use `verify --rerun` to discard all reuse. The operator maintains the environment ID, including images, dependencies and fixtures. Update it and refresh when those inputs change.
 
 ## When to refresh
 
@@ -79,6 +94,36 @@ Choose one integration before starting.
 ```
 
 Use `changes_requested` with nonempty findings for any counterexample. A new commit requires fresh checks and review. Do not edit the controller's review record. The local host, reviewer implementation and project configuration are trusted. A local file hash detects drift. It cannot authenticate a malicious process with the same OS privileges.
+
+## Focused evidence requests
+
+Keep one independent reviewer through requirements, code and evidence. Record a protected behavior and counterexample before reading the patch. A reviewer who needs a specific additional observation can return the following object through the existing review channel. Use actual values from `next`.
+
+```json
+{"head":"<full SHA>","evidence":"<digest>","request":"needs_evidence","summary":"Check add(3,2) on this HEAD to exclude a one-sided special case."}
+```
+
+This keeps `task=review` with an empty verdict. Main gathers the focused observation at that revision, keeping untrusted material local. Prepare a private JSON file of at most 16 KiB outside the worktree and frozen probe. Include the check, result and any limits. If the check is unavailable, describe the gap honestly.
+
+```json
+{"head":"<full SHA>","evidence":"<digest>","observation":"Called add(3,2) in a clean checkout of the requested commit and got 5."}
+```
+
+Run `fixctl verify 468 --supplement /path/to/answer.json`. The controller snapshots the response in `evidence.json`, changes its digest and requires a fresh verdict. Return to the reviewer with the new digest, or add `--review` to invoke the external process immediately. If that process fails after submission, retry `verify 468 --review` alone. Supplementary text cannot satisfy required ACs, change the probe or replace measured tests and captures. The independent reviewer checks the source and rejects unresolved material gaps. Confirmed rejections still require a new commit. Rebuilding the proof discards supplements.
+
+## Local views and measurements
+
+`next 468 --role main|investigator|fixer|reviewer` provides paths for one role. The reviewer starts with requirements alone. During evidence review use plain `next 468` to obtain the current digest and comparison pairs. `next 468 --failed` locates failed jobs in the latest recorded verification for the current ticket run and HEAD. The view omits log contents. Use the original logs and CLI error to diagnose a failure.
+
+`next 468 --perf` includes a `perf` object with elapsed seconds from initial start through first successful publication (including pauses), counts of requests, verdicts and other events, and optional usage. Offline publication counts as a local delivery. `--timeline` includes events in recorded order. Verification seconds measure wall time within collection. Concurrent job durations overlap. Keep review waits and retries separate when interpreting results. The best-effort event log lives under the private Git ticket directory. Historical tickets can lack timestamps. No metrics authorize delivery.
+
+A host can append one JSON object per request to `.fixctl/468/usage.jsonl`. Use a unique request ID and input inclusive of cached tokens. Cached input and cost in millionths of a US dollar are optional.
+
+```json
+{"ticket":"468","id":"req-1","input":2300,"cached":1800,"output":180,"cost_microusd":4200}
+```
+
+Usage covers the exported requests only, including revisions if exported. Duplicate IDs count once. Check skipped rows for malformed, conflicting or foreign records. Missing cache or spend data stays unknown. For paired trials, save the `perf` object at first delivery on both sides and use `tests/compare_delivery.py` with one JSONL record per matched ticket containing `base` and `candidate`. Keep the host, model, effort and cache conditions comparable. Separately track missed defects, unsupported blocks and QA returns over equal observation windows.
 
 ## UI comparisons
 

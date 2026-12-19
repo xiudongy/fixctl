@@ -334,3 +334,19 @@ def test_offline_checks_base_before_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr(forge, "render", advance)
     cli(t, "publish", ok=False)
     assert observe(t)["task"] == "publish"
+
+
+def test_ui_reviewer_can_request_evidence_or_reject_without_sharing(remote):
+    from fixctl.decision import submit_review
+
+    t, events, _, _ = remote
+    visual_ticket(t)
+    cli(t, "verify", "--rerun")
+    state = observe(t)
+    reply = dict(head=t.head, evidence=state["evidence"], summary="Inconsistent fixture")
+    submit_review(t, dict(reply, request="needs_evidence"), "host:check")
+    assert observe(t)["needs_evidence"]
+    submit_review(t, dict(reply, verdict="changes_requested", findings=["mismatched PNG"]), "host:check")
+    assert observe(t)["task"] == "fix"
+    cli(t, "publish", "--screenshots", ok=False)
+    assert not events
