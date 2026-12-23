@@ -14,6 +14,8 @@
   :root:lang(ko) { word-break: keep-all; }
   /* Break Japanese between phrases. Browsers without that at least keep small kana and ー off the start of a line. */
   :root:lang(ja) { line-break: strict; word-break: auto-phrase; overflow-wrap: anywhere; }
+  /* On very narrow screens some phrases are longer than a line, so running text breaks by the strict rules instead */
+  @media (max-width: 360px) { :root:lang(ja) :is(p, li, dd, dt, button):not(.life__life, .start__end) { word-break: normal; } }
 
   [hidden] { display: none !important; }
   html:not(.js) .js-only { display: none; }
