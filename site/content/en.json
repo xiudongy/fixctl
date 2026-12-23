@@ -1,0 +1,168 @@
+{
+  "meta": {
+    "title": "fixctl · “It’s fixed.” Says who?",
+    "description": "When an AI says a bug is fixed, fixctl asks for evidence: the bug was real, the same check now passes, and someone who didn’t write the fix agrees. Free and open source."
+  },
+  "nav": {
+    "skip": "Skip to content",
+    "language": "Language",
+    "theme": "Switch between light and dark",
+    "github": "GitHub",
+    "hint": "This page is also available in English.",
+    "hintGo": "Read in English",
+    "hintClose": "Close"
+  },
+  "hero": {
+    "claim": "“It’s fixed.”",
+    "ask": "Says who?",
+    "sub": "When an AI says it fixed a bug, fixctl asks for the evidence. Show that the bug was real. Pass the same check after the fix. Get a yes from a reviewer who didn’t write it. Change the code afterwards, and that yes no longer counts.",
+    "cta": "Make it prove it",
+    "github": "View on GitHub",
+    "note": "Free and open source. Works with Codex, Claude and Antigravity."
+  },
+  "toy": {
+    "label": "Demo: an AI, a broken sum and you",
+    "who": "Your AI",
+    "you": "You",
+    "said": [
+      "I fixed the calculator. Everything works now.",
+      "You’re right, sorry about that. Now it’s fixed.",
+      "Good catch! I found the real cause this time.",
+      "Apologies for the confusion. This should definitely work."
+    ],
+    "check": "Check it yourself",
+    "again": "Check again",
+    "wrong": "Still wrong",
+    "end": "Four promises. Same answer.",
+    "ask": "Ask for proof instead"
+  },
+  "bench": {
+    "title": "Your turn to be hard to convince",
+    "lead": "This little function is broken on purpose. Try to get a fix approved: an honest one or a sneaky one. The rules won’t care how sure you sound.",
+    "demo": "Demo. It runs in your browser and follows fixctl’s order of steps.",
+    "code": "The code",
+    "input": "The line that gets returned. Edit it.",
+    "ideas": "Fixes your AI suggests",
+    "reset": "Start over",
+    "same": "The real command:",
+    "do": {
+      "investigate": "Run the check on the broken code",
+      "fix": "Pick a fix, or write your own",
+      "rejected": "Change the fix to go on",
+      "unreadable": "Finish the line to go on",
+      "verify": "Run the same check on the fix",
+      "review": "Ask a reviewer who didn’t write it",
+      "publish": "Sneak in one more change"
+    },
+    "say": {
+      "investigate": "Before anyone fixes anything: is the bug real? 2 + 3 should be 5.",
+      "fix": "It fails, and that’s good news. A check that has never failed can’t prove anything. From now on, nobody may change the check.",
+      "verify": "New code, no evidence yet. It has to face the same check.",
+      "failed": "Same check, wrong answer: {got} instead of 5. No evidence, no approval.",
+      "review": "5. The check passes. But whoever wrote the fix doesn’t get to approve it.",
+      "rejected": "The reviewer tried {a} + {b} and got {got}, not {want}. This fix only works for the example it was shown.",
+      "publish": "Approved. The reviewer tried {a} + {b} and got {got}. Now change one character and watch the slip.",
+      "void": "You changed the code, so the approval is gone. It belonged to that exact version. Not to you, and not to the task.",
+      "unreadable": "This demo only understands a, b, whole numbers and + - * ( )."
+    }
+  },
+  "slip": {
+    "title": "Evidence",
+    "version": "Version",
+    "bug": "The bug is real",
+    "bugWait": "Nobody has shown it yet",
+    "check": "The same check passes",
+    "checkWait": "Not checked yet",
+    "review": "Someone else agrees",
+    "reviewWait": "Nobody has looked yet",
+    "old": "old code",
+    "new": "the fix",
+    "fail": "fail",
+    "pass": "pass",
+    "rejected": "sent back",
+    "lost": "no longer counts",
+    "approved": "Approved",
+    "void": "Void",
+    "for": "Only for version",
+    "stub": "No approval yet"
+  },
+  "life": {
+    "title": "You already live by these rules",
+    "items": [
+      { "life": "The dentist looks at the X‑ray before picking up the drill.", "rule": "First show that the bug is real." },
+      { "life": "After the locksmith leaves, you try the same door.", "rule": "Then run the same check on the fix." },
+      { "life": "Nobody grades their own exam.", "rule": "Someone who didn’t write the fix reviews it." },
+      { "life": "If the seal on the jar is broken, you don’t eat it.", "rule": "If the code changes, the approval is void." }
+    ],
+    "end": "Software just forgot to ask. fixctl asks every time."
+  },
+  "run": {
+    "title": "The same story, for real",
+    "lead": "This time in a terminal. We gave fixctl a two-file project with this bug and tried to cheat first.",
+    "note": "Recorded from a real offline run of fixctl. Output is shortened to the fields that matter. The reviewer was a small script we wrote for this recording.",
+    "steps": [
+      "On the old code the check fails. The bug is on record, and the check is frozen.",
+      "We commit the cheat, `return 5`. The check passes, and so do the project’s own tests.",
+      "We try to publish anyway.",
+      "The reviewer tries other numbers and sends it back.",
+      "We commit a real fix and go through the check and the review again. Approved.",
+      "Then we commit one more line, just a comment. The approval is gone."
+    ]
+  },
+  "cmds": {
+    "title": "Five commands. One question: where’s the proof?",
+    "lead": "Your AI agent does the digging and the fixing. fixctl keeps the evidence and decides what may happen next.",
+    "items": [
+      "Sets up the project. Add `--runtime` to install the skill for your agent.",
+      "Pins the GitHub issue and the starting commit, and opens a separate worktree, so your own checkout stays clean.",
+      "Tells you, or your agent, what is still missing. It never changes anything.",
+      "Runs the frozen check on the old code and on the fix, plus the project’s tests. Add `--review` to call your independent reviewer.",
+      "When you say so, opens or updates a draft pull request. Preview it with `--dry-run`."
+    ]
+  },
+  "no": {
+    "title": "It’s very good at saying no",
+    "lead": "These are its real error messages. Each one is a “trust me” that didn’t get through.",
+    "items": [
+      "Someone wants to publish before the evidence is complete.",
+      "The author of the fix tries to approve it.",
+      "The approval was written for another version of the code.",
+      "The check was edited after it caught the bug.",
+      "There are changes nobody has committed, so nobody can check them.",
+      "The project moved on underneath the fix in a way that could matter."
+    ]
+  },
+  "limits": {
+    "title": "What it won’t promise you",
+    "items": [
+      { "t": "It never merges.", "d": "It stops at a draft pull request. Merging stays your decision." },
+      { "t": "Reviewers can still be wrong.", "d": "fixctl makes sure an independent review exists for this exact version. It can’t make the reviewer wise." },
+      { "t": "It doesn’t write the fix.", "d": "You bring the agent. You also set up who reviews. Without a reviewer, it stops and waits." },
+      { "t": "It isn’t a sandbox.", "d": "Checks and tests run with your own permissions. For code you don’t trust, use a separate sandbox." }
+    ]
+  },
+  "start": {
+    "title": "Give your AI someone to answer to",
+    "need": "You need macOS or Linux, Python 3.12 or newer, Git, Bash and uv. To deliver to GitHub you also need the `gh` command line tool, signed in.",
+    "install": "Install it",
+    "project": "Set up your project",
+    "agent": "Your agent",
+    "choose": "Before the first issue, choose who reviews.",
+    "chooseLink": "How to set up the reviewer",
+    "ask": "Hand your agent issue 468",
+    "copy": "Copy",
+    "copied": "Copied",
+    "docs": "Read how the evidence works",
+    "end": "Next time you hear “It’s fixed.”, ask to see the slip."
+  },
+  "foot": {
+    "license": "fixctl is MIT licensed.",
+    "kit": "Interface built with",
+    "source": "Source of this site"
+  },
+  "lost": {
+    "title": "“The page is right here.”",
+    "text": "We checked. It isn’t.",
+    "home": "Go to the home page"
+  }
+}

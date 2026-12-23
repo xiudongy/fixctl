@@ -1,0 +1,192 @@
+{
+  "meta": {
+    "title": "fixctl · „Ist gefixt.“ Wer sagt das?",
+    "description": "Wenn eine KI sagt, ein Bug sei gefixt, will fixctl Belege: Der Bug war echt, derselbe Check besteht und jemand Unabhängiges stimmt zu. Frei und Open Source."
+  },
+  "nav": {
+    "skip": "Direkt zum Inhalt",
+    "language": "Sprache",
+    "theme": "Zwischen hellem und dunklem Modus wechseln",
+    "github": "GitHub",
+    "hint": "Diese Seite gibt es auch auf Deutsch.",
+    "hintGo": "Auf Deutsch lesen",
+    "hintClose": "Schließen"
+  },
+  "hero": {
+    "claim": "„Ist gefixt.“",
+    "ask": "Wer sagt das?",
+    "sub": "Wenn eine KI sagt, ein Bug sei gefixt, verlangt fixctl Belege. Zeig, dass der Bug echt war. Schick den Fix durch denselben Check. Hol dir ein Ja aus einem unabhängigen Review. Ändert sich der Code danach, zählt dieses Ja nicht mehr.",
+    "cta": "Beweis verlangen",
+    "github": "Auf GitHub ansehen",
+    "note": "Frei und Open Source. Funktioniert mit Codex, Claude und Antigravity."
+  },
+  "toy": {
+    "label": "Demo: eine KI, eine kaputte Summe und du",
+    "who": "Deine KI",
+    "you": "Du",
+    "said": [
+      "Ich habe den Taschenrechner repariert. Jetzt funktioniert alles.",
+      "Du hast recht, tut mir leid. Jetzt ist es behoben.",
+      "Guter Hinweis! Diesmal habe ich die eigentliche Ursache gefunden.",
+      "Entschuldigung für die Verwirrung. Das sollte jetzt definitiv funktionieren."
+    ],
+    "check": "Selbst checken",
+    "again": "Noch mal checken",
+    "wrong": "Immer noch falsch",
+    "end": "Vier Versprechen. Dieselbe Antwort.",
+    "ask": "Lieber Beweise verlangen"
+  },
+  "bench": {
+    "title": "Jetzt bist du dran: Sei schwer zu überzeugen",
+    "lead": "Diese kleine Funktion ist absichtlich kaputt. Versuch, einen Fix freigeben zu lassen: einen ehrlichen oder einen gemogelten. Wie sicher du klingst, ist den Regeln egal.",
+    "demo": "Demo. Läuft in deinem Browser und folgt der Reihenfolge von fixctl.",
+    "code": "Der Code",
+    "input": "Die Zeile, die zurückgegeben wird. Bearbeite sie.",
+    "ideas": "Fix-Vorschläge deiner KI",
+    "reset": "Von vorn",
+    "same": "Der echte Befehl:",
+    "do": {
+      "investigate": "Check auf kaputtem Code starten",
+      "fix": "Fix wählen oder selbst schreiben",
+      "rejected": "Fix ändern, um weiterzumachen",
+      "unreadable": "Erst die Zeile zu Ende schreiben",
+      "verify": "Fix mit demselben Check prüfen",
+      "review": "Unabhängiges Review einholen",
+      "publish": "Heimlich noch etwas ändern"
+    },
+    "say": {
+      "investigate": "Bevor irgendwer etwas fixt: Ist der Bug überhaupt echt? 2 + 3 sollte 5 sein.",
+      "fix": "Er schlägt fehl, und das ist eine gute Nachricht. Ein Check, der noch nie fehlgeschlagen ist, beweist nichts. Ab jetzt darf niemand mehr den Check ändern.",
+      "verify": "Neuer Code, noch kein Beleg. Er muss durch denselben Check.",
+      "failed": "Gleicher Check, falsches Ergebnis: {got} statt 5. Kein Beleg, keine Freigabe.",
+      "review": "5. Der Check besteht. Aber wer den Fix geschrieben hat, darf ihn nicht selbst freigeben.",
+      "rejected": "Im Review wurde {a} + {b} getestet: heraus kam {got}, nicht {want}. Dieser Fix funktioniert nur für das Beispiel, das ihm gezeigt wurde.",
+      "publish": "Freigegeben. Im Review kam bei {a} + {b} genau {got} heraus. Ändere jetzt ein Zeichen und schau auf den Beleg.",
+      "void": "Du hast den Code geändert, also ist die Freigabe weg. Sie galt genau dieser einen Version. Nicht dir und nicht der Aufgabe.",
+      "unreadable": "Diese Demo versteht nur a, b, ganze Zahlen sowie + - * ( )."
+    }
+  },
+  "slip": {
+    "title": "Beleg",
+    "version": "Version",
+    "bug": "Der Bug ist echt",
+    "bugWait": "Hat noch niemand gezeigt",
+    "check": "Derselbe Check besteht",
+    "checkWait": "Noch nicht gecheckt",
+    "review": "Jemand anderes stimmt zu",
+    "reviewWait": "Hat noch niemand geprüft",
+    "old": "alter Code",
+    "new": "der Fix",
+    "fail": "fehlgeschlagen",
+    "pass": "bestanden",
+    "rejected": "zurückgeschickt",
+    "lost": "zählt nicht mehr",
+    "approved": "Freigegeben",
+    "void": "Ungültig",
+    "for": "Nur für Version",
+    "stub": "Noch keine Freigabe"
+  },
+  "life": {
+    "title": "Nach diesen Regeln lebst du längst",
+    "items": [
+      {
+        "life": "In der Zahnarztpraxis kommt erst das Röntgenbild, dann der Bohrer.",
+        "rule": "Erst zeigen, dass der Bug echt ist."
+      },
+      {
+        "life": "Wenn der Schlüsseldienst fertig ist, probierst du genau diese Tür.",
+        "rule": "Dann denselben Check auf dem Fix ausführen."
+      },
+      {
+        "life": "Niemand benotet die eigene Klausur.",
+        "rule": "Wer den Fix geschrieben hat, gibt ihn nicht selbst frei."
+      },
+      {
+        "life": "Ist das Siegel am Glas gebrochen, isst du den Inhalt nicht.",
+        "rule": "Ändert sich der Code, ist die Freigabe ungültig."
+      }
+    ],
+    "end": "Software hat bloß vergessen nachzufragen. fixctl fragt jedes Mal."
+  },
+  "run": {
+    "title": "Dieselbe Geschichte, in echt",
+    "lead": "Diesmal im Terminal. Wir haben fixctl ein Zwei-Dateien-Projekt mit genau diesem Bug gegeben und zuerst versucht zu mogeln.",
+    "note": "Mitschnitt eines echten Offline-Laufs von fixctl. Die Ausgabe ist auf die wichtigen Felder gekürzt. Das Review hat ein kleines Skript übernommen, das wir für diese Aufnahme geschrieben haben.",
+    "steps": [
+      "Auf dem alten Code schlägt der Check fehl. Der Bug ist festgehalten, und der Check wird eingefroren.",
+      "Wir committen den Trick, `return 5`. Der Check besteht, und die eigenen Tests des Projekts laufen auch durch.",
+      "Wir versuchen trotzdem, es zu veröffentlichen.",
+      "Im Review werden andere Zahlen probiert und der Fix geht zurück.",
+      "Wir committen einen echten Fix und schicken ihn noch einmal durch Check und Review. Freigegeben.",
+      "Dann committen wir noch eine einzige Zeile, bloß einen Kommentar. Die Freigabe ist weg."
+    ]
+  },
+  "cmds": {
+    "title": "Fünf Befehle. Eine Frage: Wo ist der Beweis?",
+    "lead": "Dein KI-Agent sucht den Fehler und schreibt den Fix. fixctl hütet die Belege und entscheidet, was als Nächstes passieren darf.",
+    "items": [
+      "Richtet das Projekt ein. Mit `--runtime` installierst du auch den Skill für deinen Agenten.",
+      "Fixiert das GitHub-Issue und den Ausgangs-Commit und legt einen separaten Worktree an, damit dein eigener Checkout sauber bleibt.",
+      "Sagt dir oder deinem Agenten, was noch fehlt. Ändert selbst nie etwas.",
+      "Führt den eingefrorenen Check auf altem Code und Fix aus, dazu die Projekttests. Mit `--review` holst du ein unabhängiges Review ein.",
+      "Öffnet oder aktualisiert auf dein Zeichen einen Draft Pull Request. Eine Vorschau bekommst du mit `--dry-run`."
+    ]
+  },
+  "no": {
+    "title": "Nein sagen kann es richtig gut",
+    "lead": "Das sind die echten Fehlermeldungen. Jede einzelne ist ein „Vertrau mir“, das nicht durchgekommen ist.",
+    "items": [
+      "Jemand will veröffentlichen, bevor alle Belege vorliegen.",
+      "Wer den Fix geschrieben hat, versucht ihn selbst freizugeben.",
+      "Die Freigabe wurde für eine andere Version des Codes ausgestellt.",
+      "Der Check wurde bearbeitet, nachdem er den Bug erwischt hatte.",
+      "Es gibt Änderungen, die noch niemand committet hat, also kann sie niemand prüfen.",
+      "Das Projekt hat sich unter dem Fix so verändert, dass es darauf ankommen könnte."
+    ]
+  },
+  "limits": {
+    "title": "Was es dir nicht verspricht",
+    "items": [
+      {
+        "t": "Es mergt nie.",
+        "d": "Es endet bei einem Draft Pull Request. Ob gemergt wird, bleibt deine Entscheidung."
+      },
+      {
+        "t": "Auch ein Review kann danebenliegen.",
+        "d": "fixctl stellt sicher, dass es für genau diese Version ein unabhängiges Review gibt. Wer es macht, wird dadurch nicht weiser."
+      },
+      {
+        "t": "Es schreibt den Fix nicht selbst.",
+        "d": "Den Agenten bringst du mit. Du legst auch fest, wer das Review macht. Ohne Review hält es an und wartet."
+      },
+      {
+        "t": "Es ist keine Sandbox.",
+        "d": "Checks und Tests laufen mit deinen eigenen Rechten. Für Code, dem du nicht traust, nimm eine eigene Sandbox."
+      }
+    ]
+  },
+  "start": {
+    "title": "Gib deiner KI ein Gegenüber, das nachfragt",
+    "need": "Du brauchst macOS oder Linux, Python 3.12 oder neuer, Git, Bash und uv. Um an GitHub auszuliefern, brauchst du außerdem das Kommandozeilen-Tool `gh` und musst dort angemeldet sein.",
+    "install": "Installieren",
+    "project": "Projekt einrichten",
+    "agent": "Dein Agent",
+    "choose": "Leg vor dem ersten Issue fest, wer das Review macht.",
+    "chooseLink": "Wie du das Review einrichtest",
+    "ask": "Gib deinem Agenten Issue 468",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "docs": "Nachlesen, wie die Belege funktionieren",
+    "end": "Wenn du das nächste Mal „Ist gefixt.“ hörst, verlang den Beleg."
+  },
+  "foot": {
+    "license": "fixctl steht unter der MIT-Lizenz.",
+    "kit": "Oberfläche gebaut mit",
+    "source": "Quelltext dieser Seite"
+  },
+  "lost": {
+    "title": "„Die Seite ist genau hier.“",
+    "text": "Wir haben nachgesehen. Ist sie nicht.",
+    "home": "Zur Startseite"
+  }
+}
