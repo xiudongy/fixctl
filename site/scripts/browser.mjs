@@ -61,7 +61,7 @@ for (const [device, options] of [["desktop", {}], ["phone", { viewport: { width:
     assert.equal(await row(p, "check"), "pass");
     await step(p);
     assert.equal(await row(p, "review"), "fail");
-    assert.match(await p.textContent("#say"), /10 \+ 4 and got 5, not 14/);
+    assert.match(await p.textContent("#say"), /10\s\+\s4 and got 5, not 14/);
     await shot(p, `bench-${device}-rejected`, bench);
     await p.fill("#code", "a + b"); await step(p); await step(p);
     assert.equal(await stub(p), "approved");
@@ -129,6 +129,71 @@ if (existsSync(join(dist, "index.html"))) test("language hint", async (open) => 
   assert.equal(await p.locator(".hint").count(), 0);
   const zh = await open("/", { locale: "zh-CN" }); await zh.waitForTimeout(300);
   assert.equal(await zh.locator(".hint").count(), 0);
+});
+// Phones: 844 is the whole screen, 664 is what the browser's own bars leave of it
+const PHONE = { hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
+const settle = (p) => p.evaluate(async () => { for (let last = NaN, same = 0; same < 6;) { await new Promise((r) => setTimeout(r, 40)); same = scrollY === last ? same + 1 : 0; last = scrollY; } });
+const seen = async (p, what, ...ids) => {
+  await settle(p);
+  const out = await p.evaluate((ids) => ids.map((id) => [id, document.getElementById(id).getBoundingClientRect()]).filter(([, r]) => r.top < 0 || r.bottom > innerHeight).map(([id, r]) => `#${id} is at ${Math.round(r.top)} to ${Math.round(r.bottom)} of ${innerHeight}`), ids);
+  assert.deepEqual(out, [], what);
+};
+for (const l of langs) for (const height of [844, 664]) test(`phone walk ${l.code} ${height}`, async (open) => {
+  const p = await open(home(l.code), { ...PHONE, locale: l.html, viewport: { width: 390, height } });
+  const view = (name) => shots && p.screenshot({ path: join(shots, `walk-${l.code}-${height}-${name}.png`) });
+  for (let i = 1; i <= 4; i++) { await p.click("#toy-check"); await p.waitForTimeout(i < 4 ? 700 : 100); }
+  await p.evaluate(() => document.getElementById("toy-check").click());
+  await seen(p, "from the calculator", "next"); await view("1-enter");
+  // From here on press only what is on screen, without letting the test scroll for us
+  const press = (selector) => p.evaluate((s) => document.querySelector(s).click(), selector);
+  const go = async (what, ...also) => { await press("#next"); await ready(p); await seen(p, what, "next", ...also); };
+  await go("bug shown");
+  await press('[data-idea="5"]'); await go("cheat checked"); await go("cheat sent back");
+  await press('[data-idea="a + b"]'); await go("fix checked");
+  await go("approved", "stamp"); assert.equal(await stub(p), "approved"); await view("2-approved");
+  await go("void by button", "stamp"); assert.equal(await stub(p), "void"); await view("3-void");
+  await go("checked again"); await go("approved again", "stamp");
+  await p.evaluate(() => { const i = document.getElementById("code"); i.focus({ preventScroll: true }); scrollBy({ top: i.getBoundingClientRect().top - 60, behavior: "instant" }); i.value += " "; i.dispatchEvent(new Event("input")); });
+  assert.equal(await stub(p), "void"); await seen(p, "void by typing", "stamp", "code");
+  await p.evaluate(() => { scrollTo({ top: 0, behavior: "instant" }); document.querySelector('.hero a[href="#bench"]').click(); });
+  await seen(p, "from the link", "next");
+});
+test("phone walk with reduced motion", async (open) => {
+  const p = await open("/en/", { ...PHONE, viewport: { width: 390, height: 664 }, reducedMotion: "reduce" });
+  const jump = () => p.evaluate(() => { const was = scrollY; document.querySelector('.hero a[href="#bench"]').click(); return [was, scrollY]; });
+  const [was, now] = await jump();
+  assert.ok(now > was + 300, "jumps at once"); await settle(p);
+  assert.equal(await p.evaluate(() => scrollY), now, "and does not glide afterwards");
+  await seen(p, "next", "next");
+});
+test("phone with the language hint open", async (open) => {
+  const p = await open("/en/", { ...PHONE, viewport: { width: 390, height: 664 }, locale: "de-DE" });
+  await p.waitForSelector(".hint"); await p.evaluate(() => document.querySelector('.hero a[href="#bench"]').click()); await settle(p);
+  assert.ok(await p.evaluate(() => document.getElementById("next").getBoundingClientRect().bottom <= document.querySelector(".hint").getBoundingClientRect().top));
+});
+for (const l of langs) test(`line breaks ${l.code}`, async (open) => {
+  const p = await open(home(l.code), { locale: l.html });
+  const bad = [];
+  for (const width of [320, 390, 768, 1440]) {
+    await p.setViewportSize({ width, height: 900 });
+    bad.push(...await p.evaluate(({ w, ja }) => {
+      const out = [], range = document.createRange();
+      const texts = document.createTreeWalker(document.querySelector("main"), NodeFilter.SHOW_TEXT);
+      for (let n; (n = texts.nextNode());) {
+        if (n.parentElement.closest("pre, code, noscript, script")) continue;
+        for (const m of n.data.matchAll(/\d+\s\+\s\d+/g)) {
+          range.setStart(n, m.index); range.setEnd(n, m.index + m[0].length);
+          if (new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size > 1) out.push(`${w}: ${m[0]} is split`);
+        }
+        if (ja) for (const m of n.data.matchAll(/(?<=\S)[ァィゥェォッャュョぁぃぅぇぉっゃゅょー、。」]/g)) {
+          const top = (i) => { range.setStart(n, i); range.setEnd(n, i + 1); return range.getBoundingClientRect().top; };
+          if (top(m.index) > top(m.index - 1) + 4) out.push(`${w}: line starts with ${n.data.slice(m.index, m.index + 6)}`);
+        }
+      }
+      return out;
+    }, { w: width, ja: l.code === "ja" }));
+  }
+  assert.deepEqual(bad, []);
 });
 const axe = readFileSync(join(root, "node_modules/axe-core/axe.min.js"), "utf8");
 for (const l of langs) {

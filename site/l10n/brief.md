@@ -16,7 +16,7 @@ An AI agent fixes a bug. fixctl refuses to believe it without evidence: the bug 
 - Gender: don't assume anyone's gender. Restructure when needed.
 
 ## Meaning that must survive
-- "check" is the test script that shows the bug. Use one plain word for it everywhere. "slip" (`slip`, "ask to see the slip", "watch the slip") is the evidence slip on the page, like a receipt. "approved / void" are rubber stamps: one or two words, as short as on a real stamp.
+- "check" is the test script that shows the bug. Use one plain word for it everywhere. "slip" (`slip`, "ask to see the slip", "watch the slip") is the evidence slip on the page, like a receipt. `slip.title` is the name printed on it: call it the same thing in `slip.title`, `bench.say.publish` and `start.end`, so readers know which card is meant. "approved / void" are rubber stamps: one or two words, as short as on a real stamp.
 - "No longer counts", "void": the approval is invalid because the code changed. The proof that the bug was real stays valid.
 - "It fails, and that's good news": the check fails on the broken code, as it should.
 - `cmds.items`, `limits`, `start.need` are facts. Be exact: draft pull request, independent reviewer, "never merges", "not a sandbox".

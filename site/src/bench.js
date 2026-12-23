@@ -4,7 +4,8 @@
 export const BASE = "a - b";
 export const PROBE = { a: 2, b: 3, want: 5 };
 
-/** Evaluate a one-line expression. Knows a, b, whole numbers and + - * ( ). Returns null for anything else. */
+/** Evaluate a one-line expression. Knows a, b, whole numbers and + - * ( ). Returns null for anything else.
+ * Works in BigInt so long numbers stay exact. Past the safe range the result is only good for showing, and never equals a small sum. */
 export function evaluate(source, a, b) {
   const text = source.replace(/#.*$/, "").replace(/^\s*return\b/, "");
   const tokens = text.match(/\s*(\d+|[ab]\b|[-+*()]|\S)/g)?.map((t) => t.trim()) ?? [];
@@ -12,12 +13,12 @@ export function evaluate(source, a, b) {
   const fail = () => { throw new SyntaxError("unsupported"); };
   const atom = () => {
     const t = tokens[at++];
-    if (t === "a") return a;
-    if (t === "b") return b;
+    if (t === "a") return BigInt(a);
+    if (t === "b") return BigInt(b);
     if (t === "-") return -atom();
     if (t === "+") return atom();
     if (t === "(") { const v = sum(); if (tokens[at++] !== ")") fail(); return v; }
-    if (/^\d+$/.test(t ?? "") && !/^0\d/.test(t)) return Number(t);
+    if (/^\d+$/.test(t ?? "") && !/^0\d/.test(t)) return BigInt(t);
     return fail();
   };
   const product = () => { let v = atom(); while (tokens[at] === "*" && ++at) v *= atom(); return v; };
@@ -28,7 +29,7 @@ export function evaluate(source, a, b) {
   };
   try {
     const v = sum();
-    return at === tokens.length && Number.isSafeInteger(v) ? v + 0 : null;
+    return at === tokens.length ? Number(v) : null;
   } catch { return null; }
 }
 

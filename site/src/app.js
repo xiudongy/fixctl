@@ -2,7 +2,7 @@ import { check, edit, readable, review, start, task } from "./bench.js";
 
 const $ = (id) => document.getElementById(id);
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
-const minus = (n) => String(n).replace("-", "−");
+const minus = (n) => (typeof n !== "number" || Number.isSafeInteger(n) ? String(n) : n.toExponential(1)).replace("-", "−");
 const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, k) => minus(values[k]));
 
 $("theme")?.addEventListener("click", () => {
@@ -29,11 +29,14 @@ function main(words) {
 function toy(w) {
   const button = $("toy-check");
   let checks = 0;
+  document.querySelector('.hero a[href="#bench"]').addEventListener("click", (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    enterBench();
+  });
   button.addEventListener("click", async () => {
     if (checks >= w.said.length) {
-      const target = $("bench");
-      target.scrollIntoView({ behavior: calm.matches ? "auto" : "smooth" });
-      $("next").focus({ preventScroll: true });
+      enterBench();
       return;
     }
     checks++;
@@ -58,6 +61,28 @@ function toy(w) {
   });
 }
 
+/** The part of the page the reader can see: without the phone keyboard and the language hint. */
+function visible() {
+  const v = window.visualViewport, top = v?.offsetTop ?? 0;
+  const hint = document.querySelector(".hint")?.getBoundingClientRect().top ?? Infinity;
+  return { top: top + 16, bottom: Math.min(top + (v?.height ?? innerHeight), hint) - 16 };
+}
+const scroll = (by) => { if (Math.abs(by) >= 1) scrollBy({ top: by, behavior: calm.matches ? "instant" : "smooth" }); };
+
+/** Start at the title if the next button fits below it. On a phone the button wins. */
+function enterBench() {
+  const see = visible();
+  scroll(Math.max($("bench").getBoundingClientRect().top - see.top, $("next").getBoundingClientRect().bottom - see.bottom));
+  $("next").focus({ preventScroll: true });
+}
+
+/** Scroll as little as possible until all of these are on screen. If they don't fit, the topmost wins. */
+function reveal(...elements) {
+  const see = visible(), boxes = elements.map((el) => el.getBoundingClientRect());
+  const top = Math.min(...boxes.map((b) => b.top)) - see.top, bottom = Math.max(...boxes.map((b) => b.bottom)) - see.bottom;
+  scroll(top < 0 ? top : Math.max(0, Math.min(bottom, top)));
+}
+
 function bench({ bench: w, slip }) {
   let s = start();
   let busy = false;
@@ -78,8 +103,9 @@ function bench({ bench: w, slip }) {
     el.dataset.state = state;
     el.querySelector("[data-fact]").textContent = fact;
   };
-  const sum = (a, b, got) => `${minus(a)} + ${minus(b)} = ${minus(got)}`;
+  const sum = (a, b, got) => `${minus(a)}\u00a0+\u00a0${minus(b)}\u00a0=\u00a0${minus(got)}`;
 
+  /** Returns true when the stamp comes down: approved or void. */
   function draw() {
     const now = task(s), [label, say] = phrase();
     const stuck = now === "fix" || (now === "verify" && (s.failed || !readable(s)));
@@ -102,16 +128,20 @@ function bench({ bench: w, slip }) {
     row("review", s.verdict === "approve" ? "pass" : s.verdict ? "fail" : s.lost ? "lost" : "wait",
       s.verdict ? `${sum(s.tried.a, s.tried.b, s.tried.got)} · ${s.verdict === "approve" ? slip.pass : slip.rejected}` : s.lost ? slip.lost : slip.reviewWait);
     const stub = s.verdict === "approve" ? "approved" : s.lost ? "void" : "wait";
+    const stamped = $("stub").dataset.state !== stub && stub !== "wait";
     if ($("stub").dataset.state !== stub) {
       $("stub").dataset.state = stub;
       $("stamp").textContent = { approved: slip.approved, void: slip.void, wait: slip.stub }[stub];
       if (stub === "approved") $("stub-for").replaceChildren(`${slip.for} `, code(s.head));
       if (stub === "wait") $("stub-for").textContent = "";
     }
+    return stamped;
   }
 
-  const change = (text) => { if (!busy) { s = edit(s, text); draw(); } };
-  input.addEventListener("input", () => { if (busy) input.value = s.code; else change(input.value); });
+  // Show the stamp when it comes down, together with what the reader is using
+  const show = (using, always) => { const stamped = draw(); if (stamped) reveal($("stub"), using); else if (always) reveal(using); };
+  const change = (text, using = next) => { if (!busy) { s = edit(s, text); show(using, using === next); } };
+  input.addEventListener("input", () => { if (busy) input.value = s.code; else change(input.value, input); });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) next.click(); });
   for (const b of document.querySelectorAll("[data-idea]")) b.addEventListener("click", () => { if (b.getAttribute("aria-disabled") !== "true") change(b.dataset.idea); });
   $("reset").addEventListener("click", () => { if (!busy) { s = start(); draw(); next.focus(); } });
@@ -125,7 +155,7 @@ function bench({ bench: w, slip }) {
     s = now === "review" ? review(s) : check(s);
     busy = false;
     next.removeAttribute("aria-busy");
-    draw();
+    show(next, true);
   });
   draw();
 }

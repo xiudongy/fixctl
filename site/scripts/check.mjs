@@ -35,6 +35,11 @@ for (const { code } of LANGS.filter((l) => l.code !== "en" && (!only.length || o
     if (/[—]/.test(s)) bad(code, `${k} has an em dash`);
   }
 }
+for (const { code } of LANGS.filter((l) => !only.length || only.includes(l.code))) {
+  if (!existsSync(join(root, `content/${code}.json`))) continue;
+  const { description } = JSON.parse(read(`content/${code}.json`)).meta, most = ["zh", "zh-hant", "ja", "ko"].includes(code) ? 90 : 160;
+  if (description.length > most) bad(code, `meta.description has ${description.length} characters, the limit is ${most}`);
+}
 
 // Facts: every refusal is in the Python source, every subcommand and option exists
 const python = ["cli", "decision", "proof", "publish", "store", "runtime"].map((f) => readFileSync(join(root, `../fixctl/${f}.py`), "utf8")).join("\n");

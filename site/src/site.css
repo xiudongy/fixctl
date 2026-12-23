@@ -12,8 +12,8 @@
   :root:is(:lang(zh), :lang(ja), :lang(ko)) { --display: clamp(40px, 6vw, 72px); --title: clamp(26px, 3.2vw, 36px); }
   :root:lang(ru) { --display: clamp(36px, 5vw, 60px); }
   :root:lang(ko) { word-break: keep-all; }
-  /* Break Japanese titles between phrases, not inside a word */
-  :root:lang(ja) :is(h1, h2, .life__life, .start__end) { word-break: auto-phrase; }
+  /* Break Japanese between phrases. Browsers without that at least keep small kana and ー off the start of a line. */
+  :root:lang(ja) { line-break: strict; word-break: auto-phrase; overflow-wrap: anywhere; }
 
   [hidden] { display: none !important; }
   html:not(.js) .js-only { display: none; }

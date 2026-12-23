@@ -61,13 +61,13 @@
       "failed": "Même contrôle, mauvaise réponse : {got} au lieu de 5. Pas de preuve, pas d’approbation.",
       "review": "5. Le contrôle passe. Mais qui a écrit le correctif ne peut pas l’approuver.",
       "rejected": "La personne qui relit a essayé {a} + {b} et obtenu {got}, pas {want}. Ce correctif ne marche que pour l’exemple montré.",
-      "publish": "Approuvé. La personne qui relit a essayé {a} + {b} et obtenu {got}. Maintenant, changez un seul caractère et regardez le reçu.",
+      "publish": "Approuvé. La personne qui relit a essayé {a} + {b} et obtenu {got}. Maintenant, changez un seul caractère et regardez le justificatif.",
       "void": "Vous avez modifié le code, donc l’approbation disparaît. Elle valait pour cette version précise. Pas pour vous, et pas pour la tâche.",
       "unreadable": "Cette démo ne comprend que a, b, les nombres entiers et + - * ( )."
     }
   },
   "slip": {
-    "title": "Preuves",
+    "title": "Justificatif",
     "version": "Version",
     "bug": "Le bug est réel",
     "bugWait": "Personne ne l’a encore montré",
@@ -177,7 +177,7 @@
     "copy": "Copier",
     "copied": "Copié",
     "docs": "Comprendre le fonctionnement des preuves",
-    "end": "La prochaine fois qu’on vous dit « C’est réglé. », demandez à voir le reçu."
+    "end": "La prochaine fois qu’on vous dit « C’est réglé. », demandez à voir le justificatif."
   },
   "foot": {
     "license": "fixctl est sous licence MIT.",

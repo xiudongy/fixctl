@@ -67,7 +67,7 @@
     }
   },
   "slip": {
-    "title": "Evidencia",
+    "title": "Comprobante",
     "version": "Versión",
     "bug": "El fallo es real",
     "bugWait": "Nadie lo ha demostrado aún",

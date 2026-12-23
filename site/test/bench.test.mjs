@@ -53,6 +53,14 @@ test("a fix that fits the reviewer's usual list still meets fresh numbers", () =
   assert.equal(review(s).verdict, "changes_requested");
 });
 
+test("huge numbers get a real answer, never null", () => {
+  const s = review(go("5 + (a-2)*9007199254740991"));
+  assert.equal(s.verdict, "changes_requested");
+  assert.equal(s.tried.got, 72057594037927933);
+  assert.equal(review(go("a + b + 99999999999999999999 - 99999999999999999999")).verdict, "approve");
+  assert.ok(Number.isFinite(evaluate("9".repeat(60), 1, 1)));
+});
+
 test("a wrong answer earns nothing", () => {
   const s = go("b - a");
   assert.equal(s.got, 1);

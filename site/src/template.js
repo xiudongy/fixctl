@@ -6,6 +6,8 @@ export const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
 // Options like --refresh stay on one line
 const message = (s) => esc(s).replace(/--[a-z-]+/g, '<span class="keep">$&</span>');
 const rich = (s) => esc(s).replace(/`([^`]+)`/g, '<code class="xxd-code-inline" translate="no">$1</code>');
+// A sum like 2 + 3 stays on one line
+const tie = (x) => typeof x === "string" ? x.replace(/(?<=[\d}]) ([+=]) (?=[\d{])/g, "\u00a0$1\u00a0") : Array.isArray(x) ? x.map(tie) : Object.fromEntries(Object.entries(x).map(([k, v]) => [k, tie(v)]));
 // Icons from xxd-icons: 24 grid, 1.5 stroke, miter joins
 const ICONS = {
   Globe: '<circle cx="12" cy="12" r="8.5"/><path d="M4.5 8h15M4.5 16h15"/><path d="M12 3.5c-5 5-5 12 0 17 5-5 5-12 0-17Z"/>',
@@ -58,7 +60,7 @@ const topbar = (t, lang) => `<a class="skip xxd-btn" data-variant="primary" href
 </header>`;
 
 const foot = (t) => `<footer class="foot">
-  <p>${esc(t.foot.license)} <a class="xxd-link" href="${REPO}/tree/main/site">${esc(t.foot.source)}</a></p>
+  <p>${esc(t.foot.license)} <a class="xxd-link" href="${REPO}">${esc(t.foot.source)}</a></p>
   <p>${esc(t.foot.kit)} <a class="xxd-link" href="${KIT}" translate="no">XXD UI Kit</a></p>
 </footer>`;
 
@@ -73,7 +75,8 @@ const slipRow = (key, title, wait, extra = "") => `<li class="row" data-row="${k
   <span class="row__fact" data-fact>${esc(wait)}</span>${extra}
 </li>`;
 
-export function page(t, lang, v) {
+export function page(words, lang, v) {
+  const t = tie(words);
   const { hero, toy, bench, slip, life, run, cmds, no, limits, start } = t;
   const client = { toy: { said: toy.said, check: toy.check, again: toy.again, wrong: toy.wrong, ask: toy.ask, you: toy.you }, bench: { do: bench.do, say: bench.say }, slip, copied: start.copied, copy: start.copy };
   return `${head(t, lang, v, { ...t.meta, path: home(lang.code) })}

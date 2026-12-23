@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "fixctl · “It’s fixed.” Says who?",
-    "description": "When an AI says a bug is fixed, fixctl asks for evidence: the bug was real, the same check now passes, and someone who didn’t write the fix agrees. Free and open source."
+    "description": "When an AI says a bug is fixed, fixctl asks for evidence: the bug was real, the same check now passes, and someone who didn’t write the fix agrees. Open source."
   },
   "nav": {
     "skip": "Skip to content",
@@ -67,7 +67,7 @@
     }
   },
   "slip": {
-    "title": "Evidence",
+    "title": "Evidence slip",
     "version": "Version",
     "bug": "The bug is real",
     "bugWait": "Nobody has shown it yet",
