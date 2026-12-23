@@ -1,14 +1,19 @@
 /* The site's own layer on top of XXD UI Kit. Colour, line and radius come from the kit's tokens.
  * What is ours: a large display size for titles, the evidence slip and the stamp.
  * Colour rule: the page is ink on paper. Red and green appear only where there is evidence. */
+/* Outside the layer, because the kit sets these tokens outside a layer too. */
+/* The kit gives English titles a serif. The other Latin and Cyrillic languages get the same voice here. */
+:root:is(:lang(de), :lang(fr), :lang(es), :lang(pt)) { --font-title: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif; --weight-title: var(--weight-medium); --tracking-title: -0.01em; }
+:root:lang(ru) { --font-title: Palatino, "Palatino Linotype", Georgia, serif; --weight-title: var(--weight-medium); }
+
 @layer site {
   :root { --wrap: 1120px; --band: clamp(72px, 11vw, 136px); --display: clamp(44px, 7.2vw, 88px); --title: clamp(28px, 3.6vw, 40px); }
-  /* The kit gives English titles a serif. The other Latin and Cyrillic languages get the same voice here. */
-  :root:is(:lang(de), :lang(fr), :lang(es), :lang(pt)) { --font-title: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif; --weight-title: var(--weight-medium); --tracking-title: -0.01em; }
-  :root:lang(ru) { --font-title: Palatino, "Palatino Linotype", Georgia, serif; --weight-title: var(--weight-medium); }
   :root:is(:lang(de), :lang(ru), :lang(fr), :lang(es), :lang(pt)) { --display: clamp(38px, 6vw, 72px); }
   :root:is(:lang(zh), :lang(ja), :lang(ko)) { --display: clamp(40px, 6vw, 72px); --title: clamp(26px, 3.2vw, 36px); }
+  :root:lang(ru) { --display: clamp(36px, 5vw, 60px); }
   :root:lang(ko) { word-break: keep-all; }
+  /* Break Japanese titles between phrases, not inside a word */
+  :root:lang(ja) :is(h1, h2, .life__life, .start__end) { word-break: auto-phrase; }
 
   [hidden] { display: none !important; }
   html:not(.js) .js-only { display: none; }
@@ -174,7 +179,7 @@
     .hero.wrap, .bench__grid, .life ul, .no ul, .limits dl, .run li { grid-template-columns: minmax(0, 1fr); }
     .cmds dl div { grid-template-columns: minmax(0, 1fr); }
     /* The slip comes first and gets smaller, so its stamp and the button fit on one phone screen */
-    .slip { order: -1; }
+    .slip { order: -1; margin-bottom: 12px; }
     .slip__paper { padding: 14px 16px 12px; }
     .slip ol { gap: 8px; margin-top: 10px; }
     .slip__stub { grid-auto-flow: column; align-items: center; justify-content: space-between; min-height: 64px; padding: 10px 20px; }
@@ -187,7 +192,7 @@
   @media (max-width: 480px) {
     .langs summary span { display: none; }
     .top { gap: 4px; }
-    .actions .xxd-btn { flex: 1 1 auto; }
+    .actions .xxd-btn { flex: 1 1 auto; box-sizing: border-box; max-width: 100%; height: auto; min-height: var(--control-h-lg); padding-block: 8px; line-height: 1.3; white-space: normal; }
     .editor { padding: 16px; }
     .langs ul { inset-inline-end: -64px; }
   }

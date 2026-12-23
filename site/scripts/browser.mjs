@@ -1,5 +1,6 @@
 // Opens the built site in Chrome: the demo, keyboard, themes, overflow and accessibility in every built language.
-//   npm run build && npm run test:browser        SHOTS=<folder> also saves screenshots    OG=1 also redraws public/og
+//   npm run build && npm run test:browser
+// SHOTS=<folder> also saves screenshots, OG=1 also redraws public/og, BASE_URL=https://… tests a deployed copy
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
@@ -20,7 +21,7 @@ const server = createServer((req, res) => {
   res.writeHead(200, { "content-type": `${TYPES[extname(p)] ?? "text/plain"}; charset=utf-8` }).end(readFileSync(p));
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
-const base = `http://localhost:${server.address().port}`;
+const base = process.env.BASE_URL ?? `http://localhost:${server.address().port}`;
 const browser = await chromium.launch({ channel: "chrome" });
 const langs = LANGS.filter((l) => existsSync(join(dist, home(l.code), "index.html")) && (!process.env.ONLY || process.env.ONLY.split(",").includes(l.code)));
 const problems = [];
