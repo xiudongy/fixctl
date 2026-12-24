@@ -1,0 +1,10 @@
+// Production. `npm run release` creates the DNS record and certificate for the custom domain. See README.md.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "fixctl-site",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./dist", "not_found_handling": "404-page" },
+  "routes": [{ "pattern": "fix.xiaoxiaodong.ai", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+}

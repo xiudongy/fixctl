@@ -1,0 +1,192 @@
+{
+  "meta": {
+    "title": "fixctl · « C’est réglé. » Selon qui ?",
+    "description": "Quand une IA dit qu’un bug est réglé, fixctl exige des preuves : bug réel, même contrôle réussi, validation par quelqu’un d’autre. Gratuit et open source."
+  },
+  "nav": {
+    "skip": "Aller au contenu",
+    "language": "Langue",
+    "theme": "Basculer entre thème clair et sombre",
+    "github": "GitHub",
+    "hint": "Cette page existe aussi en français.",
+    "hintGo": "Lire en français",
+    "hintClose": "Fermer"
+  },
+  "hero": {
+    "claim": "« C’est réglé. »",
+    "ask": "Selon qui ?",
+    "sub": "Quand une IA affirme avoir corrigé un bug, fixctl demande les preuves. Montrez que le bug était réel. Passez le même contrôle après le correctif. Obtenez un oui de quelqu’un qui ne l’a pas écrit. Touchez au code ensuite, et ce oui ne compte plus.",
+    "cta": "Exigez la preuve",
+    "github": "Voir sur GitHub",
+    "note": "Gratuit et open source. Fonctionne avec Codex, Claude et Antigravity."
+  },
+  "toy": {
+    "label": "Démo : une IA, une addition cassée et vous",
+    "who": "Votre IA",
+    "you": "Vous",
+    "said": [
+      "J’ai réparé la calculatrice. Tout fonctionne maintenant.",
+      "Vous avez tout à fait raison, toutes mes excuses. Là, c’est réglé.",
+      "Bien vu ! J’ai identifié la vraie source du problème.",
+      "Pardon pour la confusion. Cette fois, ça devrait marcher à coup sûr."
+    ],
+    "check": "Vérifiez vous-même",
+    "again": "Vérifier à nouveau",
+    "wrong": "Toujours faux",
+    "end": "Quatre promesses. Même réponse.",
+    "ask": "Exiger plutôt des preuves"
+  },
+  "bench": {
+    "title": "À vous d’être difficile à convaincre",
+    "lead": "Cette petite fonction est cassée exprès. Essayez de faire approuver un correctif : un honnête ou un truqué. Les règles se fichent de votre aplomb.",
+    "demo": "Démo. Elle tourne dans votre navigateur et suit l’ordre des étapes de fixctl.",
+    "code": "Le code",
+    "input": "La ligne renvoyée. Modifiez-la.",
+    "ideas": "Correctifs suggérés par votre IA",
+    "reset": "Recommencer",
+    "same": "La vraie commande :",
+    "do": {
+      "investigate": "Lancer le contrôle du code cassé",
+      "fix": "Choisir ou écrire un correctif",
+      "rejected": "Changer le correctif et avancer",
+      "unreadable": "Finir la ligne pour continuer",
+      "verify": "Refaire le contrôle du correctif",
+      "review": "Faire relire par quelqu’un d’autre",
+      "publish": "Glisser encore un changement"
+    },
+    "say": {
+      "investigate": "Avant de toucher à quoi que ce soit : le bug est-il réel ? 2 + 3 doit donner 5.",
+      "fix": "Le contrôle échoue, et c’est une bonne nouvelle. Un contrôle qui n’a jamais échoué ne prouve rien. Désormais, personne ne doit modifier le contrôle.",
+      "verify": "Nouveau code, aucune preuve pour l’instant. Il doit passer le même contrôle.",
+      "failed": "Même contrôle, mauvaise réponse : {got} au lieu de 5. Pas de preuve, pas d’approbation.",
+      "review": "5. Le contrôle passe. Mais qui a écrit le correctif ne peut pas l’approuver.",
+      "rejected": "La personne qui relit a essayé {a} + {b} et obtenu {got}, pas {want}. Ce correctif ne marche que pour l’exemple montré.",
+      "publish": "Approuvé. La personne qui relit a essayé {a} + {b} et obtenu {got}. Maintenant, changez un seul caractère et regardez le justificatif.",
+      "void": "Vous avez modifié le code, donc l’approbation disparaît. Elle valait pour cette version précise. Pas pour vous, et pas pour la tâche.",
+      "unreadable": "Cette démo ne comprend que a, b, les nombres entiers et + - * ( )."
+    }
+  },
+  "slip": {
+    "title": "Justificatif",
+    "version": "Version",
+    "bug": "Le bug est réel",
+    "bugWait": "Personne ne l’a encore montré",
+    "check": "Le même contrôle passe",
+    "checkWait": "Pas encore contrôlé",
+    "review": "Quelqu’un d’autre valide",
+    "reviewWait": "Personne n’a encore regardé",
+    "old": "ancien code",
+    "new": "le correctif",
+    "fail": "échec",
+    "pass": "succès",
+    "rejected": "renvoyé",
+    "lost": "ne compte plus",
+    "approved": "Approuvé",
+    "void": "Annulé",
+    "for": "Uniquement pour la version",
+    "stub": "Pas encore approuvé"
+  },
+  "life": {
+    "title": "Vous appliquez déjà ces règles",
+    "items": [
+      {
+        "life": "Avant de sortir la fraise, votre dentiste regarde la radio.",
+        "rule": "Montrez d’abord que le bug est réel."
+      },
+      {
+        "life": "Quand on vient de changer la serrure, vous essayez la même porte.",
+        "rule": "Passez ensuite le même contrôle sur le correctif."
+      },
+      {
+        "life": "Personne ne corrige sa propre copie.",
+        "rule": "Quelqu’un qui n’a pas écrit le correctif le relit."
+      },
+      {
+        "life": "Si le sceau du bocal est brisé, vous n’en mangez pas.",
+        "rule": "Si le code change, l’approbation est annulée."
+      }
+    ],
+    "end": "L’informatique a juste oublié de demander. fixctl le demande à chaque fois."
+  },
+  "run": {
+    "title": "La même histoire, pour de vrai",
+    "lead": "Cette fois dans un terminal. Nous avons confié à fixctl un projet de deux fichiers contenant ce bug, et tenté de tricher d’abord.",
+    "note": "Enregistré lors d’une vraie exécution hors ligne de fixctl. La sortie est abrégée aux champs utiles. Pour cette capture, la relecture était assurée par un petit script écrit pour l’occasion.",
+    "steps": [
+      "Sur l’ancien code, le contrôle échoue. Le bug est consigné, et le contrôle est figé.",
+      "On fait un commit avec la triche, `return 5`. Le contrôle passe, et les tests du projet aussi.",
+      "On tente de publier quand même.",
+      "La relecture essaie d’autres nombres et le renvoie.",
+      "On fait un commit avec un vrai correctif, puis on repasse par le contrôle et la relecture. Approuvé.",
+      "Puis on fait un commit avec une ligne de plus, juste un commentaire. L’approbation disparaît."
+    ]
+  },
+  "cmds": {
+    "title": "Cinq commandes. Une question : où est la preuve ?",
+    "lead": "Votre agent IA cherche et corrige. fixctl garde les preuves et décide de ce qui peut suivre.",
+    "items": [
+      "Prépare le projet. Ajoutez `--runtime` pour installer le skill de votre agent.",
+      "Épingle le ticket GitHub et le commit de départ, puis ouvre un worktree séparé afin que votre copie de travail reste intacte.",
+      "Vous indique, à vous ou à votre agent, ce qu’il manque encore. Ne modifie jamais rien.",
+      "Lance le contrôle figé sur l’ancien code et sur le correctif, ainsi que les tests du projet. Ajoutez `--review` pour faire appel à votre relecture indépendante.",
+      "Quand vous le demandez, ouvre ou met à jour une pull request en brouillon. Prévisualisez avec `--dry-run`."
+    ]
+  },
+  "no": {
+    "title": "Il sait très bien dire non",
+    "lead": "Voici ses vrais messages d’erreur. Chacun est un « faites-moi confiance » qui n’est pas passé.",
+    "items": [
+      "Quelqu’un veut publier avant que les preuves soient au complet.",
+      "La personne qui a écrit le correctif tente de l’approuver.",
+      "L’approbation a été rédigée pour une autre version du code.",
+      "Le contrôle a été modifié après avoir attrapé le bug.",
+      "Il y a des modifications sans commit ; personne ne peut les contrôler.",
+      "Le projet a avancé sous le correctif d’une façon qui pourrait compter."
+    ]
+  },
+  "limits": {
+    "title": "Ce qu’il ne vous promettra pas",
+    "items": [
+      {
+        "t": "Il ne fusionne jamais.",
+        "d": "Il s’arrête à une pull request en brouillon. Fusionner reste votre décision."
+      },
+      {
+        "t": "La relecture peut aussi se tromper.",
+        "d": "fixctl s’assure qu’une relecture indépendante porte bien sur cette version précise. Il ne peut pas garantir sa clairvoyance."
+      },
+      {
+        "t": "Il n’écrit pas le correctif.",
+        "d": "Vous fournissez l’agent. Vous choisissez aussi qui relit. Sans relecture, il s’arrête et attend."
+      },
+      {
+        "t": "Ce n’est pas un bac à sable.",
+        "d": "Les contrôles et les tests tournent avec vos propres droits. Pour du code auquel vous ne faites pas confiance, utilisez un bac à sable séparé."
+      }
+    ]
+  },
+  "start": {
+    "title": "Donnez à votre IA quelqu’un à qui rendre des comptes",
+    "need": "Il vous faut macOS ou Linux, Python 3.12 ou plus récent, Git, Bash et uv. Pour publier sur GitHub, il faut aussi l’outil en ligne de commande `gh`, connecté.",
+    "install": "Installez-le",
+    "project": "Préparez votre projet",
+    "agent": "Votre agent",
+    "choose": "Avant le premier ticket, choisissez qui relit.",
+    "chooseLink": "Comment configurer la relecture",
+    "ask": "Confiez le ticket 468 à votre agent",
+    "copy": "Copier",
+    "copied": "Copié",
+    "docs": "Comprendre le fonctionnement des preuves",
+    "end": "La prochaine fois qu’on vous dit « C’est réglé. », demandez à voir le justificatif."
+  },
+  "foot": {
+    "license": "fixctl est sous licence MIT.",
+    "kit": "Interface réalisée avec",
+    "source": "Code source de ce site"
+  },
+  "lost": {
+    "title": "« La page est juste là. »",
+    "text": "Nous avons vérifié. Elle n’y est pas.",
+    "home": "Aller à la page d’accueil"
+  }
+}

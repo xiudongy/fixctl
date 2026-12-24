@@ -1,0 +1,9 @@
+// Preview: static files on Cloudflare Workers at a workers.dev address. It never touches fix.xiaoxiaodong.ai.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "fixctl-site-preview",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./dist", "not_found_handling": "404-page" },
+  "workers_dev": true,
+  "preview_urls": false
+}

@@ -1,0 +1,21 @@
+{
+  "name": "fixctl-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/",
+    "check": "node scripts/check.mjs",
+    "dev": "npm run build && wrangler dev --port 4480",
+    "test:browser": "node scripts/browser.mjs",
+    "og": "OG=1 node scripts/browser.mjs",
+    "sync-ui": "node scripts/sync-ui.mjs",
+    "preview": "PREVIEW=1 npm run build && npm run check && wrangler deploy",
+    "release": "npm test && npm run build && npm run check && wrangler deploy --config wrangler.production.jsonc"
+  },
+  "devDependencies": {
+    "axe-core": "^4.11.0",
+    "playwright-core": "^1.57.0",
+    "wrangler": "4.127.1"
+  }
+}

@@ -1,0 +1,192 @@
+{
+  "meta": {
+    "title": "fixctl · “Tá resolvido.” Segundo quem?",
+    "description": "Quando uma IA diz que corrigiu um bug, o fixctl pede provas: ele era real, a mesma checagem agora passa e quem não escreveu concorda. Grátis e código aberto."
+  },
+  "nav": {
+    "skip": "Pular para o conteúdo",
+    "language": "Idioma",
+    "theme": "Alternar entre tema claro e escuro",
+    "github": "GitHub",
+    "hint": "Esta página também está disponível em português.",
+    "hintGo": "Ler em português",
+    "hintClose": "Fechar"
+  },
+  "hero": {
+    "claim": "“Tá resolvido.”",
+    "ask": "Segundo quem?",
+    "sub": "Quando uma IA diz que corrigiu um bug, o fixctl pede provas. Mostre que o bug era real. Depois de corrigir, passe na mesma checagem. Consiga o sim de quem não escreveu a correção. Se o código mudar depois, esse sim não vale mais.",
+    "cta": "Faça ela provar",
+    "github": "Ver no GitHub",
+    "note": "Grátis e de código aberto. Funciona com Codex, Claude e Antigravity."
+  },
+  "toy": {
+    "label": "Demo: uma IA, uma soma quebrada e você",
+    "who": "Sua IA",
+    "you": "Você",
+    "said": [
+      "Corrigi a calculadora. Agora está tudo funcionando.",
+      "Você tem razão, desculpe por isso. Agora está corrigido.",
+      "Boa observação! Desta vez encontrei a causa real.",
+      "Peço desculpas pela confusão. Agora com certeza vai funcionar."
+    ],
+    "check": "Confira por conta própria",
+    "again": "Checar de novo",
+    "wrong": "Continua errado",
+    "end": "Quatro promessas. Mesma resposta.",
+    "ask": "Melhor pedir provas"
+  },
+  "bench": {
+    "title": "Sua vez de ser difícil de convencer",
+    "lead": "Esta funçãozinha está quebrada de propósito. Tente aprovar uma correção: uma honesta ou uma trapaça. As regras não ligam para quanta certeza você demonstra.",
+    "demo": "Demo. Roda no seu navegador e segue a ordem de passos do fixctl.",
+    "code": "O código",
+    "input": "A linha que é retornada. Edite.",
+    "ideas": "Correções que sua IA sugere",
+    "reset": "Recomeçar",
+    "same": "O comando real:",
+    "do": {
+      "investigate": "Rodar checagem no código com bug",
+      "fix": "Escolha ou escreva uma correção",
+      "rejected": "Mude a correção para seguir",
+      "unreadable": "Termine a linha para seguir",
+      "verify": "Rodar a mesma checagem na correção",
+      "review": "Pedir revisão a quem não escreveu",
+      "publish": "Fazer mais uma mudança de fininho"
+    },
+    "say": {
+      "investigate": "Antes de alguém corrigir qualquer coisa: o bug é real? 2 + 3 deveria dar 5.",
+      "fix": "Falhou, e isso é uma boa notícia. Uma checagem que nunca falhou não prova nada. Daqui em diante, ninguém pode mexer na checagem.",
+      "verify": "Código novo, sem provas ainda. Ele tem que encarar a mesma checagem.",
+      "failed": "Mesma checagem, resposta errada: {got} em vez de 5. Sem prova, sem aprovação.",
+      "review": "5. A checagem passou. Mas quem escreveu a correção não pode aprovar.",
+      "rejected": "Quem revisou testou {a} + {b} e deu {got}, não {want}. Essa correção só funciona para o exemplo que viu.",
+      "publish": "Aprovado. Quem revisou testou {a} + {b} e deu {got}. Agora mude um caractere e olhe para o comprovante.",
+      "void": "Você mudou o código, então a aprovação sumiu. Ela pertencia àquela versão exata. Não a você, nem à tarefa.",
+      "unreadable": "Esta demo só entende a, b, números inteiros e + - * ( )."
+    }
+  },
+  "slip": {
+    "title": "Comprovante",
+    "version": "Versão",
+    "bug": "O bug é real",
+    "bugWait": "Ninguém mostrou ainda",
+    "check": "A mesma checagem passa",
+    "checkWait": "Sem checagem ainda",
+    "review": "Outra pessoa concorda",
+    "reviewWait": "Ninguém olhou ainda",
+    "old": "código antigo",
+    "new": "a correção",
+    "fail": "falhou",
+    "pass": "passou",
+    "rejected": "devolvida",
+    "lost": "não vale mais",
+    "approved": "Aprovado",
+    "void": "Anulado",
+    "for": "Só para a versão",
+    "stub": "Sem aprovação ainda"
+  },
+  "life": {
+    "title": "Você já vive por essas regras",
+    "items": [
+      {
+        "life": "Dentista olha o raio X antes de pegar a broca.",
+        "rule": "Primeiro mostre que o bug é real."
+      },
+      {
+        "life": "Depois que consertam a fechadura, você testa a mesma porta.",
+        "rule": "Depois rode a mesma checagem na correção."
+      },
+      {
+        "life": "Ninguém corrige a própria prova.",
+        "rule": "Quem não escreveu a correção faz a revisão."
+      },
+      {
+        "life": "Se o lacre do pote estiver rompido, você não come.",
+        "rule": "Se o código mudar, a aprovação é anulada."
+      }
+    ],
+    "end": "Em software, só esqueceram de cobrar. O fixctl cobra toda vez."
+  },
+  "run": {
+    "title": "A mesma história, de verdade",
+    "lead": "Desta vez em um terminal. Demos ao fixctl um projeto de dois arquivos com esse bug e tentamos trapacear primeiro.",
+    "note": "Gravado de uma execução offline real do fixctl. A saída foi encurtada para mostrar só os campos que importam. Quem fez a revisão foi um script curto que escrevemos para esta gravação.",
+    "steps": [
+      "No código antigo, a checagem falha. O bug fica registrado, e a checagem é congelada.",
+      "Fazemos o commit da trapaça, `return 5`. A checagem passa, e os testes do projeto também.",
+      "Tentamos publicar mesmo assim.",
+      "Quem revisa testa outros números e manda de volta.",
+      "Fazemos o commit de uma correção de verdade e passamos pela checagem e pela revisão de novo. Aprovado.",
+      "Depois fazemos o commit de mais uma linha, só um comentário. A aprovação sumiu."
+    ]
+  },
+  "cmds": {
+    "title": "Cinco comandos. Uma pergunta: cadê a prova?",
+    "lead": "Seu agente de IA investiga e faz a correção. O fixctl guarda as provas e decide o que pode acontecer depois.",
+    "items": [
+      "Configura o projeto. Adicione `--runtime` para instalar a skill para o seu agente.",
+      "Fixa a issue do GitHub e o commit inicial, e abre uma worktree separada para deixar seu checkout limpo.",
+      "Mostra para você, ou para o seu agente, o que ainda está faltando. Nunca altera nada.",
+      "Roda a checagem congelada no código antigo e na correção, além dos testes do projeto. Adicione `--review` para chamar quem faz sua revisão independente.",
+      "Quando você mandar, abre ou atualiza um pull request em rascunho. Veja uma prévia com `--dry-run`."
+    ]
+  },
+  "no": {
+    "title": "Ele é muito bom em dizer não",
+    "lead": "Estas são as mensagens de erro reais dele. Cada uma é um “confia em mim” que não colou.",
+    "items": [
+      "Alguém quer publicar antes que as provas estejam completas.",
+      "Quem escreveu a correção tenta aprová-la.",
+      "A aprovação foi registrada para outra versão do código.",
+      "A checagem foi editada depois de pegar o bug.",
+      "Há mudanças sem commit, então ninguém consegue checá-las.",
+      "O projeto avançou por baixo da correção de um jeito que pode importar."
+    ]
+  },
+  "limits": {
+    "title": "O que ele não promete a você",
+    "items": [
+      {
+        "t": "Ele nunca faz merge.",
+        "d": "Ele para em um pull request em rascunho. Fazer o merge continua sendo decisão sua."
+      },
+      {
+        "t": "Quem revisa também pode errar.",
+        "d": "O fixctl garante que exista uma revisão independente para esta versão exata. Só não tem como dar sabedoria a quem revisa."
+      },
+      {
+        "t": "Ele não escreve a correção.",
+        "d": "Você traz o agente. E também configura quem revisa. Sem ninguém para revisar, ele para e espera."
+      },
+      {
+        "t": "Ele não é um sandbox.",
+        "d": "Checagens e testes rodam com as suas permissões. Para código em que você não confia, use um sandbox separado."
+      }
+    ]
+  },
+  "start": {
+    "title": "Dê à sua IA alguém a quem prestar contas",
+    "need": "Você precisa de macOS ou Linux, Python 3.12 ou mais recente, Git, Bash e uv. Para enviar ao GitHub, também precisa da ferramenta de linha de comando `gh`, com a conta conectada.",
+    "install": "Instale",
+    "project": "Configure seu projeto",
+    "agent": "Seu agente",
+    "choose": "Antes da primeira issue, escolha quem revisa.",
+    "chooseLink": "Como configurar quem revisa",
+    "ask": "Passe a issue 468 para o seu agente",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "docs": "Leia como as provas funcionam",
+    "end": "Da próxima vez que você ouvir “Tá resolvido.”, peça para ver o comprovante."
+  },
+  "foot": {
+    "license": "O fixctl tem licença MIT.",
+    "kit": "Interface feita com",
+    "source": "Código-fonte deste site"
+  },
+  "lost": {
+    "title": "“A página está bem aqui.”",
+    "text": "Checamos. Não está.",
+    "home": "Ir para a página inicial"
+  }
+}
