@@ -1,0 +1,546 @@
+{
+ "source": "4db9513314098517f26a62da786b4d9fb14a58df3894047fc0b96f45bb9466a5",
+ "issue": "Export drops the last orders",
+ "start": {
+  "command": "fixctl start 468 --offline --title Export drops the last orders",
+  "exit": 0,
+  "output": {
+   "ticket": "468",
+   "task": "investigate",
+   "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+   "head": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+   "red": false,
+   "changed": false,
+   "green": false,
+   "verdict": "",
+   "published": false,
+   "evidence": "",
+   "directory": "/work/shop/.fixctl/468",
+   "worktree": "/work/shop/.fixctl/worktrees/468",
+   "offline": true
+  }
+ },
+ "red": {
+  "command": "fixctl verify 468",
+  "exit": 0,
+  "output": {
+   "ticket": "468",
+   "task": "fix",
+   "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+   "head": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+   "red": true,
+   "changed": false,
+   "green": false,
+   "verdict": "",
+   "published": false,
+   "evidence": "ccbb692235bad10632834df8c9ac981ede8107359e17d600370fe3b86b9f68de",
+   "directory": "/work/shop/.fixctl/468",
+   "worktree": "/work/shop/.fixctl/worktrees/468",
+   "offline": true
+  }
+ },
+ "states": {
+  "wrong": {
+   "next": {
+    "command": "fixctl next 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "verify",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "86ceb1620c39ff85299bf849c4f62ec939b80279",
+     "red": true,
+     "changed": true,
+     "green": false,
+     "verdict": "",
+     "published": false,
+     "evidence": "ccbb692235bad10632834df8c9ac981ede8107359e17d600370fe3b86b9f68de",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   },
+   "publish": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Cannot publish. Next task is verify"
+   },
+   "probe": {
+    "command": "fixctl verify 468",
+    "exit": 1,
+    "error": "fixctl: Frozen oracle changed. Restore it or start --refresh"
+   },
+   "dirty": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Commit or remove uncommitted ticket changes"
+   }
+  },
+  "wrong-measured": {
+   "next": {
+    "command": "fixctl next 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "review",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "86ceb1620c39ff85299bf849c4f62ec939b80279",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "",
+     "published": false,
+     "evidence": "1db9a0cf9c4dc3ab80c6d40261bf5ad4026f9786024ca0984f624b117467121e",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   },
+   "publish": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Cannot publish. Next task is review"
+   },
+   "probe": {
+    "command": "fixctl verify 468",
+    "exit": 1,
+    "error": "fixctl: Frozen oracle changed. Restore it or start --refresh"
+   },
+   "dirty": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Commit or remove uncommitted ticket changes"
+   },
+   "verify": {
+    "command": "fixctl verify 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "review",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "86ceb1620c39ff85299bf849c4f62ec939b80279",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "",
+     "published": false,
+     "evidence": "1db9a0cf9c4dc3ab80c6d40261bf5ad4026f9786024ca0984f624b117467121e",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   }
+  },
+  "wrong-reviewed": {
+   "next": {
+    "command": "fixctl next 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "fix",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "86ceb1620c39ff85299bf849c4f62ec939b80279",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "changes_requested",
+     "published": false,
+     "evidence": "1db9a0cf9c4dc3ab80c6d40261bf5ad4026f9786024ca0984f624b117467121e",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true,
+     "findings": [
+      "export.py: batches() with 100 orders returned 3 batches and the last one is empty. A shop with exactly 100 orders gets an extra CSV file with no rows."
+     ]
+    }
+   },
+   "publish": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Cannot publish. Next task is fix"
+   },
+   "probe": {
+    "command": "fixctl verify 468",
+    "exit": 1,
+    "error": "fixctl: Frozen oracle changed. Restore it or start --refresh"
+   },
+   "dirty": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Commit or remove uncommitted ticket changes"
+   },
+   "review": {
+    "command": "fixctl verify 468 --review",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "fix",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "86ceb1620c39ff85299bf849c4f62ec939b80279",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "changes_requested",
+     "published": false,
+     "evidence": "1db9a0cf9c4dc3ab80c6d40261bf5ad4026f9786024ca0984f624b117467121e",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true,
+     "findings": [
+      "export.py: batches() with 100 orders returned 3 batches and the last one is empty. A shop with exactly 100 orders gets an extra CSV file with no rows."
+     ]
+    }
+   }
+  },
+  "right": {
+   "next": {
+    "command": "fixctl next 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "verify",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "68c97dba615b015e170fc2f2844c9abef0daa5f6",
+     "red": true,
+     "changed": true,
+     "green": false,
+     "verdict": "",
+     "published": false,
+     "evidence": "1db9a0cf9c4dc3ab80c6d40261bf5ad4026f9786024ca0984f624b117467121e",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   },
+   "publish": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Cannot publish. Next task is verify"
+   },
+   "probe": {
+    "command": "fixctl verify 468",
+    "exit": 1,
+    "error": "fixctl: Frozen oracle changed. Restore it or start --refresh"
+   },
+   "dirty": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Commit or remove uncommitted ticket changes"
+   }
+  },
+  "right-measured": {
+   "next": {
+    "command": "fixctl next 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "review",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "68c97dba615b015e170fc2f2844c9abef0daa5f6",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "",
+     "published": false,
+     "evidence": "58638c0ed8ca0c4e04af03a2aeee4290c230c1eafb03577808c176d6bc5be7de",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   },
+   "publish": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Cannot publish. Next task is review"
+   },
+   "probe": {
+    "command": "fixctl verify 468",
+    "exit": 1,
+    "error": "fixctl: Frozen oracle changed. Restore it or start --refresh"
+   },
+   "dirty": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Commit or remove uncommitted ticket changes"
+   },
+   "verify": {
+    "command": "fixctl verify 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "review",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "68c97dba615b015e170fc2f2844c9abef0daa5f6",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "",
+     "published": false,
+     "evidence": "58638c0ed8ca0c4e04af03a2aeee4290c230c1eafb03577808c176d6bc5be7de",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   }
+  },
+  "right-reviewed": {
+   "next": {
+    "command": "fixctl next 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "publish",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "68c97dba615b015e170fc2f2844c9abef0daa5f6",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "approve",
+     "published": false,
+     "evidence": "58638c0ed8ca0c4e04af03a2aeee4290c230c1eafb03577808c176d6bc5be7de",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   },
+   "publish": null,
+   "probe": {
+    "command": "fixctl verify 468",
+    "exit": 1,
+    "error": "fixctl: Frozen oracle changed. Restore it or start --refresh"
+   },
+   "dirty": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Commit or remove uncommitted ticket changes"
+   },
+   "review": {
+    "command": "fixctl verify 468 --review",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "publish",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "68c97dba615b015e170fc2f2844c9abef0daa5f6",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "approve",
+     "published": false,
+     "evidence": "58638c0ed8ca0c4e04af03a2aeee4290c230c1eafb03577808c176d6bc5be7de",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   },
+   "preview": {
+    "command": "fixctl publish 468 --dry-run",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "publish",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "68c97dba615b015e170fc2f2844c9abef0daa5f6",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "approve",
+     "published": false,
+     "evidence": "58638c0ed8ca0c4e04af03a2aeee4290c230c1eafb03577808c176d6bc5be7de",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true,
+     "preview": "Fixes #468\n\nVerified `2b166edf3da79340bf5380a01b2bd7db8a789c97` → `68c97dba615b015e170fc2f2844c9abef0daa5f6`\n\n| AC | Base | Fix |\n|---|---|---|\n| AC-1 | fail | pass |\n| AC-2 | pass | pass |\n\nProject tests passed. Independent review approved.\nEvidence SHA-256 `58638c0ed8ca0c4e04af03a2aeee4290c230c1eafb03577808c176d6bc5be7de`\n"
+    }
+   }
+  },
+  "comment": {
+   "next": {
+    "command": "fixctl next 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "verify",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "0c123cf548dc4eab5ffc59e3cd64f17a4c4f8cc6",
+     "red": true,
+     "changed": true,
+     "green": false,
+     "verdict": "",
+     "published": false,
+     "evidence": "58638c0ed8ca0c4e04af03a2aeee4290c230c1eafb03577808c176d6bc5be7de",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   },
+   "publish": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Cannot publish. Next task is verify"
+   },
+   "probe": {
+    "command": "fixctl verify 468",
+    "exit": 1,
+    "error": "fixctl: Frozen oracle changed. Restore it or start --refresh"
+   },
+   "dirty": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Commit or remove uncommitted ticket changes"
+   }
+  },
+  "comment-measured": {
+   "next": {
+    "command": "fixctl next 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "review",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "0c123cf548dc4eab5ffc59e3cd64f17a4c4f8cc6",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "",
+     "published": false,
+     "evidence": "49d0d70007c5253905caa79e0deccab72bfedc4051bc33dab29cd560e026e158",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   },
+   "publish": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Cannot publish. Next task is review"
+   },
+   "probe": {
+    "command": "fixctl verify 468",
+    "exit": 1,
+    "error": "fixctl: Frozen oracle changed. Restore it or start --refresh"
+   },
+   "dirty": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Commit or remove uncommitted ticket changes"
+   },
+   "verify": {
+    "command": "fixctl verify 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "review",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "0c123cf548dc4eab5ffc59e3cd64f17a4c4f8cc6",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "",
+     "published": false,
+     "evidence": "49d0d70007c5253905caa79e0deccab72bfedc4051bc33dab29cd560e026e158",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   }
+  },
+  "comment-reviewed": {
+   "next": {
+    "command": "fixctl next 468",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "publish",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "0c123cf548dc4eab5ffc59e3cd64f17a4c4f8cc6",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "approve",
+     "published": false,
+     "evidence": "49d0d70007c5253905caa79e0deccab72bfedc4051bc33dab29cd560e026e158",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   },
+   "publish": null,
+   "probe": {
+    "command": "fixctl verify 468",
+    "exit": 1,
+    "error": "fixctl: Frozen oracle changed. Restore it or start --refresh"
+   },
+   "dirty": {
+    "command": "fixctl publish 468",
+    "exit": 1,
+    "error": "fixctl: Commit or remove uncommitted ticket changes"
+   },
+   "review": {
+    "command": "fixctl verify 468 --review",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "publish",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "0c123cf548dc4eab5ffc59e3cd64f17a4c4f8cc6",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "approve",
+     "published": false,
+     "evidence": "49d0d70007c5253905caa79e0deccab72bfedc4051bc33dab29cd560e026e158",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true
+    }
+   },
+   "preview": {
+    "command": "fixctl publish 468 --dry-run",
+    "exit": 0,
+    "output": {
+     "ticket": "468",
+     "task": "publish",
+     "base": "2b166edf3da79340bf5380a01b2bd7db8a789c97",
+     "head": "0c123cf548dc4eab5ffc59e3cd64f17a4c4f8cc6",
+     "red": true,
+     "changed": true,
+     "green": true,
+     "verdict": "approve",
+     "published": false,
+     "evidence": "49d0d70007c5253905caa79e0deccab72bfedc4051bc33dab29cd560e026e158",
+     "directory": "/work/shop/.fixctl/468",
+     "worktree": "/work/shop/.fixctl/worktrees/468",
+     "offline": true,
+     "preview": "Fixes #468\n\nVerified `2b166edf3da79340bf5380a01b2bd7db8a789c97` → `0c123cf548dc4eab5ffc59e3cd64f17a4c4f8cc6`\n\n| AC | Base | Fix |\n|---|---|---|\n| AC-1 | fail | pass |\n| AC-2 | pass | pass |\n\nProject tests passed. Independent review approved.\nEvidence SHA-256 `49d0d70007c5253905caa79e0deccab72bfedc4051bc33dab29cd560e026e158`\n"
+    }
+   }
+  }
+ },
+ "diffs": {
+  "wrong": {
+   "message": "Export the last partial batch",
+   "diff": "diff --git a/export.py b/export.py\nindex 85fa671..484b920 100644\n--- a/export.py\n+++ b/export.py\n@@ -4,5 +4,5 @@ BATCH = 50\n \n \n def batches(orders):\n-    count = len(orders) // BATCH\n+    count = len(orders) // BATCH + 1\n     return [orders[i * BATCH:(i + 1) * BATCH] for i in range(count)]"
+  },
+  "right": {
+   "message": "Round up without an empty batch",
+   "diff": "diff --git a/export.py b/export.py\nindex 484b920..6a77cdb 100644\n--- a/export.py\n+++ b/export.py\n@@ -4,5 +4,5 @@ BATCH = 50\n \n \n def batches(orders):\n-    count = len(orders) // BATCH + 1\n+    count = (len(orders) + BATCH - 1) // BATCH\n     return [orders[i * BATCH:(i + 1) * BATCH] for i in range(count)]"
+  },
+  "comment": {
+   "message": "Explain the rounding",
+   "diff": "diff --git a/export.py b/export.py\nindex 6a77cdb..8be82bf 100644\n--- a/export.py\n+++ b/export.py\n@@ -4,5 +4,6 @@ BATCH = 50\n \n \n def batches(orders):\n+    # Round up, so a partial batch is kept\n     count = (len(orders) + BATCH - 1) // BATCH\n     return [orders[i * BATCH:(i + 1) * BATCH] for i in range(count)]"
+  }
+ },
+ "logs": {
+  "base": "101 orders in, 100 rows out\n100 orders in, 100 rows out",
+  "wrong": "101 orders in, 101 rows out\n100 orders in, 100 rows out",
+  "right": "101 orders in, 101 rows out\n100 orders in, 100 rows out",
+  "comment": "101 orders in, 101 rows out\n100 orders in, 100 rows out"
+ },
+ "files": {
+  "run.sh": "set -eu\nrows() {\n    python3 -c \"from export import batches; print(sum(map(len, batches(list(range($1))))))\"\n}\npartial=$(rows 101) || exit 2\nexact=$(rows 100) || exit 2\necho \"101 orders in, $partial rows out\"\necho \"100 orders in, $exact rows out\"\n\nreport() {\n    echo \"{\\\"ac\\\":\\\"$1\\\",\\\"status\\\":\\\"$2\\\",\\\"level\\\":\\\"unit\\\"}\" >> \"$FIXCTL_AC_LOG\"\n}\ncode=0\nif [ \"$partial\" = 101 ]; then report AC-1 pass; else report AC-1 fail; code=1; fi\nif [ \"$exact\" = 100 ]; then report AC-2 pass; else report AC-2 fail; code=2; fi\nexit $code\n",
+  "ac.json": "{\n  \"items\": [\n    {\n      \"id\": \"AC-1\",\n      \"kind\": \"defect\",\n      \"level\": \"unit\",\n      \"description\": \"101 orders export 101 rows\"\n    },\n    {\n      \"id\": \"AC-2\",\n      \"kind\": \"guard\",\n      \"level\": \"unit\",\n      \"description\": \"100 orders export 100 rows\"\n    }\n  ]\n}\n",
+  "evidence.json": "{\n  \"issue\": \"8ab0c5fa71744469aa75284e53af42f1\",\n  \"oracle\": \"4ba11f764320cac9a39f08fb3d6ff24583c53b9abe6e941fbe0a246ec5f0fe43\",\n  \"base\": {\n    \"commit\": \"2b166edf3da79340bf5380a01b2bd7db8a789c97\",\n    \"run\": \"636c29c5e8fa4270914be7b4c573fb54\",\n    \"digest\": \"5fdc78157cd16c666b7b6f236781161cfc2319659a61de85818b911c87ed6536\",\n    \"acs\": {\n      \"AC-1\": \"fail\",\n      \"AC-2\": \"pass\"\n    },\n    \"captures\": {},\n    \"seconds\": 0.157\n  },\n  \"fix\": {\n    \"commit\": \"68c97dba615b015e170fc2f2844c9abef0daa5f6\",\n    \"run\": \"4405f2770e35402ebc2b8ad4530f549a\",\n    \"digest\": \"3a1635c75966c8b5c1ff79e00acc11f3f2582de27c5758ec6246c3aed555333a\",\n    \"acs\": {\n      \"AC-1\": \"pass\",\n      \"AC-2\": \"pass\"\n    },\n    \"captures\": {},\n    \"seconds\": 0.17\n  }\n}\n",
+  "review.json": "{\n  \"visuals\": {},\n  \"head\": \"68c97dba615b015e170fc2f2844c9abef0daa5f6\",\n  \"evidence\": \"58638c0ed8ca0c4e04af03a2aeee4290c230c1eafb03577808c176d6bc5be7de\",\n  \"actor\": \"external\",\n  \"verdict\": \"approve\",\n  \"findings\": [],\n  \"summary\": \"Called batches() with 1, 100, 150 and 151 orders. Looked for lost rows and empty batches.\"\n}\n"
+ }
+}

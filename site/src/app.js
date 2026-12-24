@@ -1,9 +1,7 @@
-import { check, edit, readable, review, start, task } from "./bench.js";
+import { START, bars, parse, record, steps } from "./demo.js";
 
 const $ = (id) => document.getElementById(id);
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
-const minus = (n) => (typeof n !== "number" || Number.isSafeInteger(n) ? String(n) : n.toExponential(1)).replace("-", "−");
-const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, k) => minus(values[k]));
 
 $("theme")?.addEventListener("click", () => {
   const dark = document.documentElement.dataset.theme === "dark";
@@ -12,152 +10,113 @@ $("theme")?.addEventListener("click", () => {
 
 // Language menu: Escape and a click elsewhere close it, like any menu
 const langs = document.querySelector(".langs");
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && langs.open) { langs.open = false; langs.querySelector("summary").focus(); } });
-document.addEventListener("click", (e) => { if (!langs.contains(e.target)) langs.open = false; });
-langs.addEventListener("focusout", (e) => { if (e.relatedTarget && !langs.contains(e.relatedTarget)) langs.open = false; });
+if (langs) {
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && langs.open) { langs.open = false; langs.querySelector("summary").focus(); } });
+  document.addEventListener("click", (e) => { if (!langs.contains(e.target)) langs.open = false; });
+  langs.addEventListener("focusout", (e) => { if (e.relatedTarget && !langs.contains(e.relatedTarget)) langs.open = false; });
+}
 
-if ($("words")) main(JSON.parse($("words").textContent));
-offerLanguage();
-
-function main(words) {
-  toy(words.toy);
-  bench(words);
+if ($("words")) {
+  const words = JSON.parse($("words").textContent);
+  demo(words, JSON.parse($("replay").textContent));
   install(words);
 }
+offerLanguage();
 
-/** Hero: check the claim yourself. It breaks the same promise until you ask for proof. */
-function toy(w) {
-  const button = $("toy-check");
-  let checks = 0;
-  document.querySelector('.hero a[href="#bench"]').addEventListener("click", (e) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    e.preventDefault();
-    enterBench();
-  });
-  button.addEventListener("click", async () => {
-    if (checks >= w.said.length) {
-      enterBench();
-      return;
-    }
-    checks++;
-    $("claim").dataset.doubt = checks;
-    $("sum").textContent = "−1";
-    $("sum").dataset.state = "fail";
-    if (checks === w.said.length) {
-      $("toy-verdict").textContent = $("toy-verdict").dataset.end;
-      button.textContent = w.ask;
-      button.dataset.variant = "primary";
-      return;
-    }
-    $("toy-verdict").textContent = `${w.wrong} × ${checks}`;
-    const now = checks;
-    button.textContent = w.again;
-    await wait(600);
-    if (now !== checks) return;
-    $("said").textContent = w.said[checks];
-    replay($("said").parentElement);
-    $("sum").textContent = "?";
-    $("sum").dataset.state = "wait";
-  });
-}
-
-/** The part of the page the reader can see: without the phone keyboard and the language hint. */
-function visible() {
-  const v = window.visualViewport, top = v?.offsetTop ?? 0;
-  const hint = document.querySelector(".hint")?.getBoundingClientRect().top ?? Infinity;
-  return { top: top + 16, bottom: Math.min(top + (v?.height ?? innerHeight), hint) - 16 };
-}
-const scroll = (by) => { if (Math.abs(by) >= 1) scrollBy({ top: by, behavior: calm.matches ? "instant" : "smooth" }); };
-
-/** Start at the title if the next button fits below it. On a phone the button wins. */
-function enterBench() {
-  const see = visible();
-  scroll(Math.max($("bench").getBoundingClientRect().top - see.top, $("next").getBoundingClientRect().bottom - see.bottom));
-  $("next").focus({ preventScroll: true });
-}
-
-/** Scroll as little as possible until all of these are on screen. If they don't fit, the topmost wins. */
-function reveal(...elements) {
-  const see = visible(), boxes = elements.map((el) => el.getBoundingClientRect());
-  const top = Math.min(...boxes.map((b) => b.top)) - see.top, bottom = Math.max(...boxes.map((b) => b.bottom)) - see.bottom;
-  scroll(top < 0 ? top : Math.max(0, Math.min(bottom, top)));
-}
-
-function bench({ bench: w, slip }) {
-  let s = start();
-  let busy = false;
-  const input = $("code"), next = $("next");
-  const COMMAND = { investigate: "fixctl verify 468", fix: "git commit", verify: "fixctl verify 468", review: "fixctl verify 468 --review", publish: "git commit" };
-
-  const phrase = () => {
-    const now = task(s);
-    if (now === "fix") return s.verdict ? [w.do.rejected, fill(w.say.rejected, s.tried)] : [w.do.fix, w.say.fix];
-    if (now === "verify" && !readable(s)) return [w.do.unreadable, w.say.unreadable];
-    if (now === "verify" && s.failed) return [w.do.rejected, fill(w.say.failed, s)];
-    if (now === "verify" && s.lost) return [w.do.verify, w.say.void];
-    if (now === "publish") return [w.do.publish, fill(w.say.publish, s.tried)];
-    return [w.do[now], w.say[now]];
+function demo({ demo: w, record: r }, { base, commits, logs, states }) {
+  let state = START, previewed = false, busy = false;
+  const short = (sha) => sha.slice(0, 7);
+  const el = (tag, props = {}, ...kids) => { const x = Object.assign(document.createElement(tag), props); x.append(...kids); return x; };
+  const commit = (sha) => {
+    const tag = el("span", { className: "commit", dir: "ltr", translate: false });
+    tag.innerHTML = `<svg class="print" viewBox="0 0 38 18" width="38" height="18" aria-hidden="true" focusable="false">${bars(sha)}</svg>`;
+    tag.append(el("code", { textContent: short(sha) }));
+    return tag;
   };
-  const row = (key, state, fact) => {
-    const el = document.querySelector(`[data-row="${key}"]`);
-    el.dataset.state = state;
-    el.querySelector("[data-fact]").textContent = fact;
-  };
-  const sum = (a, b, got) => `${minus(a)}\u00a0+\u00a0${minus(b)}\u00a0=\u00a0${minus(got)}`;
+  const lines = (list) => list.flatMap(([kind, text], i) => { const x = el("span", { textContent: text }); x.dataset.line = kind; return i ? ["\n", x] : [x]; });
+  const print = (...answers) => $("output").replaceChildren(...lines(answers.flatMap((a) => [["cmd", `$ ${a.command}`], ...(a.text ? [[a.ok ? "out" : "no", a.text]] : [])])));
+  const git = (message) => ({ command: `git commit -am "${message}"`, ok: true });
 
-  /** Returns true when the stamp comes down: approved or void. */
+  function entry(key, x, fact) {
+    const li = document.querySelector(`[data-entry="${key}"]`);
+    li.dataset.state = x.state;
+    li.querySelector("[data-state-text]").textContent = r[x.state];
+    li.querySelector("[data-fact]").replaceChildren(fact);
+    li.querySelector("[data-commit]").replaceChildren(...(x.sha ? [commit(x.sha)] : []));
+  }
+  const stale = (x) => (x.state === "outdated" ? r.stale.replace("{sha}", short(x.sha)) : r.none);
+
   function draw() {
-    const now = task(s), [label, say] = phrase();
-    const stuck = now === "fix" || (now === "verify" && (s.failed || !readable(s)));
-    next.textContent = label;
-    next.setAttribute("aria-disabled", stuck);
-    if ($("say").textContent !== say) $("say").textContent = say;
-    $("say").dataset.tone = s.lost || s.failed || s.verdict === "changes_requested" ? "no" : s.verdict === "approve" ? "yes" : "";
-    $("same").textContent = COMMAND[now];
-    $("version").textContent = s.head;
-    $("reset").hidden = !s.red;
-    input.readOnly = !s.red;
-    if (input.value !== s.code) input.value = s.code;
-    for (const b of document.querySelectorAll("[data-idea]")) {
-      b.setAttribute("aria-disabled", !s.red);
-      b.setAttribute("aria-pressed", s.red && b.dataset.idea === s.code);
-    }
-    row("bug", s.red ? "red" : "wait", s.red ? `${slip.old}: ${sum(2, 3, -1)} · ${slip.fail}` : slip.bugWait);
-    row("check", s.green ? "pass" : s.failed ? "fail" : s.lost ? "lost" : "wait",
-      s.green ? `${slip.new}: ${sum(2, 3, 5)} · ${slip.pass}` : s.failed ? `${slip.new}: ${sum(2, 3, s.got)} · ${slip.fail}` : s.lost ? slip.lost : slip.checkWait);
-    row("review", s.verdict === "approve" ? "pass" : s.verdict ? "fail" : s.lost ? "lost" : "wait",
-      s.verdict ? `${sum(s.tried.a, s.tried.b, s.tried.got)} · ${s.verdict === "approve" ? slip.pass : slip.rejected}` : s.lost ? slip.lost : slip.reviewWait);
-    const stub = s.verdict === "approve" ? "approved" : s.lost ? "void" : "wait";
-    const stamped = $("stub").dataset.state !== stub && stub !== "wait";
-    if ($("stub").dataset.state !== stub) {
-      $("stub").dataset.state = stub;
-      $("stamp").textContent = { approved: slip.approved, void: slip.void, wait: slip.stub }[stub];
-      if (stub === "approved") $("stub-for").replaceChildren(`${slip.for} `, code(s.head));
-      if (stub === "wait") $("stub-for").textContent = "";
-    }
-    return stamped;
+    const { commit: name } = parse(state), now = commits[name], { task } = states[state], { fix, review } = record(state, commits);
+    $("message").textContent = now.message;
+    $("head").replaceChildren(commit(now.sha));
+    $("diff").replaceChildren(...lines(now.diff.map((l) => [{ "+": "add", "-": "del", "@": "at" }[l[0]] ?? "", l])));
+    entry("fix", fix, fix.state === "pass" ? el("span", {}, el("code", { textContent: logs[fix.commit], translate: false }), `, ${r.tests}`) : stale(fix));
+    entry("review", review, { approve: r.approved, changes_requested: r.rejected }[review.state] ?? stale(review));
+    const open = task === "publish";
+    $("gate").dataset.state = open ? "open" : "shut";
+    $("gate-text").textContent = open ? r.open.replace("{sha}", short(now.sha)) : r.shut.replace("{task}", task);
+    const todo = steps(state, previewed).map(([a]) => a);
+    $("steps").replaceChildren(...[...todo, ...(state === START ? [] : ["reset"])].map((a, i) => {
+      const b = el("button", { className: "xxd-btn", textContent: w.do[a] });
+      b.dataset.step = a;
+      b.dataset.size = "lg";
+      if (!i) b.dataset.variant = "primary";
+      if (a === "reset") b.dataset.variant = "ghost";
+      return b;
+    }));
+    document.querySelector('[data-cheat="publish"]').hidden = open;
   }
 
-  // Show the stamp when it comes down, together with what the reader is using
-  const show = (using, always) => { const stamped = draw(); if (stamped) reveal($("stub"), using); else if (always) reveal(using); };
-  const change = (text, using = next) => { if (!busy) { s = edit(s, text); show(using, using === next); } };
-  input.addEventListener("input", () => { if (busy) input.value = s.code; else change(input.value, input); });
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) next.click(); });
-  for (const b of document.querySelectorAll("[data-idea]")) b.addEventListener("click", () => { if (b.getAttribute("aria-disabled") !== "true") change(b.dataset.idea); });
-  $("reset").addEventListener("click", () => { if (!busy) { s = start(); draw(); next.focus(); } });
-  next.addEventListener("click", async () => {
-    if (busy || next.getAttribute("aria-disabled") === "true") return;
-    const now = task(s);
-    if (now === "publish") return change(s.code.endsWith(" + 0") ? s.code.slice(0, -4) : `${s.code} + 0`);
-    busy = true;
-    next.setAttribute("aria-busy", "true");
-    await wait(now === "review" ? 700 : 450);
-    s = now === "review" ? review(s) : check(s);
-    busy = false;
-    next.removeAttribute("aria-busy");
-    show(next, true);
+  const say = (text) => { $("say").textContent = text; };
+  const ACT = {
+    verify: () => print(states[state].verify),
+    review: () => print(states[state].review),
+    fix: () => print(git(commits.right.message), states[state].next),
+    comment: () => print(git(commits.comment.message), states[state].next),
+    preview: () => print(states[state].preview),
+  };
+
+  $("steps").addEventListener("click", async (e) => {
+    const button = e.target.closest("[data-step]");
+    if (!button || busy) return;
+    const step = button.dataset.step;
+    if (step === "reset") {
+      state = START; previewed = false;
+      draw(); say(w.say[START]);
+      $("output").replaceChildren(...lines([["note", w.ready]]));
+    } else {
+      if (step === "verify" || step === "review") {
+        busy = true;
+        button.setAttribute("aria-busy", "true");
+        await wait(step === "review" ? 700 : 450);
+        busy = false;
+      }
+      state = steps(state, previewed).find(([a]) => a === step)[1];
+      previewed = step === "preview";
+      draw(); ACT[step](); say(w.say[step === "preview" ? "preview" : state]);
+    }
+    // The buttons were replaced. Keep the keyboard where it was.
+    $("steps").querySelector("button").focus({ preventScroll: true });
+    reveal(step === "preview" ? [document.querySelector(".demo__out")] : [$("say"), document.querySelector(".demo__record"), $("steps")]);
+  });
+  for (const b of document.querySelectorAll("[data-cheat]")) b.addEventListener("click", () => {
+    if (busy) return;
+    print(states[state][b.dataset.cheat]);
+    say(w.refused[b.dataset.cheat]);
+    reveal([b, document.querySelector(".demo__out")]);
   });
   draw();
+}
+
+/** Scroll as little as possible until all of these are on screen. If they don't fit, the lowest wins: that is where the buttons are. */
+function reveal(elements) {
+  const top = window.visualViewport?.offsetTop ?? 0, hint = document.querySelector(".hint")?.getBoundingClientRect().top ?? Infinity;
+  const bottom = Math.min(top + (window.visualViewport?.height ?? innerHeight), hint) - 16;
+  const boxes = elements.map((x) => x.getBoundingClientRect());
+  const above = Math.min(...boxes.map((b) => b.top)) - top - 16, below = Math.max(...boxes.map((b) => b.bottom)) - bottom;
+  const by = below > 0 ? below : Math.min(0, Math.max(above, below));
+  if (Math.abs(by) >= 1) scrollBy({ top: by, behavior: calm.matches ? "instant" : "smooth" });
 }
 
 function install(w) {
@@ -165,6 +124,7 @@ function install(w) {
     for (const x of document.querySelectorAll("[data-runtime]")) x.setAttribute("aria-pressed", x === b);
     $("c-setup").textContent = $("c-setup").textContent.replace(/--runtime \w+/, `--runtime ${b.dataset.runtime}`);
     $("c-ask").textContent = b.dataset.ask;
+    $("c-ask").closest(".xxd-code-block").querySelector(".xxd-code__head").firstChild.data = b.textContent;
   });
   for (const b of document.querySelectorAll("[data-copy]")) b.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText($(b.dataset.copy).textContent); } catch { getSelection().selectAllChildren($(b.dataset.copy)); return; }
@@ -197,6 +157,4 @@ async function offerLanguage() {
   document.body.append(bar);
 }
 
-function wait(ms) { return new Promise((r) => setTimeout(r, calm.matches ? 0 : ms)); }
-function code(text) { const c = document.createElement("code"); c.textContent = text; c.dir = "ltr"; return c; }
-function replay(el) { el.classList.remove("enter"); void el.offsetWidth; el.classList.add("enter"); }
+function wait(ms) { return new Promise((done) => setTimeout(done, calm.matches ? 0 : ms)); }
