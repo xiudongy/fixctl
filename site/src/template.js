@@ -1,13 +1,10 @@
 import { LANGS, SITE, home } from "./langs.js";
-import { COMMANDS, DOCS, INSTALL, KIT, REFUSALS, REPO, RUN, RUNTIMES, setup } from "./facts.js";
-import { BASE } from "./bench.js";
+import { DECIDE, DECISION, DOCS, INSTALL, KIT, RECORDER, REPO, REVIEWER, RUNTIMES, STEPS, recording, replay, setup } from "./facts.js";
+import { START, bars, record, steps } from "./demo.js";
+import { diagram } from "./diagram.js";
 
 export const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-// Options like --refresh stay on one line
-const message = (s) => esc(s).replace(/--[a-z-]+/g, '<span class="keep">$&</span>');
 const rich = (s) => esc(s).replace(/`([^`]+)`/g, '<code class="xxd-code-inline" translate="no">$1</code>');
-// A sum like 2 + 3 stays on one line
-const tie = (x) => typeof x === "string" ? x.replace(/(?<=[\d}]) ([+=]) (?=[\d{])/g, "\u00a0$1\u00a0") : Array.isArray(x) ? x.map(tie) : Object.fromEntries(Object.entries(x).map(([k, v]) => [k, tie(v)]));
 // Icons from xxd-icons: 24 grid, 1.5 stroke, miter joins
 const ICONS = {
   Globe: '<circle cx="12" cy="12" r="8.5"/><path d="M4.5 8h15M4.5 16h15"/><path d="M12 3.5c-5 5-5 12 0 17 5-5 5-12 0-17Z"/>',
@@ -38,7 +35,7 @@ ${LANGS.map((l) => `<link rel="alternate" hreflang="${l.html}" href="${SITE}${ho
 <meta property="og:image" content="${SITE}/og/${lang.code}.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="${esc(`${t.hero.claim} ${t.hero.ask}`)}">
+<meta property="og:image:alt" content="${esc(t.hero.title)}">
 <meta name="twitter:card" content="summary_large_image">` : '<meta name="robots" content="noindex">'}
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>@layer theme, base, xxd, components, utilities, site;</style>
@@ -48,153 +45,148 @@ ${LANGS.map((l) => `<link rel="alternate" hreflang="${l.html}" href="${SITE}${ho
 <link rel="stylesheet" href="/site.css?${v}">
 </head>`;
 
-const topbar = (t, lang) => `<a class="skip xxd-btn" data-variant="primary" href="#main">${esc(t.nav.skip)}</a>
-<header class="xxd-topbar top">
+const topbar = (t, lang, { langs, preview }, inPage) => `<a class="skip xxd-btn" data-variant="primary" href="#main">${esc(t.nav.skip)}</a>
+${preview ? `<aside class="draft" aria-label="Preview">${esc(t.preview)}</aside>\n` : ""}<header class="top wrap">
   <a class="top__name" href="${home(lang.code)}" translate="no">fixctl</a>
-  <details class="langs">
+  ${inPage ? `<nav class="top__nav">${["how", "compare", "record", "setup"].map((id) => `<a href="#${id}">${esc(t.nav[id])}</a>`).join("")}</nav>` : ""}
+  <div class="top__tools">
+  ${langs.length > 1 ? `<details class="langs">
     <summary class="xxd-btn" data-variant="ghost" aria-label="${esc(`${t.nav.language}: ${lang.name}`)}">${icon("Globe")}<span>${lang.name}</span></summary>
-    <ul>${LANGS.map((l) => `<li><a class="xxd-menu__item" lang="${l.html}" hreflang="${l.html}" href="${home(l.code)}"${l === lang ? ' aria-current="page"' : ""}>${l.name}</a></li>`).join("")}</ul>
-  </details>
-  <button class="xxd-btn" data-variant="ghost" data-icon-only id="theme" aria-label="${esc(t.nav.theme)}" title="${esc(t.nav.theme)}">${icon("Sun")}</button>
+    <ul>${langs.map((l) => `<li><a class="xxd-menu__item" lang="${l.html}" hreflang="${l.html}" href="${home(l.code)}"${l === lang ? ' aria-current="page"' : ""}>${l.name}</a></li>`).join("")}</ul>
+  </details>` : ""}
+  <button class="xxd-btn js-only" data-variant="ghost" data-icon-only id="theme" aria-label="${esc(t.nav.theme)}" title="${esc(t.nav.theme)}">${icon("Sun")}</button>
   <a class="xxd-btn" href="${REPO}">${esc(t.nav.github)}</a>
+  </div>
 </header>`;
 
-const foot = (t) => `<footer class="foot">
-  <p>${esc(t.foot.license)} <a class="xxd-link" href="${REPO}">${esc(t.foot.source)}</a></p>
+const foot = (t) => `<footer class="foot wrap">
+  <p>${esc(t.foot.license)} <a class="xxd-link" href="${REPO}/tree/main/site">${esc(t.foot.source)}</a></p>
   <p>${esc(t.foot.kit)} <a class="xxd-link" href="${KIT}" translate="no">XXD UI Kit</a></p>
 </footer>`;
 
 const codeBlock = (t, id, label, code) => `<div class="xxd-code-block">
   <div class="xxd-code__head">${esc(label)}<button class="xxd-btn js-only" data-variant="ghost" data-size="xs" data-copy="${id}">${icon("Copy", 14)}<span>${esc(t.start.copy)}</span></button></div>
-  <pre class="xxd-code" tabindex="0" translate="no" dir="ltr"><code id="${id}">${esc(code)}</code></pre>
+  <pre class="xxd-code" tabindex="0" aria-label="${esc(label)}" translate="no" dir="ltr"><code id="${id}">${esc(code)}</code></pre>
 </div>`;
 
-const slipRow = (key, title, wait, extra = "") => `<li class="row" data-row="${key}" data-state="wait">
-  <span class="row__mark" aria-hidden="true"></span>
-  <span class="row__title">${esc(title)}</span>
-  <span class="row__fact" data-fact>${esc(wait)}</span>${extra}
-</li>`;
+/** Heading on the left of the grid, content on the right. */
+const band = (id, title, lead, content, wide) => `<section class="band wrap" id="${id}" aria-labelledby="${id}-title"${wide ? " data-wide" : ""}>
+  <div class="band__head"><h2 id="${id}-title">${esc(title)}</h2>${lead ? `<p>${lead}</p>` : ""}</div>
+  <div class="band__body">${content}</div>
+</section>`;
 
-export function page(words, lang, v) {
-  const t = tie(words);
-  const { hero, toy, bench, slip, life, run, cmds, no, limits, start } = t;
-  const client = { toy: { said: toy.said, check: toy.check, again: toy.again, wrong: toy.wrong, ask: toy.ask, you: toy.you }, bench: { do: bench.do, say: bench.say }, slip, copied: start.copied, copy: start.copy };
+const short = (sha) => sha.slice(0, 7);
+const print = (sha) => `<svg class="print" viewBox="0 0 38 18" width="38" height="18" aria-hidden="true" focusable="false">${bars(sha)}</svg>`;
+export const commitTag = (sha) => `<span class="commit" dir="ltr" translate="no">${print(sha)}<code>${short(sha)}</code></span>`;
+export const diffLines = (lines) => lines.map((l) => `<span data-line="${{ "+": "add", "-": "del", "@": "at" }[l[0]] ?? ""}">${esc(l)}</span>`).join("\n");
+
+function demo(t) {
+  const { demo: d, record: r } = t, commit = replay.commits[START], now = record(START, replay.commits);
+  const entry = (key, state, label, fact, sha) => `<li class="entry" data-entry="${key}" data-state="${state}">
+      <p class="entry__title">${esc(label)}</p><p class="entry__state" data-state-text>${esc({ fail: r.fail, missing: r.missing }[state])}</p>
+      <p class="entry__fact" data-fact>${fact}</p><p class="entry__commit" data-commit>${sha ? commitTag(sha) : ""}</p>
+    </li>`;
+  return `<section class="demo wrap" id="demo" tabindex="-1" aria-label="${esc(d.region)}">
+  <div class="demo__frame">
+    <header class="demo__head"><h2>${esc(d.title)}</h2><p class="demo__label">${esc(d.label)}</p></header>
+    <div class="demo__grid">
+      <div class="demo__say"><p class="demo__situation">${esc(d.situation)}</p><p id="say" role="status">${esc(d.say[START])}</p></div>
+      <div class="demo__act">
+        <div class="actions js-only" id="steps">${steps(START).map(([a]) => `<button class="xxd-btn" data-variant="primary" data-size="lg" data-step="${a}">${esc(d.do[a])}</button>`).join("")}</div>
+        <div class="bypass js-only" role="group" aria-labelledby="bypass"><p id="bypass">${esc(d.bypass)}</p>${["publish", "probe", "dirty"].map((k) => `<button class="xxd-btn" data-size="sm" data-cheat="${k}">${esc(d.cheat[k])}</button>`).join("")}</div>
+      </div>
+      <div class="demo__record" role="group" aria-label="${esc(r.title)}">
+        <p class="demo__headline"><span>${esc(r.head)}</span><span id="head">${commitTag(commit.sha)}</span></p>
+        <ol>
+          ${entry("bug", "fail", r.bug, `<code translate="no">${esc(replay.logs.base)}</code>`, replay.base)}
+          ${entry("fix", now.fix.state, r.fix, esc(r.none))}
+          ${entry("review", now.review.state, r.review, esc(r.none))}
+        </ol>
+        <p class="gate" id="gate" data-state="shut"><span>${esc(r.gate)}</span><b id="gate-text">${esc(r.shut.replace("{task}", replay.states[START].task))}</b></p>
+      </div>
+      <div class="demo__patch">
+        <p class="pane"><span>${esc(d.patch)}</span><span id="message" translate="no">${esc(commit.message)}</span></p>
+        <pre class="code" id="diff" tabindex="0" aria-label="${esc(d.patch)}" translate="no" dir="ltr">${diffLines(commit.diff)}</pre>
+      </div>
+      <div class="demo__out">
+        <p class="pane"><span>${esc(d.output)}</span></p>
+        <pre class="code" id="output" tabindex="0" aria-label="${esc(d.output)}" translate="no" dir="ltr"><span data-line="note" translate="yes">${esc(d.ready)}</span></pre>
+      </div>
+    </div>
+  </div>
+</section>`;
+}
+
+function files(t) {
+  const { files: f } = t, { files: file, states } = recording;
+  const review = JSON.parse(file["review.json"]);
+  // The two values that tie the files together
+  const mark = (text) => esc(text).replaceAll(review.head, `<mark data-mark="commit">${review.head}</mark>`).replaceAll(review.evidence, `<mark data-mark="digest">${review.evidence}</mark>`);
+  const show = (key, text) => `<figure class="file" data-file="${key}"><figcaption><b${key === "pr" ? "" : ' translate="no"'}>${esc(f.name[key])}</b><span>${rich(f[key])}</span></figcaption><pre class="code" tabindex="0" aria-label="${esc(f.name[key])}" translate="no" dir="ltr">${mark(text.trim())}</pre></figure>`;
+  return `<p class="legend"><span><mark data-mark="commit">${short(review.head)}</mark> ${esc(f.commit)}</span><span><mark data-mark="digest">${short(review.evidence)}</mark> ${esc(f.digest)}</span></p>
+  <div class="files">${show("evidence", file["evidence.json"])}${show("review", file["review.json"])}${show("pr", states["right-reviewed"].preview.output.preview)}${show("probe", file["run.sh"])}</div>
+  <p class="note">${esc(f.note)} <a class="xxd-link" href="${RECORDER}">${esc(f.script)}</a></p>`;
+}
+
+const compare = ({ columns, rows, note }) => `<table class="versus" role="table">
+  <thead role="rowgroup"><tr role="row"><td role="cell"></td>${columns.map((c) => `<th role="columnheader" scope="col">${esc(c)}</th>`).join("")}</tr></thead>
+  <tbody role="rowgroup">${rows.map((r) => `<tr role="row"><th role="rowheader" scope="row">${esc(r.q)}</th>${r.a.map((a, i) => `<td role="cell"><span class="versus__who" aria-hidden="true">${esc(columns[i])}</span>${esc(a)}</td>`).join("")}</tr>`).join("")}</tbody>
+</table>
+<p class="note">${esc(note)}</p>`;
+
+const flow = (how) => `<div class="flow" role="img" aria-label="${esc(how.diagram)}">${diagram(how, STEPS, esc)}</div>
+<ol class="flow-list">${how.steps.map((s, i) => `<li><p class="flow-list__who">${esc([`${how.lanes.you}: ${how.from.issue}`, `${how.lanes.agent}: ${how.from.probe}`, `${how.lanes.agent}: ${how.from.patch}`, `${how.lanes.reviewer}: ${how.from.verdict}`, `${how.lanes.you}: ${how.from.allow}`][i])}</p><p><b>${esc(s.name)}</b> <code translate="no" dir="ltr">${STEPS[i]}</code></p><p>${esc(s.text)}</p></li>`).join("")}<li><p class="flow-list__who">${esc(`${how.after}: ${how.from.merge}`)}</p></li></ol>
+<p class="flow-loop">${esc(how.loop)}</p>`;
+
+export function page(t, lang, v, site) {
+  const { hero, how, files: f, rule, limits, start } = t;
+  const words = { demo: { do: t.demo.do, say: t.demo.say, refused: t.demo.refused, ready: t.demo.ready }, record: t.record, copied: start.copied, copy: start.copy };
   return `${head(t, lang, v, { ...t.meta, path: home(lang.code) })}
 <body class="xxd-page">
-${topbar(t, lang)}
+${topbar(t, lang, site, true)}
 <main id="main">
 
 <section class="hero wrap">
+  <h1>${esc(hero.title)}</h1>
   <div class="hero__text">
-    <h1><span class="claim" id="claim" data-doubt="0">${esc(hero.claim)}</span> <span class="ask">${esc(hero.ask)}</span></h1>
-    <p class="lead">${esc(hero.sub)}</p>
-    <p class="actions"><a class="xxd-btn" data-variant="primary" data-size="lg" href="#bench">${esc(hero.cta)}</a><a class="xxd-btn" data-size="lg" href="${REPO}">${esc(hero.github)}</a></p>
-    <p class="fine">${esc(hero.note)}</p>
-  </div>
-  <div class="toy" role="group" aria-label="${esc(toy.label)}">
-    <p class="toy__label">${esc(toy.label)}</p>
-    <div class="toy__talk" id="talk" aria-live="polite"><p class="bubble"><b>${esc(toy.who)}</b><span id="said">${esc(toy.said[0])}</span></p></div>
-    <p class="toy__sum" dir="ltr"><span>2 + 3 =</span> <output id="sum" data-state="wait">?</output></p>
-    <p class="toy__verdict" id="toy-verdict" aria-live="polite" data-end="${esc(toy.end)}"></p>
-    <noscript><p class="toy__verdict">2 + 3 = −1</p></noscript>
-    <button class="xxd-btn js-only" data-block id="toy-check">${esc(toy.check)}</button>
+    <p class="hero__sub">${esc(hero.sub)}</p>
+    <p class="actions"><a class="xxd-btn" data-variant="primary" data-size="lg" href="#setup">${esc(hero.install)}</a><a class="xxd-btn" data-size="lg" href="${REPO}">${esc(hero.github)}</a></p>
+    <p class="note">${esc(hero.facts)}</p>
   </div>
 </section>
 
-<section class="bench wrap" id="bench" tabindex="-1" aria-labelledby="bench-title">
-  <h2 id="bench-title">${esc(bench.title)}</h2>
-  <p class="lead">${esc(bench.lead)}</p>
-  <div class="bench__grid">
-    <div class="desk">
-      <p class="label" id="code-label">${esc(bench.code)}</p>
-      <div class="editor" dir="ltr" translate="no">
-        <div>def add(a, b):</div>
-        <label><span>    return </span><input id="code" value="${esc(BASE)}" maxlength="60" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" enterkeyhint="done" readonly aria-label="${esc(bench.input)}" aria-describedby="say"></label>
-      </div>
-      <div class="ideas" id="ideas" role="group" aria-labelledby="ideas-label">
-        <p class="label" id="ideas-label">${esc(bench.ideas)}</p>
-        <div class="ideas__row" dir="ltr" translate="no">${["5", "b - a", "a * b - 1", "a + b"].map((c) => `<button class="xxd-btn" data-size="sm" data-idea="${esc(c)}" aria-disabled="true">return ${esc(c)}</button>`).join("")}</div>
-      </div>
-      <p class="say" id="say" role="status">${esc(bench.say.investigate)}</p>
-      <div class="actions">
-        <button class="xxd-btn js-only" data-variant="primary" data-size="lg" id="next">${esc(bench.do.investigate)}</button>
-        <button class="xxd-btn js-only" data-variant="ghost" data-size="lg" id="reset" hidden>${esc(bench.reset)}</button>
-      </div>
-      <p class="same"><span>${esc(bench.same)}</span> <code id="same" translate="no" dir="ltr">fixctl verify 468</code></p>
-    </div>
-    <div class="slip" id="slip" aria-label="${esc(slip.title)}" role="group">
-      <div class="slip__paper">
-        <p class="slip__head"><span>${esc(slip.title)}</span><span translate="no" dir="ltr">#468</span></p>
-        <p class="slip__version"><span>${esc(slip.version)}</span> <code id="version" translate="no" dir="ltr"></code></p>
-        <ol>
-          ${slipRow("bug", slip.bug, slip.bugWait)}
-          ${slipRow("check", slip.check, slip.checkWait)}
-          ${slipRow("review", slip.review, slip.reviewWait)}
-        </ol>
-      </div>
-      <div class="slip__stub" id="stub" data-state="wait"><p class="stamp" id="stamp">${esc(slip.stub)}</p><p class="slip__for" id="stub-for"></p></div>
-    </div>
-  </div>
-  <p class="fine">${esc(bench.demo)}</p>
-</section>
+${demo(t)}
 
-<section class="life wrap" aria-labelledby="life-title">
-  <h2 id="life-title">${esc(life.title)}</h2>
-  <ul>${life.items.map((x) => `<li><p class="life__life">${esc(x.life)}</p><p class="life__rule">${esc(x.rule)}</p></li>`).join("")}</ul>
-  <p class="life__end">${esc(life.end)}</p>
-</section>
-
-<section class="run wrap" aria-labelledby="run-title">
-  <h2 id="run-title">${esc(run.title)}</h2>
-  <p class="lead">${esc(run.lead)}</p>
-  <ol>${run.steps.map((s, i) => `<li><p>${rich(s)}</p><pre class="term" translate="no" dir="ltr" tabindex="0">${RUN[i].map(([kind, text]) => `<span data-kind="${kind === "$" ? "cmd" : kind}">${kind === "$" ? "$ " : ""}${esc(text)}</span>`).join("\n")}</pre></li>`).join("")}</ol>
-  <p class="fine">${esc(run.note)}</p>
-</section>
-
-<section class="cmds wrap" aria-labelledby="cmds-title">
-  <h2 id="cmds-title">${esc(cmds.title)}</h2>
-  <p class="lead">${esc(cmds.lead)}</p>
-  <dl>${COMMANDS.map((c, i) => `<div><dt translate="no" dir="ltr">${c}</dt><dd>${rich(cmds.items[i])}</dd></div>`).join("")}</dl>
-</section>
-
-<section class="no wrap" aria-labelledby="no-title">
-  <h2 id="no-title">${esc(no.title)}</h2>
-  <p class="lead">${esc(no.lead)}</p>
-  <ul>${REFUSALS.map((r, i) => `<li><code translate="no" dir="ltr">${message(r.text)}</code><p>${esc(no.items[i])}</p></li>`).join("")}</ul>
-</section>
-
-<section class="limits wrap" aria-labelledby="limits-title">
-  <h2 id="limits-title">${esc(limits.title)}</h2>
-  <dl>${limits.items.map((x) => `<div><dt>${esc(x.t)}</dt><dd>${esc(x.d)}</dd></div>`).join("")}</dl>
-</section>
-
-<section class="start wrap" id="install" aria-labelledby="start-title">
-  <h2 id="start-title">${esc(start.title)}</h2>
-  <p class="lead">${rich(start.need)}</p>
-  <div class="start__steps">
-    ${codeBlock(t, "c-install", start.install, INSTALL)}
-    <div class="pick js-only" role="group" aria-label="${esc(start.agent)}"><span class="label">${esc(start.agent)}</span><div class="xxd-segmented" id="runtime" translate="no">${RUNTIMES.map(([id, name, ask], i) => `<button type="button" data-runtime="${id}" data-ask="${esc(ask)}" aria-pressed="${i === 0}">${name}</button>`).join("")}</div></div>
-    ${codeBlock(t, "c-setup", start.project, setup("codex"))}
-    <p>${esc(start.choose)} <a class="xxd-link" href="${DOCS}#independent-review">${esc(start.chooseLink)}</a></p>
-    ${codeBlock(t, "c-ask", start.ask, RUNTIMES[0][2])}
-  </div>
-  <p class="start__end">${esc(start.end)}</p>
-  <p class="actions"><a class="xxd-btn" data-variant="primary" data-size="lg" href="${REPO}">${esc(hero.github)}</a><a class="xxd-btn" data-size="lg" href="${DOCS}">${esc(start.docs)}</a></p>
-</section>
+${band("how", how.title, esc(how.lead), flow(how), true)}
+${band("compare", t.compare.title, esc(t.compare.lead), compare(t.compare), true)}
+${band("record", f.title, esc(f.lead), files(t), true)}
+${band("rule", rule.title, `${rich(rule.lead)} <a class="xxd-link" href="${DECISION}">${esc(rule.source)}</a>`, `<div class="rule"><pre class="code" tabindex="0" aria-label="decide()" translate="no" dir="ltr">${esc(DECIDE)}</pre>
+  <dl>${rule.tasks.map((x) => `<div><dt translate="no" dir="ltr">${x.t}</dt><dd>${esc(x.d)}</dd></div>`).join("")}</dl></div>`, true)}
+${band("limits", limits.title, "", `<dl class="limits">${limits.items.map((x) => `<div><dt>${esc(x.t)}</dt><dd>${esc(x.d)}</dd></div>`).join("")}</dl>`)}
+${band("setup", start.title, rich(start.need), `<ol class="setup">
+  <li><h3>${esc(start.install)}</h3>${codeBlock(t, "c-install", "bash", INSTALL)}</li>
+  <li><h3>${esc(start.project)}</h3><p>${rich(start.projectText)}</p>
+    <div class="pick js-only" role="group" aria-labelledby="agent"><span id="agent">${esc(start.agent)}</span><div class="xxd-segmented" id="runtime" translate="no">${RUNTIMES.map(([id, name, ask], i) => `<button type="button" data-runtime="${id}" data-ask="${esc(ask)}" aria-pressed="${i === 0}">${name}</button>`).join("")}</div></div>
+    ${codeBlock(t, "c-setup", "bash", setup("codex"))}</li>
+  <li><h3>${esc(start.reviewer)}</h3><p>${rich(start.reviewerText)} <a class="xxd-link" href="${DOCS}#independent-review">${esc(start.reviewerLink)}</a></p>${codeBlock(t, "c-reviewer", "bash", REVIEWER)}</li>
+  <li><h3>${esc(start.ask)}</h3><p>${rich(start.askText)}</p>${codeBlock(t, "c-ask", RUNTIMES[0][1], RUNTIMES[0][2])}</li>
+</ol>
+<p class="actions"><a class="xxd-btn" data-variant="primary" data-size="lg" href="${REPO}">${esc(hero.github)}</a><a class="xxd-btn" data-size="lg" href="${DOCS}">${esc(start.docs)}</a></p>`)}
 </main>
 ${foot(t)}
 <p class="xxd-sr-only" id="live" role="status"></p>
-<script type="application/json" id="words">${JSON.stringify(client).replace(/</g, "\\u003c")}</script>
+<script type="application/json" id="words">${JSON.stringify(words).replace(/</g, "\\u003c")}</script>
+<script type="application/json" id="replay">${JSON.stringify(replay).replace(/</g, "\\u003c")}</script>
 <script type="module" src="/app.js?${v}"></script>
 </body>
 </html>
 `;
 }
 
-export const notFound = (t, lang, v) => `${head(t, lang, v, { title: `404 · fixctl` })}
+export const notFound = (t, lang, v, site) => `${head(t, lang, v, { title: `404 · fixctl` })}
 <body class="xxd-page">
-${topbar(t, lang)}
-<main id="main" class="lost wrap"><h1>${esc(t.lost.title)}</h1><p class="lead">${esc(t.lost.text)}</p><p class="actions"><a class="xxd-btn" data-variant="primary" data-size="lg" href="${home(lang.code)}">${esc(t.lost.home)}</a></p></main>
+${topbar(t, lang, site)}
+<main id="main" class="lost wrap"><h1>${esc(t.lost.title)}</h1><p>${esc(t.lost.text)}</p><p class="actions"><a class="xxd-btn" data-variant="primary" data-size="lg" href="${home(lang.code)}">${esc(t.lost.home)}</a></p></main>
 ${foot(t)}
 <script type="module" src="/app.js?${v}"></script>
 </body>
