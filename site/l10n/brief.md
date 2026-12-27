@@ -16,9 +16,9 @@ A command-line tool for bug fixes written by AI agents. A script, the probe, sho
 - "probe" is the script that shows the bug. Use one word for it everywhere. "measure" means running it on a commit.
 - "Outdated" (`record.outdated`): the evidence is real but belongs to an earlier commit. It is not "wrong" or "expired after some time".
 - The proof that the bug exists stays valid after a new commit. Only the evidence about the fix is outdated.
-- `how`, `compare`, `rule`, `limits`, `start` are facts. Be exact and don't make them stronger: draft pull request, independent reviewer, "never merges", "not a sandbox", "aren't signatures".
+- `how`, `compare`, `files`, `rule`, `start`, `faq` are facts. Be exact and don't make them stronger: draft pull request, independent reviewer, "never merges", "isn’t a sandbox".
 - Buttons (`demo.do`, `demo.cheat`, `hero.install`) say what the next click does. At most about 30 characters, or 14 in Chinese, Japanese and Korean.
-- `how.from` and `how.steps` are drawn in small boxes. Stay as short as the English.
+- `how.steps`, `how.notes` and `compare` sit in narrow cells. Stay as short as the English.
 - `meta.title` at most 60 characters and starts with "fixctl · ". `meta.description` at most 160 characters, or 90 in Chinese, Japanese and Korean.
 
 ## Never change

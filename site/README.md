@@ -20,10 +20,21 @@ npm run dev                    # http://localhost:4480, stop it when you are don
 | `scripts/record.py`, `src/recording.json` | A real run of fixctl. All output, files and commit ids on the page come from it. |
 | `src/facts.js` | Commands, and what the page takes from the recording and from `fixctl/decision.py`. |
 | `src/demo.js` | The demo: which recorded state follows which. Pure functions. |
-| `src/template.js`, `src/diagram.js`, `src/site.css`, `src/app.js` | The page. The grid and the type sizes are described at the top of `site.css`. |
+| `src/template.js`, `src/site.css`, `src/app.js` | The page. The grid of lines and the five type sizes are described at the top of `site.css`. |
+| `public/fonts/` | Funnel Display and Funnel Sans, variable, Latin subset, with their license (SIL OFL 1.1). |
 | `public/xxd/` | A copy of [XXD UI Kit](https://ui.xiaoxiaodong.ai). Update it with `XXD_UI_KIT=<checkout> npm run sync-ui`, don't edit it. |
 
 The UI Kit files keep their own license, PolyForm Noncommercial 1.0.0 (`public/xxd/LICENSE`). They are not covered by the MIT license of this repository.
+
+## Fonts
+
+Headings are Funnel Display, text is Funnel Sans. Both files are served from this site, 34 KB together. They are the unchanged Latin subsets of the Fontsource packages 6.0.0. The complete fonts have Latin letters only, no Cyrillic, Chinese, Japanese or Korean. When the other languages get this design:
+
+| Language | Font |
+| --- | --- |
+| German, French, Spanish, Portuguese | The same two files. The capital ẞ and the narrow no-break space aren't in them and come from the system font. |
+| Russian | [Onest](https://fonts.google.com/specimen/Onest) for headings and text, self-hosted, Cyrillic and Latin. It is under the OFL too. |
+| Chinese, Japanese, Korean | The system font of the reader, because a self-hosted one weighs megabytes: PingFang SC or TC, Hiragino Sans, Apple SD Gothic Neo, then Microsoft YaHei or JhengHei, Yu Gothic, Malgun Gothic, then Noto Sans CJK. Put Funnel Sans in front for the Latin words. |
 
 ## Languages
 

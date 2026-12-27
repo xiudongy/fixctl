@@ -15,7 +15,7 @@ const root = join(import.meta.dirname, "..");
 const dist = join(root, "dist");
 const shots = process.env.SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
-const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png" };
+const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
 const server = createServer((req, res) => {
   let p = join(dist, decodeURI(req.url.split("?")[0]));
   if (existsSync(p) && statSync(p).isDirectory()) p = join(p, "index.html");
@@ -109,7 +109,11 @@ test("reduced motion", async (open) => {
 test("without JavaScript", async (open) => {
   const p = await open("/en/", { javaScriptEnabled: false });
   assert.equal(await p.locator("#steps").isVisible(), false);
-  for (const id of ["#say", "#diff", "#setup"]) assert.equal(await p.locator(id).isVisible(), true, id);
+  for (const id of ["#proof ol", "#say", "#diff", "#setup"]) assert.equal(await p.locator(id).isVisible(), true, id);
+});
+test("fonts come from this site", async (open) => {
+  const p = await open("/en/");
+  assert.deepEqual(await p.evaluate(async () => { await document.fonts.ready; return [...document.fonts].map((f) => `${f.family.replaceAll('"', "")} ${f.status}`); }), ["Funnel Display loaded", "Funnel Sans loaded"]);
 });
 test("theme, runtime, copy", async (open) => {
   const p = await open("/en/", { colorScheme: "dark", permissions: ["clipboard-read", "clipboard-write"] });
@@ -133,9 +137,10 @@ for (const l of langs) {
   for (const scheme of ["light", "dark"]) test(`accessibility ${l.code} ${scheme}`, async (open) => {
     const p = await open(home(l.code), { locale: l.html, colorScheme: scheme });
     const audit = async (when) => { const { violations } = await p.evaluate(() => axe.run()); assert.deepEqual(violations.map((v) => `${when}: ${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target).join(", ")}`), []); };
-    await p.waitForTimeout(300); await p.evaluate(axe);
+    await p.waitForTimeout(300); await p.evaluate(axe); await p.evaluate(() => document.querySelectorAll(".more").forEach((x) => { x.open = true; }));
     await audit("start"); await step(p, "verify"); await step(p, "review"); await audit("sent back"); await step(p, "fix"); await audit("outdated");
     await step(p, "verify"); await step(p, "review"); await audit("approved");
+    await p.evaluate(() => document.querySelectorAll(".more").forEach((x) => { x.open = false; }));
     await shot(p, `page-${l.code}-${scheme}`);
   });
   test(`fit ${l.code}`, async (open) => {
@@ -154,8 +159,16 @@ for (const l of langs) {
         }
         return out.slice(0, 4);
       }, width));
-      // Words in the drawing stay inside their boxes
-      if (width === 1440) bad.push(...await p.evaluate(() => [...document.querySelectorAll(".flow text")].filter((x) => { const t = x.getBBox(); return [...document.querySelectorAll(".flow .f-node, .flow .f-step")].some((n) => { const r = n.getBBox(); return t.x >= r.x && t.x < r.x + r.width && t.y >= r.y - 1 && t.y < r.y + r.height && (t.x + t.width > r.x + r.width - 4 || t.y + t.height > r.y + r.height - 2); }); }).map((x) => `diagram: ${x.textContent}`)));
+      // One net: the frames are stacked without a gap, have the same edges, and every cell starts on one of six columns
+      bad.push(...await p.evaluate((w) => {
+        const out = [], near = (x, y) => Math.abs(x - y) < 0.6, box = (x) => x.getBoundingClientRect();
+        const frames = [...document.querySelectorAll(".frame")].map(box), { left, right } = frames[0], column = (right - left - 2 - 5) / 6;
+        if (left < 1 || right > w - 1) out.push(`${w}: no line at the side`);
+        for (const [i, f] of frames.entries()) if (!near(f.left, left) || !near(f.right, right) || (i && !near(f.top, frames[i - 1].bottom + 1))) out.push(`${w}: frame ${i} is off the net`);
+        const cells = [...document.querySelectorAll(".cells > *, .versus tr > *, .demo > *")].filter((x) => x.getClientRects().length && getComputedStyle(x).display !== "contents");
+        for (const x of cells) { const r = box(x), at = r.left - left - 1 + (x.matches(".demo__record, .demo__patch") && r.left > left + 2 ? 1 : 0); if (![0, 1, 2, 3, 4, 5].some((n) => near(at, n * (column + 1)))) out.push(`${w}: ${x.className || x.tagName} "${x.textContent.trim().slice(0, 20)}" starts at ${at.toFixed(1)}`); }
+        return out.slice(0, 4);
+      }, width));
       if (width === 390 || width === 860) await shot(p, `${width}-${l.code}`);
     }
     assert.deepEqual(bad, []);
@@ -185,7 +198,7 @@ if (process.env.OG === "1") for (const l of langs) test(`share image ${l.code}`,
 
 try {
   const queue = [...jobs];
-  await Promise.all(Array.from({ length: 4 }, async () => { for (let job; (job = queue.shift());) await job(); }));
+  await Promise.all(Array.from({ length: 2 }, async () => { for (let job; (job = queue.shift());) await job(); }));
 } finally {
   await browser.close();
   server.close();
