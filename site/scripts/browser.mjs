@@ -1,5 +1,5 @@
 // Opens the built site in Chrome: the demo, keyboard, themes, overflow and accessibility in every built language.
-//   npm run build && npm run test:browser
+//   PREVIEW=1 npm run build && npm run test:browser
 // SHOTS=<folder> also saves screenshots, OG=1 also redraws public/og, BASE_URL=https://… tests a deployed copy
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { LANGS, home } from "../src/langs.js";
+import { bars } from "../src/demo.js";
+import { replay } from "../src/facts.js";
 
 const root = join(import.meta.dirname, "..");
 const dist = join(root, "dist");
@@ -43,73 +45,71 @@ const test = (name, run) => jobs.push(async () => {
   finally { await Promise.all(pages.map((p) => p.context().close())); }
 });
 const shot = (p, name, target = p) => shots && target.screenshot({ path: join(shots, `${name}.png`), ...(target === p && { fullPage: true }), animations: "disabled" });
-const ready = (p) => p.waitForFunction(() => document.getElementById("next").getAttribute("aria-busy") !== "true");
-const step = async (p) => { await p.click("#next"); await ready(p); };
-const row = (p, key) => p.locator(`[data-row="${key}"]`).getAttribute("data-state");
-const stub = (p) => p.getAttribute("#stub", "data-state");
+const ready = (p) => p.waitForFunction(() => !document.querySelector('#steps [aria-busy="true"]'));
+const step = async (p, name) => { await p.click(`[data-step="${name}"]`); await ready(p); };
+const entry = (p, key) => p.locator(`[data-entry="${key}"]`).getAttribute("data-state");
+const gate = (p) => p.getAttribute("#gate", "data-state");
+const sha = (name) => replay.commits[name].sha.slice(0, 7);
+const PHONE = { hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
+const settle = (p) => p.evaluate(async () => { for (let last = NaN, same = 0; same < 6;) { await new Promise((r) => setTimeout(r, 40)); same = scrollY === last ? same + 1 : 0; last = scrollY; } });
 
-for (const [device, options] of [["desktop", {}], ["phone", { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }]]) {
-  test(`bench on ${device}`, async (open) => {
-    const p = await open("/en/", options), bench = p.locator("#bench");
-    assert.equal(await p.locator("#code").evaluate((x) => x.readOnly), true);
-    await step(p);
-    assert.equal(await row(p, "bug"), "red");
-    assert.equal(await p.getAttribute("#next", "aria-disabled"), "true");
-    await p.click('[data-idea="b - a"]'); await step(p);
-    assert.equal(await row(p, "check"), "fail");
-    await p.click('[data-idea="5"]'); await step(p);
-    assert.equal(await row(p, "check"), "pass");
-    await step(p);
-    assert.equal(await row(p, "review"), "fail");
-    assert.match(await p.textContent("#say"), /10\s\+\s4 and got 5, not 14/);
-    await shot(p, `bench-${device}-rejected`, bench);
-    await p.fill("#code", "a + b"); await step(p); await step(p);
-    assert.equal(await stub(p), "approved");
-    const approved = await p.textContent("#version");
-    await shot(p, `bench-${device}-approved`, bench);
-    await p.locator("#code").press("End"); await p.locator("#code").pressSequentially(" ");
-    assert.equal(await stub(p), "void");
-    assert.equal(await row(p, "bug"), "red");
-    assert.equal(await row(p, "check"), "lost");
-    assert.notEqual(await p.textContent("#version"), approved);
-    await shot(p, `bench-${device}-void`, bench);
-    await p.fill("#code", "a +");
-    assert.equal(await p.getAttribute("#next", "aria-disabled"), "true");
-    await p.click("#reset");
-    assert.equal(await row(p, "bug"), "wait");
-  });
-  test(`hero on ${device}`, async (open) => {
-    const p = await open("/en/", options);
-    for (let i = 1; i <= 4; i++) { await p.click("#toy-check"); assert.equal(await p.getAttribute("#claim", "data-doubt"), String(i)); await p.waitForTimeout(i < 4 ? 900 : 100); }
-    if (shots) await p.screenshot({ path: join(shots, `hero-${device}.png`) });
-    await p.click("#toy-check"); await p.waitForTimeout(1200);
-    assert.ok(await p.evaluate(() => { const r = document.getElementById("bench").getBoundingClientRect(); return r.top < innerHeight / 2 && document.activeElement.id === "next"; }));
-  });
-}
+for (const [device, options] of [["desktop", {}], ["phone", { viewport: { width: 390, height: 844 }, ...PHONE }]]) test(`demo on ${device}`, async (open) => {
+  const p = await open("/en/", options);
+  const view = async (name) => { if (shots) { await settle(p); await p.screenshot({ path: join(shots, `demo-${device}-${name}.png`), animations: "disabled" }); } };
+  const is = async (what, fix, review, open, output) => {
+    assert.deepEqual([await entry(p, "bug"), await entry(p, "fix"), await entry(p, "review"), await gate(p)], ["fail", fix, review, open], what);
+    if (output) assert.equal(await p.textContent("#output"), output, what);
+  };
+  const shown = (state, what) => { const a = replay.states[state][what]; return `$ ${a.command}\n${a.text}`; };
+  if (shots) await p.screenshot({ path: join(shots, `top-${device}.png`) });
+  await is("start", "missing", "missing", "shut");
+  await p.click('[data-cheat="publish"]'); await is("too early", "missing", "missing", "shut", shown("wrong", "publish"));
+  await step(p, "verify"); await is("measured", "pass", "missing", "shut", shown("wrong-measured", "verify"));
+  for (const c of ["publish", "probe", "dirty"]) { await p.click(`[data-cheat="${c}"]`); await is(c, "pass", "missing", "shut", shown("wrong-measured", c)); }
+  await view("1-refused");
+  await step(p, "review"); await is("sent back", "pass", "changes_requested", "shut", shown("wrong-reviewed", "review")); await view("2-sent-back");
+  await step(p, "fix"); await is("second fix", "outdated", "outdated", "shut");
+  assert.ok((await p.textContent('[data-entry="fix"]')).includes(sha("wrong"))); assert.ok((await p.textContent("#head")).includes(sha("right")));
+  await step(p, "verify"); await step(p, "review"); await is("approved", "pass", "approve", "open"); await view("3-approved");
+  assert.equal(await p.locator('[data-cheat="publish"]').isVisible(), false);
+  assert.ok((await p.textContent("#gate-text")).includes(sha("right")));
+  await step(p, "preview"); await is("preview", "pass", "approve", "open", shown("right-reviewed", "preview")); await view("4-preview");
+  await step(p, "comment"); await is("one comment later", "outdated", "outdated", "shut"); await view("5-outdated");
+  await step(p, "verify"); await step(p, "review"); await is("approved again", "pass", "approve", "open");
+  await step(p, "reset"); await is("reset", "missing", "missing", "shut");
+});
+// 664 is what a phone browser's own bars leave of 844
+for (const height of [844, 664]) test(`phone keeps the record and the next step in view ${height}`, async (open) => {
+  const p = await open("/en/", { ...PHONE, viewport: { width: 390, height } });
+  for (const name of ["verify", "review", "fix", "verify", "review", "comment"]) {
+    await step(p, name); await settle(p);
+    const out = await p.evaluate(() => [...document.querySelectorAll("#gate, #steps button")].map((x) => x.getBoundingClientRect()).filter((r) => r.top < 0 || r.bottom > innerHeight).length);
+    assert.equal(out, 0, `after ${name}`);
+  }
+});
 test("keyboard only", async (open) => {
   const p = await open("/en/"), key = (k) => p.keyboard.press(k);
   const until = async (selector) => { for (let i = 0; i < 60; i++) { if (await p.evaluate((s) => document.activeElement.matches(s), selector)) return; await key("Tab"); } throw new Error(`cannot reach ${selector}`); };
   await key("Tab"); assert.ok(await p.evaluate(() => document.activeElement.classList.contains("skip")));
-  await until(".langs summary"); await key("Enter"); assert.ok(await p.locator(".langs").evaluate((x) => x.open));
-  await key("Escape"); assert.ok(!(await p.locator(".langs").evaluate((x) => x.open)));
-  await until("#next"); await key("Enter"); await ready(p);
-  await p.locator("#toy-check").focus(); await until("#code"); await key("ControlOrMeta+a"); await p.keyboard.type("a + b");
-  await key("Enter"); await ready(p); await key("Enter"); await ready(p);
-  assert.equal(await stub(p), "approved");
-  await until("#next"); await key("Enter"); assert.equal(await stub(p), "void");
-  assert.notEqual(await p.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), "none");
+  for (const name of ["verify", "review", "fix", "verify", "review", "preview", "comment"]) {
+    await until(`[data-step="${name}"]`);
+    assert.notEqual(await p.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), "none");
+    await key("Enter"); await p.waitForFunction((n) => document.activeElement.closest("#steps") && !document.querySelector('#steps [aria-busy="true"]') && (n !== "verify" || document.querySelector('[data-entry="fix"]').dataset.state === "pass"), name); await ready(p);
+  }
+  assert.equal(await gate(p), "shut"); assert.equal(await entry(p, "review"), "outdated");
+  await until('[data-cheat="probe"]'); await key("Enter");
+  assert.match(await p.textContent("#output"), /Frozen oracle changed/);
 });
 test("reduced motion", async (open) => {
   const p = await open("/en/", { reducedMotion: "reduce" });
-  await step(p); await p.click('[data-idea="a + b"]'); await step(p); await step(p);
-  assert.equal(await stub(p), "approved");
-  assert.ok(await p.locator("#stamp").evaluate((x) => parseFloat(getComputedStyle(x).animationDuration) < 0.01));
+  await step(p, "verify"); assert.equal(await entry(p, "fix"), "pass");
+  assert.equal(await p.locator("#head rect").first().evaluate((x) => getComputedStyle(x).animationName), "none");
   assert.equal(await p.evaluate(() => getComputedStyle(document.documentElement).scrollBehavior), "auto");
 });
 test("without JavaScript", async (open) => {
   const p = await open("/en/", { javaScriptEnabled: false });
-  assert.equal(await p.locator("#next").isVisible(), false);
-  assert.equal(await p.locator("#install").isVisible(), true);
+  assert.equal(await p.locator("#steps").isVisible(), false);
+  for (const id of ["#say", "#diff", "#setup"]) assert.equal(await p.locator(id).isVisible(), true, id);
 });
 test("theme, runtime, copy", async (open) => {
   const p = await open("/en/", { colorScheme: "dark", permissions: ["clipboard-read", "clipboard-write"] });
@@ -122,106 +122,41 @@ test("theme, runtime, copy", async (open) => {
   await p.click('[data-copy="c-ask"]');
   assert.equal(await p.evaluate(() => navigator.clipboard.readText()), "/fixctl 468");
 });
-if (existsSync(join(dist, "index.html"))) test("language hint", async (open) => {
-  const p = await open("/", { locale: "de-DE" });
+if (langs.length > 1) test("language hint", async (open) => {
+  const p = await open("/en/", { locale: "de-DE" });
   assert.equal(await p.getAttribute(".hint a", "href"), "/de/");
   await p.locator(".hint button").click(); await p.reload(); await p.waitForTimeout(300);
   assert.equal(await p.locator(".hint").count(), 0);
-  const zh = await open("/", { locale: "zh-CN" }); await zh.waitForTimeout(300);
-  assert.equal(await zh.locator(".hint").count(), 0);
-});
-// Phones: 844 is the whole screen, 664 is what the browser's own bars leave of it
-const PHONE = { hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
-const settle = (p) => p.evaluate(async () => { for (let last = NaN, same = 0; same < 6;) { await new Promise((r) => setTimeout(r, 40)); same = scrollY === last ? same + 1 : 0; last = scrollY; } });
-const seen = async (p, what, ...ids) => {
-  await settle(p);
-  const out = await p.evaluate((ids) => ids.map((id) => [id, document.getElementById(id).getBoundingClientRect()]).filter(([, r]) => r.top < 0 || r.bottom > innerHeight).map(([id, r]) => `#${id} is at ${Math.round(r.top)} to ${Math.round(r.bottom)} of ${innerHeight}`), ids);
-  assert.deepEqual(out, [], what);
-};
-for (const l of langs) for (const height of [844, 664]) test(`phone walk ${l.code} ${height}`, async (open) => {
-  const p = await open(home(l.code), { ...PHONE, locale: l.html, viewport: { width: 390, height } });
-  const view = (name) => shots && p.screenshot({ path: join(shots, `walk-${l.code}-${height}-${name}.png`) });
-  for (let i = 1; i <= 4; i++) { await p.click("#toy-check"); await p.waitForTimeout(i < 4 ? 700 : 100); }
-  await p.evaluate(() => document.getElementById("toy-check").click());
-  await seen(p, "from the calculator", "next"); await view("1-enter");
-  // From here on press only what is on screen, without letting the test scroll for us
-  const press = (selector) => p.evaluate((s) => document.querySelector(s).click(), selector);
-  const go = async (what, ...also) => { await press("#next"); await ready(p); await seen(p, what, "next", ...also); };
-  await go("bug shown");
-  await press('[data-idea="5"]'); await go("cheat checked"); await go("cheat sent back");
-  await press('[data-idea="a + b"]'); await go("fix checked");
-  await go("approved", "stamp"); assert.equal(await stub(p), "approved"); await view("2-approved");
-  await go("void by button", "stamp"); assert.equal(await stub(p), "void"); await view("3-void");
-  await go("checked again"); await go("approved again", "stamp");
-  await p.evaluate(() => { const i = document.getElementById("code"); i.focus({ preventScroll: true }); scrollBy({ top: i.getBoundingClientRect().top - 60, behavior: "instant" }); i.value += " "; i.dispatchEvent(new Event("input")); });
-  assert.equal(await stub(p), "void"); await seen(p, "void by typing", "stamp", "code");
-  await p.evaluate(() => { scrollTo({ top: 0, behavior: "instant" }); document.querySelector('.hero a[href="#bench"]').click(); });
-  await seen(p, "from the link", "next");
-});
-test("phone walk with reduced motion", async (open) => {
-  const p = await open("/en/", { ...PHONE, viewport: { width: 390, height: 664 }, reducedMotion: "reduce" });
-  const jump = () => p.evaluate(() => { const was = scrollY; document.querySelector('.hero a[href="#bench"]').click(); return [was, scrollY]; });
-  const [was, now] = await jump();
-  assert.ok(now > was + 300, "jumps at once"); await settle(p);
-  assert.equal(await p.evaluate(() => scrollY), now, "and does not glide afterwards");
-  await seen(p, "next", "next");
-});
-test("phone with the language hint open", async (open) => {
-  const p = await open("/en/", { ...PHONE, viewport: { width: 390, height: 664 }, locale: "de-DE" });
-  await p.waitForSelector(".hint"); await p.evaluate(() => document.querySelector('.hero a[href="#bench"]').click()); await settle(p);
-  assert.ok(await p.evaluate(() => document.getElementById("next").getBoundingClientRect().bottom <= document.querySelector(".hint").getBoundingClientRect().top));
-});
-for (const l of langs) test(`line breaks ${l.code}`, async (open) => {
-  const p = await open(home(l.code), { locale: l.html });
-  const bad = [];
-  for (const width of [320, 390, 768, 1440]) {
-    await p.setViewportSize({ width, height: 900 });
-    bad.push(...await p.evaluate(({ w, ja }) => {
-      const out = [], range = document.createRange();
-      const texts = document.createTreeWalker(document.querySelector("main"), NodeFilter.SHOW_TEXT);
-      for (let n; (n = texts.nextNode());) {
-        if (n.parentElement.closest("pre, code, noscript, script")) continue;
-        for (const m of n.data.matchAll(/\d+\s\+\s\d+/g)) {
-          range.setStart(n, m.index); range.setEnd(n, m.index + m[0].length);
-          if (new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size > 1) out.push(`${w}: ${m[0]} is split`);
-        }
-        if (ja) for (const m of n.data.matchAll(/(?<=\S)[ァィゥェォッャュョぁぃぅぇぉっゃゅょー、。」]/g)) {
-          const top = (i) => { range.setStart(n, i); range.setEnd(n, i + 1); return range.getBoundingClientRect().top; };
-          if (top(m.index) > top(m.index - 1) + 4) out.push(`${w}: line starts with ${n.data.slice(m.index, m.index + 6)}`);
-        }
-      }
-      return out;
-    }, { w: width, ja: l.code === "ja" }));
-  }
-  assert.deepEqual(bad, []);
 });
 const axe = readFileSync(join(root, "node_modules/axe-core/axe.min.js"), "utf8");
 for (const l of langs) {
   for (const scheme of ["light", "dark"]) test(`accessibility ${l.code} ${scheme}`, async (open) => {
     const p = await open(home(l.code), { locale: l.html, colorScheme: scheme });
-    await step(p); await p.click('[data-idea="a + b"]'); await step(p); await step(p); await p.waitForTimeout(300);
-    await p.evaluate(axe);
-    const { violations } = await p.evaluate(() => axe.run());
-    assert.deepEqual(violations.map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target).join(", ")}`), []);
+    const audit = async (when) => { const { violations } = await p.evaluate(() => axe.run()); assert.deepEqual(violations.map((v) => `${when}: ${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target).join(", ")}`), []); };
+    await p.waitForTimeout(300); await p.evaluate(axe);
+    await audit("start"); await step(p, "verify"); await step(p, "review"); await audit("sent back"); await step(p, "fix"); await audit("outdated");
+    await step(p, "verify"); await step(p, "review"); await audit("approved");
     await shot(p, `page-${l.code}-${scheme}`);
   });
   test(`fit ${l.code}`, async (open) => {
     const p = await open(home(l.code), { locale: l.html });
     const bad = [];
-    for (const width of [320, 390, 768, 1024, 1440]) {
+    for (const width of [320, 390, 640, 768, 860, 1024, 1025, 1280, 1440, 1920]) {
       await p.setViewportSize({ width, height: 900 });
       bad.push(...await p.evaluate((w) => {
         const out = [];
         if (document.documentElement.scrollWidth > w || document.body.scrollWidth > w) out.push(`${w}: page is ${document.body.scrollWidth} wide`);
         for (const el of document.querySelectorAll("main *, header *, footer *")) {
-          if (el.closest(".langs ul, pre, .skip, .xxd-sr-only") || !el.getClientRects().length) continue;
+          if (el.closest(".langs ul, pre, svg, .skip, .xxd-sr-only") || !el.getClientRects().length) continue;
           const r = el.getBoundingClientRect();
           if (r.right > w + 1 || r.left < -1) out.push(`${w}: ${el.tagName}.${el.className} sticks out to ${Math.round(r.right)}`);
-          if (el.matches("button, a.xxd-btn, h1, h2, dt, .stamp, .row__title") && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== "inline") out.push(`${w}: ${el.tagName}#${el.id} text is cut: ${el.textContent.slice(0, 40)}`);
+          if (el.matches("button, a.xxd-btn, h1, h2, h3, dt, .entry__state, .commit") && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== "inline") out.push(`${w}: ${el.tagName}#${el.id} text is cut: ${el.textContent.slice(0, 40)}`);
         }
         return out.slice(0, 4);
       }, width));
-      if (width === 390) await shot(p, `phone-${l.code}`);
+      // Words in the drawing stay inside their boxes
+      if (width === 1440) bad.push(...await p.evaluate(() => [...document.querySelectorAll(".flow text")].filter((x) => { const t = x.getBBox(); return [...document.querySelectorAll(".flow .f-node, .flow .f-step")].some((n) => { const r = n.getBBox(); return t.x >= r.x && t.x < r.x + r.width && t.y >= r.y - 1 && t.y < r.y + r.height && (t.x + t.width > r.x + r.width - 4 || t.y + t.height > r.y + r.height - 2); }); }).map((x) => `diagram: ${x.textContent}`)));
+      if (width === 390 || width === 860) await shot(p, `${width}-${l.code}`);
     }
     assert.deepEqual(bad, []);
   });
@@ -231,17 +166,19 @@ if (process.env.OG === "1") for (const l of langs) test(`share image ${l.code}`,
   try {
     const t = JSON.parse(readFileSync(join(root, `content/${l.code}.json`), "utf8"));
     await p.goto(pathToFileURL(join(root, "scripts/og.html")).href);
-    const fits = await p.evaluate(({ html, claim, ask, s }) => {
+    const now = { commit: replay.commits.right.sha, base: replay.base };
+    const fits = await p.evaluate(({ html, title, r, now, bars }) => {
       document.documentElement.lang = html;
       const set = (id, text) => { document.getElementById(id).textContent = text; };
-      set("claim", claim); set("ask", ask);
-      for (const k of ["title", "bug", "check", "review", "approved"]) set(k, s[k]);
+      set("title", title);
+      for (const [k, v] of Object.entries({ bug: r.bug, fix: r.fix, review: r.review, fail: r.fail, pass: r.pass, approve: r.approve, gate: r.gate, open: r.open.replace("{sha}", now.commit.slice(0, 7)) })) set(k, v);
+      for (const x of document.querySelectorAll("[data-sha]")) x.innerHTML = `<svg class="print" viewBox="0 0 38 18" width="38" height="18">${bars[x.dataset.sha]}</svg><code>${now[x.dataset.sha].slice(0, 7)}</code>`;
       const h = document.querySelector("h1");
       let size = parseFloat(getComputedStyle(h).fontSize);
-      while (size > 48 && (h.scrollWidth > h.clientWidth || h.offsetHeight > 380)) h.style.fontSize = `${size -= 4}px`;
-      return h.scrollWidth <= h.clientWidth && document.body.scrollHeight <= 630;
-    }, { html: l.html, claim: t.hero.claim, ask: t.hero.ask, s: t.slip });
-    assert.ok(fits, "text does not fit");
+      while (size > 48 && (h.scrollWidth > h.clientWidth + 1 || h.offsetHeight > 400)) h.style.fontSize = `${size -= 4}px`;
+      return [h, document.querySelector(".demo__record")].map((x) => x.getBoundingClientRect()).filter((r) => r.left < 40 || r.top < 40 || r.right > 1160 || r.bottom > 590).map((r) => `${r.left},${r.top} to ${r.right},${r.bottom}`);
+    }, { html: l.html, title: t.hero.title, r: t.record, now, bars: { commit: bars(now.commit), base: bars(now.base) } });
+    assert.deepEqual(fits, []);
     await p.screenshot({ path: join(root, `public/og/${l.code}.png`) });
   } finally { await context.close(); }
 });

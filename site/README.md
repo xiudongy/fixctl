@@ -1,15 +1,15 @@
 # The fixctl website
 
-One static page in ten languages, for `fix.xiaoxiaodong.ai`. No framework and no runtime dependency. It does not touch the Python package.
+One static page for `fix.xiaoxiaodong.ai`. No framework and no runtime dependency. It does not touch the Python package.
 
 ```sh
 cd site
 npm install
-npm test              # the rules behind the demo
-npm run build         # writes dist/
-npm run check         # content, facts, links, hreflang, sitemap
-npm run test:browser  # needs Google Chrome: the demo, keyboard, overflow, accessibility
-npm run dev           # http://localhost:4480, stop it when you are done
+npm test                       # the demo against the recording
+PREVIEW=1 npm run build        # writes dist/ with the languages that are ready
+PREVIEW=1 npm run check        # content, facts, links, hreflang, sitemap
+npm run test:browser           # needs Google Chrome: the demo, keyboard, overflow, accessibility
+npm run dev                    # http://localhost:4480, stop it when you are done
 ```
 
 ## Where things are
@@ -17,9 +17,10 @@ npm run dev           # http://localhost:4480, stop it when you are done
 | Path | What |
 | --- | --- |
 | `content/en.json` | Every sentence on the page. The other files in `content/` are translations of it. |
-| `src/facts.js` | Commands, output and error messages. Never translated. `npm run check` looks them up in the Python source. |
-| `src/bench.js` | The demo. Pure functions that ask the same questions in the same order as `decide()` in `fixctl/decision.py`. |
-| `src/template.js`, `src/site.css`, `src/app.js` | The page. |
+| `scripts/record.py`, `src/recording.json` | A real run of fixctl. All output, files and commit ids on the page come from it. |
+| `src/facts.js` | Commands, and what the page takes from the recording and from `fixctl/decision.py`. |
+| `src/demo.js` | The demo: which recorded state follows which. Pure functions. |
+| `src/template.js`, `src/diagram.js`, `src/site.css`, `src/app.js` | The page. The grid and the type sizes are described at the top of `site.css`. |
 | `public/xxd/` | A copy of [XXD UI Kit](https://ui.xiaoxiaodong.ai). Update it with `XXD_UI_KIT=<checkout> npm run sync-ui`, don't edit it. |
 
 The UI Kit files keep their own license, PolyForm Noncommercial 1.0.0 (`public/xxd/LICENSE`). They are not covered by the MIT license of this repository.
@@ -28,11 +29,15 @@ The UI Kit files keep their own license, PolyForm Noncommercial 1.0.0 (`public/x
 
 Simplified Chinese is at `/`, the others at `/en/`, `/zh-hant/`, `/ja/`, `/ko/`, `/de/`, `/fr/`, `/es/`, `/pt/` and `/ru/`. `x-default` is English. Visitors whose browser prefers another language get a small link to it. Nobody is redirected.
 
-English is the source. After changing it, translate the same strings again. `node scripts/translate.mjs de fr` asks a Gemini model through the `agy` command line tool, using `l10n/brief.md`. Then run `npm run check`, build, and look at the pages. Titles or slip texts that changed also need new share images: `npm run og`.
+English is the source. A translation counts as ready when it has exactly the same keys as `en.json`. A preview build leaves the others out, says so at the top of the page and sends `/` to `/en/`. A production build stops until all ten are ready. **At the moment only English is.** The other nine files still belong to the previous design.
+
+`node scripts/translate.mjs de fr` asks a Gemini model through the `agy` command line tool, using `l10n/brief.md`. Then run `npm run check`, build, and look at the pages. Changed titles or record labels also need new share images: `npm run og`.
 
 ## The recording
 
-The terminal section shows a real run, made offline at commit `671bc8d` in a new repository with two files. `calc.py` returned `a - b`. The probe is the example from [the evidence contract](../docs/TECH-DESIGN.md#example-probe). `fixctl.reviewer` pointed to a small script that calls `add(10, 4)`, approves on 14 and requests changes otherwise. The page leaves out fields of the JSON output and changes no values. Record it again when the output of `verify`, `next` or `publish` changes.
+`npm run record` creates a repository with two files in a temporary folder, runs the fixctl source of this checkout in it, offline, and writes every answer to `src/recording.json`. That includes the refusals, the evidence files and the text of the draft pull request. Only temporary paths are replaced. The reviewer is a small script in `record.py`, and the page says so. The page shows five fields of the JSON output and changes no values.
+
+The recording stores a hash of the Python source. `npm run check` fails when `fixctl/` has changed since, so record again after changing it.
 
 ## Publishing
 
