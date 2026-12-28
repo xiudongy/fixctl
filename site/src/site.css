@@ -3,17 +3,22 @@
  * Grid: one net of 1px lines over the whole page. A frame of at most 1200px has a line on each side, from the first row to the footer.
  *       Rows are divided by lines across the whole window. Inside, everything sits in cells on six columns that share their lines:
  *       `.cells` is a grid with a gap of 1px, and the gap is the line. No boxes in boxes, no space between cells.
- * Type: Funnel Display for headings, Funnel Sans for text, mono for machines. Five sizes: 40 title, 24 section, 18 lead, 15 text, 13 code and labels.
+ * Type: Funnel Display for headings, Funnel Sans for text, mono for machines. Russian uses Onest, Chinese, Japanese and Korean the system font. Five sizes: 40 title, 24 section, 18 lead, 15 text, 13 code and labels.
  * Colour: ink on paper. Red and green appear only where fixctl measured or decided something. Grey text only labels or explains. */
 
 @font-face { font-family: "Funnel Display"; src: url("fonts/funnel-display.woff2") format("woff2"); font-weight: 300 800; font-display: swap; }
 @font-face { font-family: "Funnel Sans"; src: url("fonts/funnel-sans.woff2") format("woff2"); font-weight: 300 800; font-display: swap; }
 
+@font-face { font-family: "Onest"; src: url("fonts/onest-cyrillic.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+301, U+401-40C, U+40E-44F, U+451-45C, U+45E-45F, U+490-491, U+4B0-4B1, U+2116; }
+@font-face { font-family: "Onest"; src: url("fonts/onest-latin.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+20-7E, U+A0-A3, U+A5, U+A7-AB, U+AE-B4, U+B6-FF, U+2000-206F, U+2190-2193, U+2212; }
+
 /* Outside the layer, because the kit sets these tokens outside a layer too */
-:root, :root:lang(en) {
-  --font-body: "Funnel Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  --font-title: "Funnel Display", var(--font-body); --weight-title: var(--weight-medium); --tracking-title: -0.01em; --font-label: var(--font-body);
-}
+:root, :root:lang(en) { --weight-title: var(--weight-medium); --tracking-title: -0.01em; --font-label: var(--font-body); --font-title: var(--font-body); }
+:root:is(:lang(en), :lang(de), :lang(fr), :lang(es), :lang(pt)) { --font-body: "Funnel Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; --font-title: "Funnel Display", var(--font-body); }
+:root:lang(ru) { --font-body: "Onest", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+:root:lang(ja) { --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Yu Gothic", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif; }
+:root:lang(ko) { --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif; }
+:root:is(:lang(zh), :lang(ja), :lang(ko)) { --tracking-title: 0; }
 
 @layer site {
   :root { --rule: var(--line-strong); --pad: 24px; }
@@ -26,6 +31,11 @@
   h1 { font: var(--weight-title) 40px/1.1 var(--font-title); letter-spacing: -0.02em; text-wrap: balance; }
   h2 { font: var(--weight-title) 24px/30px var(--font-title); letter-spacing: var(--tracking-title); text-wrap: balance; }
   h3 { font: var(--weight-title) 18px/24px var(--font-title); letter-spacing: 0; }
+  :is(:lang(zh), :lang(ja), :lang(ko)) h1 { line-height: 1.2; letter-spacing: 0; }
+  :lang(ja) body { line-break: strict; word-break: auto-phrase; overflow-wrap: anywhere; }
+  :lang(zh) :is(h1, h2, h3, .lead) { word-break: keep-all; overflow-wrap: anywhere; }
+  :lang(zh) :is(.hero__text, .head) .lead { text-wrap: balance; }
+  :lang(ko) body { word-break: keep-all; overflow-wrap: anywhere; }
   .small { color: var(--muted); font-size: 13px; line-height: 20px; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px 12px; }
   .xxd-btn[data-size="lg"], .xxd-segmented button { font-size: 15px; }
@@ -59,7 +69,6 @@
   /* Top */
   .skip { position: absolute; inset-inline-start: 16px; top: 8px; z-index: 9; }
   .skip:not(:focus) { clip-path: inset(50%); }
-  .draft { padding: 8px 24px; background: var(--wash-strong); font-size: 13px; line-height: 20px; text-align: center; }
   .top { display: flex; align-items: center; gap: 32px; min-height: 56px; padding-inline: var(--pad) 12px; }
   .top__name { color: var(--ink); font: 600 15px/40px var(--font-mono); text-decoration: none; }
   .top__nav { display: flex; gap: 24px; }
@@ -92,7 +101,7 @@
   .proof li:nth-child(2) .print rect { animation-delay: .4s; }
   .proof li:nth-child(3) .print rect { animation-delay: .8s; }
   .proof__result { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; margin-top: 12px; }
-  .proof__result b { font-weight: 500; }
+  .proof__result b { margin-inline-start: auto; font-weight: 500; }
   [data-state="fail"] .proof__result b { color: var(--danger-text); }
   :is([data-state="pass"], [data-state="approve"]) .proof__result b { color: var(--success-text); }
   .split { border-top: 1px solid var(--rule); }
@@ -129,7 +138,10 @@
   .demo__out { grid-area: out; }
   .demo__patch { grid-area: patch; border-inline-start: 1px solid var(--rule); }
   .pane { padding: 12px var(--pad) 0; color: var(--muted); font-size: 13px; line-height: 20px; }
-  .demo .code { height: 160px; padding: 8px var(--pad) 16px; }
+  .demo .code { height: 184px; padding: 8px var(--pad) 16px; }
+  /* Long lines wrap with an indent, so the whole commit is visible. The height leaves room for the longest one. */
+  .demo #diff { height: auto; min-height: 184px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #diff span { display: inline-block; box-sizing: border-box; width: 100%; padding-inline-start: 7ch; text-indent: -7ch; }
   #output { white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; }
   [data-line="add"] { color: var(--success-text); }
   [data-line="del"], [data-line="no"] { color: var(--danger-text); }
@@ -200,6 +212,7 @@
   .hint { position: fixed; z-index: var(--z-toast); inset-inline-end: 16px; bottom: 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 8px; max-width: calc(100vw - 32px); box-sizing: border-box; padding: 12px 16px; border: 1px solid var(--line-raised); background: var(--paper-raised); box-shadow: var(--shadow-popover); font-size: 15px; line-height: 20px; }
   .hint p { margin-inline-end: 8px; }
 
+  @media (min-width: 861px) and (max-width: 1225px) { .demo .code, .demo #diff { height: auto; min-height: 250px; } }
   @media (max-width: 1225px) { .frame { margin-inline: 12px; } }
   @media (max-width: 1024px) {
     .head h2, .head p { grid-column: 1 / -1; }
@@ -223,7 +236,7 @@
     .demo__record { margin-top: 12px; border-block: 1px solid var(--rule); }
     .demo__headline { padding-block: 10px; }
     .entry { padding-block: 8px; }
-    .demo .code { height: auto; min-height: 96px; }
+    .demo .code, .demo #diff { height: auto; min-height: 96px; }
     #output { min-height: 130px; }
   }
   @media (max-width: 640px) {

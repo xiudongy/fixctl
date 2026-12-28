@@ -1,5 +1,5 @@
 // Opens the built site in Chrome: the demo, keyboard, themes, overflow and accessibility in every built language.
-//   PREVIEW=1 npm run build && npm run test:browser
+//   npm run build && npm run test:browser
 // SHOTS=<folder> also saves screenshots, OG=1 also redraws public/og, BASE_URL=https://… tests a deployed copy
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -7,7 +7,7 @@ import { extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
-import { LANGS, home } from "../src/langs.js";
+import { LANGS, fonts, home } from "../src/langs.js";
 import { bars } from "../src/demo.js";
 import { replay } from "../src/facts.js";
 
@@ -79,13 +79,14 @@ for (const [device, options] of [["desktop", {}], ["phone", { viewport: { width:
   await step(p, "reset"); await is("reset", "missing", "missing", "shut");
 });
 // 664 is what a phone browser's own bars leave of 844
-for (const height of [844, 664]) test(`phone keeps the record and the next step in view ${height}`, async (open) => {
-  const p = await open("/en/", { ...PHONE, viewport: { width: 390, height } });
+for (const l of langs) for (const height of [844, 664]) test(`phone keeps the record and the next step in view ${l.code} ${height}`, async (open) => {
+  const p = await open(home(l.code), { ...PHONE, locale: l.html, viewport: { width: 390, height } });
   for (const name of ["verify", "review", "fix", "verify", "review", "comment"]) {
     await step(p, name); await settle(p);
     const out = await p.evaluate(() => [...document.querySelectorAll("#gate, #steps button")].map((x) => x.getBoundingClientRect()).filter((r) => r.top < 0 || r.bottom > innerHeight).length);
     assert.equal(out, 0, `after ${name}`);
   }
+  assert.equal(await gate(p), "shut"); assert.equal(await entry(p, "review"), "outdated");
 });
 test("keyboard only", async (open) => {
   const p = await open("/en/"), key = (k) => p.keyboard.press(k);
@@ -111,9 +112,24 @@ test("without JavaScript", async (open) => {
   assert.equal(await p.locator("#steps").isVisible(), false);
   for (const id of ["#proof ol", "#say", "#diff", "#setup"]) assert.equal(await p.locator(id).isVisible(), true, id);
 });
-test("fonts come from this site", async (open) => {
-  const p = await open("/en/");
-  assert.deepEqual(await p.evaluate(async () => { await document.fonts.ready; return [...document.fonts].map((f) => `${f.family.replaceAll('"', "")} ${f.status}`); }), ["Funnel Display loaded", "Funnel Sans loaded"]);
+for (const l of langs) test(`fonts ${l.code}`, async (open) => {
+  const p = await open(home(l.code), { locale: l.html }), own = fonts(l.code);
+  // The file names in use, and whether the page asks for them: a font that is loaded but not named in the text would be a mistake
+  const [loaded, body, title] = await p.evaluate(async () => { await document.fonts.ready; const first = (x) => getComputedStyle(x).fontFamily.split(",")[0].replaceAll('"', ""); return [[...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replaceAll('"', "")), first(document.body), first(document.querySelector("h1"))]; });
+  const names = !own.length ? [] : l.code === "ru" ? ["Onest", "Onest"] : ["Funnel Display", "Funnel Sans"];
+  assert.deepEqual(loaded, names);
+  if (names.length) assert.deepEqual([title, body], names); else assert.ok(![title, body].some((x) => /Funnel|Onest/.test(x)));
+});
+for (const l of langs) test(`the commit is shown in full ${l.code}`, async (open) => {
+  const p = await open(home(l.code), { locale: l.html, reducedMotion: "reduce" }), bad = [];
+  for (const steps of [[], ["verify", "review", "fix"], ["verify", "review", "comment"]]) {
+    for (const s of steps) await step(p, s);
+    for (const width of [320, 390, 640, 861, 1024, 1226, 1440, 1920]) {
+      await p.setViewportSize({ width, height: 900 });
+      if (await p.evaluate(() => { const d = document.querySelector("#diff"); return d.scrollWidth > d.clientWidth || d.scrollHeight > d.clientHeight; })) bad.push(`${width} after ${steps.at(-1) ?? "start"}`);
+    }
+  }
+  assert.deepEqual(bad, []);
 });
 test("theme, runtime, copy", async (open) => {
   const p = await open("/en/", { colorScheme: "dark", permissions: ["clipboard-read", "clipboard-write"] });
@@ -126,11 +142,46 @@ test("theme, runtime, copy", async (open) => {
   await p.click('[data-copy="c-ask"]');
   assert.equal(await p.evaluate(() => navigator.clipboard.readText()), "/fixctl 468");
 });
-if (langs.length > 1) test("language hint", async (open) => {
+test("language hint", async (open) => {
   const p = await open("/en/", { locale: "de-DE" });
   assert.equal(await p.getAttribute(".hint a", "href"), "/de/");
   await p.locator(".hint button").click(); await p.reload(); await p.waitForTimeout(300);
   assert.equal(await p.locator(".hint").count(), 0);
+});
+test("language menu", async (open) => {
+  const p = await open("/en/");
+  await p.click(".langs summary");
+  assert.deepEqual(await p.locator(".langs li a").evaluateAll((a) => a.map((x) => x.getAttribute("href"))), LANGS.map((l) => home(l.code)));
+  await p.click('.langs a[lang="ja"]'); await p.waitForURL("**/ja/");
+  assert.equal(await p.getAttribute("html", "lang"), "ja");
+});
+for (const l of langs) test(`line breaks ${l.code}`, async (open) => {
+  const p = await open(home(l.code), { locale: l.html }), bad = [];
+  await p.evaluate(() => document.querySelectorAll(".more").forEach((x) => { x.open = true; }));
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    await p.setViewportSize({ width, height: 900 });
+    bad.push(...await p.evaluate((w) => {
+      const out = [], range = document.createRange(), texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      const box = (n, i) => { range.setStart(n, i); range.setEnd(n, i + 1); return range.getBoundingClientRect(); };
+      const broke = (n, i, j) => box(n, i).height && box(n, j).height && box(n, j).top > box(n, i).top + 8;
+      for (let n; (n = texts.nextNode());) {
+        if (n.parentElement.closest("pre, code, noscript, script, svg, .xxd-sr-only")) continue;
+        // Punctuation and small kana never start a line, opening brackets never end one
+        for (const m of n.data.matchAll(/(?<=\S)[ァィゥェォッャュョぁぃぅぇぉっゃゅょー、。，；：？！」』）”»]/g)) if (broke(n, m.index - 1, m.index)) out.push(`${w}: line starts with ${n.data.slice(m.index, m.index + 8)}`);
+        for (const m of n.data.matchAll(/[「『（“«](?=\S)/g)) if (broke(n, m.index, m.index + 1)) out.push(`${w}: line ends with ${n.data.slice(m.index, m.index + 8)}`);
+        // A word is only cut at its own hyphen
+        for (const m of n.data.matchAll(/[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Hangul}\d](?=[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Hangul}\d])/gu)) if (broke(n, m.index, m.index + 1)) out.push(`${w}: word cut at ${n.data.slice(Math.max(0, m.index - 8), m.index + 8)}`);
+      }
+      // One leftover character on the last line of a title or a button
+      for (const el of document.querySelectorAll("h1, h2, h3, button, a.xxd-btn")) {
+        if (!el.getClientRects().length) continue;
+        const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), all = []; for (let n; (n = text.nextNode());) for (let i = 0; i < n.data.length; i++) if (n.data[i].trim()) all.push(box(n, i).top);
+        if (all.length > 3 && all.at(-1) > all.at(-2) + 8) out.push(`${w}: one character left over: ${el.textContent}`);
+      }
+      return out;
+    }, width));
+  }
+  assert.deepEqual([...new Set(bad)].slice(0, 8), []);
 });
 const axe = readFileSync(join(root, "node_modules/axe-core/axe.min.js"), "utf8");
 for (const l of langs) {
@@ -180,16 +231,18 @@ if (process.env.OG === "1") for (const l of langs) test(`share image ${l.code}`,
     const t = JSON.parse(readFileSync(join(root, `content/${l.code}.json`), "utf8"));
     await p.goto(pathToFileURL(join(root, "scripts/og.html")).href);
     const now = { commit: replay.commits.right.sha, base: replay.base };
-    const fits = await p.evaluate(({ html, title, r, now, bars }) => {
+    const fits = await p.evaluate(async ({ html, title, r, now, bars }) => {
       document.documentElement.lang = html;
       const set = (id, text) => { document.getElementById(id).textContent = text; };
       set("title", title);
       for (const [k, v] of Object.entries({ bug: r.bug, fix: r.fix, review: r.review, fail: r.fail, pass: r.pass, approve: r.approve, gate: r.gate, open: r.open.replace("{sha}", now.commit.slice(0, 7)) })) set(k, v);
       for (const x of document.querySelectorAll("[data-sha]")) x.innerHTML = `<svg class="print" viewBox="0 0 38 18" width="38" height="18">${bars[x.dataset.sha]}</svg><code>${now[x.dataset.sha].slice(0, 7)}</code>`;
+      // site.css names the fonts too, with paths that only work in dist/
+      await Promise.allSettled([...document.fonts].map((f) => f.load()));
       const h = document.querySelector("h1");
       let size = parseFloat(getComputedStyle(h).fontSize);
       while (size > 48 && (h.scrollWidth > h.clientWidth + 1 || h.offsetHeight > 400)) h.style.fontSize = `${size -= 4}px`;
-      return [h, document.querySelector(".demo__record")].map((x) => x.getBoundingClientRect()).filter((r) => r.left < 40 || r.top < 40 || r.right > 1160 || r.bottom > 590).map((r) => `${r.left},${r.top} to ${r.right},${r.bottom}`);
+      return [h, document.querySelector(".demo__record")].map((x) => ({ ...x.getBoundingClientRect().toJSON(), ...(x === h && { right: h.getBoundingClientRect().left + h.scrollWidth + 572 }) })).filter((r) => r.left < 40 || r.top < 40 || r.right > 1160 || r.bottom > 590).map((r) => `${r.left},${r.top} to ${r.right},${r.bottom}`);
     }, { html: l.html, title: t.hero.title, r: t.record, now, bars: { commit: bars(now.commit), base: bars(now.base) } });
     assert.deepEqual(fits, []);
     await p.screenshot({ path: join(root, `public/og/${l.code}.png`) });

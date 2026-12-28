@@ -1,0 +1,128 @@
+{
+  "headline": {
+    "text": "D’abord les preuves, puis la pull request",
+    "meaning": "First the evidence, then the pull request"
+  },
+  "terms": {
+    "probe": {
+      "use": "sonde",
+      "why": "Standard French engineering term for a diagnostic or monitoring script (as in Kubernetes docs) that stays clearly distinct from project tests."
+    },
+    "evidence": {
+      "use": "preuve",
+      "why": "French uses 'preuve' (singular or plural 'preuves') for both proof and evidence, pairing naturally with 'registre des preuves'."
+    },
+    "evidence record": {
+      "use": "registre des preuves",
+      "why": "Exact, calm engineering term for a verifiable record of checks that pairs directly with 'preuve'."
+    },
+    "commit (noun)": {
+      "use": "commit",
+      "why": "French developers keep the English noun 'commit' universally in speech, blogs, and Git workflows."
+    },
+    "to commit": {
+      "use": "commiter",
+      "why": "Natural French verb derived from 'commit' that avoids the ambiguity of Git's localized 'valider' when approval is also discussed."
+    },
+    "base commit": {
+      "use": "commit de base",
+      "why": "Standard French Git phrasing that keeps the root 'commit' consistent across the family."
+    },
+    "patch": {
+      "use": "patch",
+      "why": "French developers widely use 'patch' as an integrated loanword for a candidate code change while keeping 'correctif' for bug fixes."
+    },
+    "pull request": {
+      "use": "pull request",
+      "why": "French developers and GitHub's official French documentation keep 'pull request' untranslated."
+    },
+    "draft pull request": {
+      "use": "pull request brouillon",
+      "why": "Matches GitHub's official French documentation ('pull request brouillon') and is immediately clear to non-developers too."
+    },
+    "independent review": {
+      "use": "revue indépendante",
+      "why": "Written French engineering guides use 'revue' for code review, pairing smoothly with 'revue de code'."
+    },
+    "reviewer": {
+      "use": "relecteur",
+      "why": "Standard written French engineering term that pairs cleanly with 'revue de code' without sounding overly bureaucratic like 'réviseur'."
+    },
+    "approval": {
+      "use": "approbation",
+      "why": "Standard French noun matching 'approuvé' and GitHub's review approval terminology."
+    },
+    "approved (status)": {
+      "use": "approuvé",
+      "why": "Exact French status label used in GitHub's review workflow and engineering tools."
+    },
+    "changes requested (status)": {
+      "use": "modifications demandées",
+      "why": "Exact phrasing from GitHub's French documentation for the review state asking for further changes."
+    },
+    "verdict": {
+      "use": "verdict",
+      "why": "Identical in French and English, fitting both automated checks and independent reviews cleanly."
+    },
+    "outdated (status)": {
+      "use": "obsolète",
+      "why": "Matches GitHub and GitLab French documentation for a review or check superseded by a newer commit, without implying time expiration."
+    },
+    "to measure (run the probe on a commit)": {
+      "use": "mesurer",
+      "why": "Exact, calm French verb that pairs directly with 'sonde' and 'mesures'."
+    },
+    "to publish": {
+      "use": "publier",
+      "why": "Standard French verb for publishing a branch or opening a draft pull request externally."
+    },
+    "to merge": {
+      "use": "fusionner",
+      "why": "Standard term across Git's French CLI, GitHub's French documentation, and written French engineering prose."
+    },
+    "coding agent": {
+      "use": "agent de code",
+      "why": "Modern, concise phrasing used in French developer writing for AI coding agents, avoiding the ambiguity of 'codage'."
+    },
+    "issue": {
+      "use": "issue",
+      "why": "Kept untranslated in GitHub's French documentation and everyday French developer usage."
+    },
+    "worktree": {
+      "use": "worktree",
+      "why": "Kept untranslated in Git's French documentation and by French developers when referring to 'git worktree'."
+    },
+    "hash": {
+      "use": "hash",
+      "why": "Universally kept in English by French developers in Git, checksum, and cryptographic contexts."
+    },
+    "logs": {
+      "use": "logs",
+      "why": "Overwhelmingly preferred over 'journaux' in modern French software engineering and DevOps writing."
+    },
+    "project tests": {
+      "use": "tests du projet",
+      "why": "Natural, idiomatic French phrasing that contrasts cleanly with 'sonde'."
+    },
+    "code review": {
+      "use": "revue de code",
+      "why": "Standard term in published French engineering blogs and documentation, forming a consistent family with 'revue indépendante'."
+    },
+    "skill": {
+      "use": "skill",
+      "why": "Kept in English by French developers working with AI coding agents and skill files."
+    },
+    "hook": {
+      "use": "hook",
+      "why": "Kept untranslated in French Git documentation and developer tooling contexts."
+    },
+    "sandbox": {
+      "use": "sandbox",
+      "why": "Standard term in modern French security and AI engineering prose, widely preferred over 'bac à sable'."
+    },
+    "terminal": {
+      "use": "terminal",
+      "why": "Identical term in French and English for the command-line window."
+    }
+  }
+}

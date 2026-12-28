@@ -18,7 +18,7 @@
   },
   "hero": {
     "title": "Proof before the pull request",
-    "sub": "When an AI says the bug is fixed, fixctl makes it prove that the bug was real, that the same check now passes, and that an independent reviewer agrees.",
+    "sub": "fixctl is a command-line tool. When an AI says the bug is fixed, it makes the AI prove that the bug was real, that the same check now passes, and that an independent reviewer agrees.",
     "install": "Set it up",
     "github": "View on GitHub",
     "facts": [
@@ -318,7 +318,6 @@
     "kit": "Interface built with",
     "source": "Source of this site"
   },
-  "preview": "Preview of a new design, in English only. The other languages have not been changed yet.",
   "lost": {
     "title": "This page doesn’t exist",
     "text": "The address may be wrong, or the page has moved.",

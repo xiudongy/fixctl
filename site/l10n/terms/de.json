@@ -1,0 +1,128 @@
+{
+  "headline": {
+    "text": "Erst der Nachweis, dann der Pull Request",
+    "meaning": "First the evidence, then the pull request"
+  },
+  "terms": {
+    "probe": {
+      "use": "Prüfskript",
+      "why": "Avoids German 'Probe' (sample or rehearsal) and keeps the bug-checking script clearly distinct from project tests."
+    },
+    "evidence": {
+      "use": "Nachweis",
+      "why": "Standard German technical term for verifiable proof artifacts, pairing smoothly with compounds like Nachweisdatei."
+    },
+    "evidence record": {
+      "use": "Nachweisprotokoll",
+      "why": "Combines the chosen term Nachweis with Protokoll to describe a structured record of checks and review status."
+    },
+    "commit (noun)": {
+      "use": "Commit",
+      "why": "German Git documentation and developers always keep the English noun."
+    },
+    "to commit": {
+      "use": "committen",
+      "why": "Standard Germanized verb listed in Duden and used universally in German Git guides."
+    },
+    "base commit": {
+      "use": "Basis-Commit",
+      "why": "Common German Git compound pairing Basis with Commit for clarity."
+    },
+    "patch": {
+      "use": "Patch",
+      "why": "German Git documentation and developers consistently keep the English word."
+    },
+    "pull request": {
+      "use": "Pull Request",
+      "why": "German GitHub documentation and developers keep the English term as standard usage."
+    },
+    "draft pull request": {
+      "use": "Draft-Pull-Request",
+      "why": "German developers routinely say Draft and hyphenate multi-word English nouns following Duden rules."
+    },
+    "independent review": {
+      "use": "unabhängiges Review",
+      "why": "Keeps the developer term Review in its common neuter form and aligns with Code-Review."
+    },
+    "reviewer": {
+      "use": "Reviewer",
+      "why": "Matches GitHub and German developer usage while allowing sentences to be restructured neutrally around scripts, agents, or people."
+    },
+    "approval": {
+      "use": "Freigabe",
+      "why": "Idiomatic German engineering term for approving code without the bureaucratic tone of Genehmigung."
+    },
+    "approved (status)": {
+      "use": "Freigegeben",
+      "why": "Matches Freigabe directly and reads naturally as a commit status label."
+    },
+    "changes requested (status)": {
+      "use": "Änderungen angefordert",
+      "why": "Exact German wording used for GitHub's 'Changes requested' review status."
+    },
+    "verdict": {
+      "use": "Bewertung",
+      "why": "Natural German term for a reviewer's assessment without the courtroom tone of Urteil, staying clearly distinct from both test results and fixctl's own state decisions."
+    },
+    "outdated (status)": {
+      "use": "Veraltet",
+      "why": "Matches GitHub's German UI label for 'Outdated' and means superseded by a newer commit rather than wrong or expired."
+    },
+    "to measure (run the probe on a commit)": {
+      "use": "messen",
+      "why": "Exact verb for running the Prüfskript on a commit and pairs naturally with the noun Messung."
+    },
+    "to publish": {
+      "use": "veröffentlichen",
+      "why": "Clear everyday verb for pushing the reviewed commit and opening the draft pull request, distinct from pushen and mergen."
+    },
+    "to merge": {
+      "use": "mergen",
+      "why": "Standard Duden-listed verb that German developers actually say instead of the stiff zusammenführen."
+    },
+    "coding agent": {
+      "use": "Coding-Agent",
+      "why": "Idiomatic Duden-hyphenated compound used across German software engineering blogs."
+    },
+    "issue": {
+      "use": "Issue",
+      "why": "German GitHub users and technical writers universally keep the English term."
+    },
+    "worktree": {
+      "use": "Worktree",
+      "why": "German Git documentation and developers keep the English term unchanged."
+    },
+    "hash": {
+      "use": "Hash",
+      "why": "Standard loanword in German software engineering."
+    },
+    "logs": {
+      "use": "Logs",
+      "why": "Universal German developer plural for command output, avoiding overlap with Protokoll."
+    },
+    "project tests": {
+      "use": "Projekttests",
+      "why": "Natural single-word compound that clearly distinguishes the repository's test suite from the Prüfskript."
+    },
+    "code review": {
+      "use": "Code-Review",
+      "why": "Standard German technical compound that stays consistent with unabhängiges Review and Reviewer."
+    },
+    "skill": {
+      "use": "Skill",
+      "why": "German AI-agent users keep the English term as a loanword."
+    },
+    "hook": {
+      "use": "Hook",
+      "why": "German Git and AI-tool developers universally keep the English term."
+    },
+    "sandbox": {
+      "use": "Sandbox",
+      "why": "Standard German IT loanword understood by both engineers and general technical readers."
+    },
+    "terminal": {
+      "use": "Terminal",
+      "why": "Standard German word on macOS and Linux for the command-line window."
+    }
+  }
+}

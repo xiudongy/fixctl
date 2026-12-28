@@ -12,4 +12,8 @@ export const LANGS = [
   { code: "pt", name: "Português", html: "pt-BR" },
   { code: "ru", name: "Русский", html: "ru" },
 ];
+/** The files to load first. Chinese, Japanese and Korean use the font of the system. */
+export const fonts = (code) => ["zh", "zh-hant", "ja", "ko"].includes(code) ? [] : code === "ru" ? ["onest-cyrillic", "onest-latin"] : ["funnel-display", "funnel-sans"];
+/** How the page joins two translated pieces. */
+export const joins = (code) => ["zh", "zh-hant", "ja"].includes(code) ? { colon: "：", comma: code === "ja" ? "、" : "，", gap: "" } : { colon: code === "fr" ? "\u00a0: " : ": ", comma: ", ", gap: " " };
 export const home = (code) => (code === "zh" ? "/" : `/${code}/`);

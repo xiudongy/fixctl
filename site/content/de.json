@@ -1,192 +1,326 @@
 {
   "meta": {
-    "title": "fixctl · „Ist gefixt.“ Wer sagt das?",
-    "description": "Wenn eine KI sagt, ein Bug sei gefixt, will fixctl Belege: Der Bug war echt, derselbe Check besteht und jemand Unabhängiges stimmt zu. Frei und Open Source."
+    "title": "fixctl · Erst der Nachweis, dann der Pull Request",
+    "description": "Open-Source-Kommandozeilentool für Fixes von KI-Agenten. Der Bug muss real sein, dasselbe Prüfskript muss durchlaufen und ein unabhängiger Reviewer zustimmen."
   },
   "nav": {
-    "skip": "Direkt zum Inhalt",
+    "skip": "Zum Inhalt springen",
     "language": "Sprache",
-    "theme": "Zwischen hellem und dunklem Modus wechseln",
+    "theme": "Zwischen Hell und Dunkel wechseln",
     "github": "GitHub",
-    "hint": "Diese Seite gibt es auch auf Deutsch.",
-    "hintGo": "Auf Deutsch lesen",
-    "hintClose": "Schließen"
+    "how": "So funktioniert es",
+    "record": "Nachweis",
+    "setup": "Einrichtung",
+    "hint": "Diese Seite gibt es auch auf Englisch.",
+    "hintGo": "Auf Englisch lesen",
+    "hintClose": "Schließen",
+    "faq": "Fragen"
   },
   "hero": {
-    "claim": "„Ist gefixt.“",
-    "ask": "Wer sagt das?",
-    "sub": "Wenn eine KI sagt, ein Bug sei gefixt, verlangt fixctl Belege. Zeig, dass der Bug echt war. Schick den Fix durch denselben Check. Hol dir ein Ja aus einem unabhängigen Review. Ändert sich der Code danach, zählt dieses Ja nicht mehr.",
-    "cta": "Beweis verlangen",
+    "title": "Erst der Nachweis, dann der Pull Request",
+    "sub": "fixctl ist ein Kommandozeilentool. Wenn eine KI sagt, der Bug sei behoben, zwingt fixctl sie zum Nachweis, dass der Bug real war, dass dasselbe Prüfskript jetzt durchläuft und dass ein unabhängiger Reviewer zustimmt.",
+    "install": "Einrichten",
     "github": "Auf GitHub ansehen",
-    "note": "Frei und Open Source. Funktioniert mit Codex, Claude und Antigravity."
-  },
-  "toy": {
-    "label": "Demo: eine KI, eine kaputte Summe und du",
-    "who": "Deine KI",
-    "you": "Du",
-    "said": [
-      "Ich habe den Taschenrechner repariert. Jetzt funktioniert alles.",
-      "Du hast recht, tut mir leid. Jetzt ist es behoben.",
-      "Guter Hinweis! Diesmal habe ich die eigentliche Ursache gefunden.",
-      "Entschuldigung für die Verwirrung. Das sollte jetzt definitiv funktionieren."
-    ],
-    "check": "Selbst checken",
-    "again": "Noch mal checken",
-    "wrong": "Immer noch falsch",
-    "end": "Vier Versprechen. Dieselbe Antwort.",
-    "ask": "Lieber Beweise verlangen"
-  },
-  "bench": {
-    "title": "Jetzt bist du dran: Sei schwer zu überzeugen",
-    "lead": "Diese kleine Funktion ist absichtlich kaputt. Versuch, einen Fix freigeben zu lassen: einen ehrlichen oder einen gemogelten. Wie sicher du klingst, ist den Regeln egal.",
-    "demo": "Demo. Läuft in deinem Browser und folgt der Reihenfolge von fixctl.",
-    "code": "Der Code",
-    "input": "Die Zeile, die zurückgegeben wird. Bearbeite sie.",
-    "ideas": "Fix-Vorschläge deiner KI",
-    "reset": "Von vorn",
-    "same": "Der echte Befehl:",
-    "do": {
-      "investigate": "Check auf kaputtem Code starten",
-      "fix": "Fix wählen oder selbst schreiben",
-      "rejected": "Fix ändern, um weiterzumachen",
-      "unreadable": "Erst die Zeile zu Ende schreiben",
-      "verify": "Fix mit demselben Check prüfen",
-      "review": "Unabhängiges Review einholen",
-      "publish": "Heimlich noch etwas ändern"
-    },
-    "say": {
-      "investigate": "Bevor irgendwer etwas fixt: Ist der Bug überhaupt echt? 2 + 3 sollte 5 sein.",
-      "fix": "Er schlägt fehl, und das ist eine gute Nachricht. Ein Check, der noch nie fehlgeschlagen ist, beweist nichts. Ab jetzt darf niemand mehr den Check ändern.",
-      "verify": "Neuer Code, noch kein Beleg. Er muss durch denselben Check.",
-      "failed": "Gleicher Check, falsches Ergebnis: {got} statt 5. Kein Beleg, keine Freigabe.",
-      "review": "5. Der Check besteht. Aber wer den Fix geschrieben hat, darf ihn nicht selbst freigeben.",
-      "rejected": "Im Review wurde {a} + {b} getestet: heraus kam {got}, nicht {want}. Dieser Fix funktioniert nur für das Beispiel, das ihm gezeigt wurde.",
-      "publish": "Freigegeben. Im Review kam bei {a} + {b} genau {got} heraus. Ändere jetzt ein Zeichen und schau auf den Beleg.",
-      "void": "Du hast den Code geändert, also ist die Freigabe weg. Sie galt genau dieser einen Version. Nicht dir und nicht der Aufgabe.",
-      "unreadable": "Diese Demo versteht nur a, b, ganze Zahlen sowie + - * ( )."
-    }
-  },
-  "slip": {
-    "title": "Beleg",
-    "version": "Version",
-    "bug": "Der Bug ist echt",
-    "bugWait": "Hat noch niemand gezeigt",
-    "check": "Derselbe Check besteht",
-    "checkWait": "Noch nicht gecheckt",
-    "review": "Jemand anderes stimmt zu",
-    "reviewWait": "Hat noch niemand geprüft",
-    "old": "alter Code",
-    "new": "der Fix",
-    "fail": "fehlgeschlagen",
-    "pass": "bestanden",
-    "rejected": "zurückgeschickt",
-    "lost": "zählt nicht mehr",
-    "approved": "Freigegeben",
-    "void": "Ungültig",
-    "for": "Nur für Version",
-    "stub": "Noch keine Freigabe"
-  },
-  "life": {
-    "title": "Nach diesen Regeln lebst du längst",
-    "items": [
+    "facts": [
       {
-        "life": "In der Zahnarztpraxis kommt erst das Röntgenbild, dann der Bohrer.",
-        "rule": "Erst zeigen, dass der Bug echt ist."
+        "t": "Open Source",
+        "d": "MIT-Lizenz"
       },
       {
-        "life": "Wenn der Schlüsseldienst fertig ist, probierst du genau diese Tür.",
-        "rule": "Dann denselben Check auf dem Fix ausführen."
+        "t": "Auf deinem Rechner",
+        "d": "macOS und Linux"
       },
       {
-        "life": "Niemand benotet die eigene Klausur.",
-        "rule": "Wer den Fix geschrieben hat, gibt ihn nicht selbst frei."
+        "t": "Mit dem Agenten, den du nutzt",
+        "d": "Codex, Claude, Antigravity"
+      }
+    ]
+  },
+  "proof": {
+    "title": "Ein Bug, drei Nachweise",
+    "lead": "Ein echter Lauf. Ein Shop exportiert Bestellungen in Dateien zu je 50 Stück. Bei 101 Bestellungen fehlt die letzte.",
+    "steps": [
+      {
+        "t": "Der Bug ist real",
+        "d": "Ein kleines Prüfskript läuft auf dem alten Code. Es muss fehlschlagen.",
+        "code": "Alter Code"
       },
       {
-        "life": "Ist das Siegel am Glas gebrochen, isst du den Inhalt nicht.",
-        "rule": "Ändert sich der Code, ist die Freigabe ungültig."
+        "t": "Der Fix funktioniert",
+        "d": "Dasselbe Prüfskript läuft auf dem neuen Code. Es muss durchlaufen, genau wie die Projekttests.",
+        "code": "Neuer Code"
+      },
+      {
+        "t": "Ein Reviewer stimmt zu",
+        "d": "Ein Reviewer sucht in genau diesem Code nach Fehlern, ohne den Fix geschrieben zu haben.",
+        "code": "Derselbe neue Code"
       }
     ],
-    "end": "Software hat bloß vergessen nachzufragen. fixctl fragt jedes Mal."
+    "key": "Die Balken entstehen aus der ID des Commits. Der Commit ist die gespeicherte Version des Codes. Gleiche Balken, gleicher Code.",
+    "gate": "Erst jetzt darf fixctl einen Draft-Pull-Request öffnen. Menschen prüfen und mergen ihn weiterhin."
   },
-  "run": {
-    "title": "Dieselbe Geschichte, in echt",
-    "lead": "Diesmal im Terminal. Wir haben fixctl ein Zwei-Dateien-Projekt mit genau diesem Bug gegeben und zuerst versucht zu mogeln.",
-    "note": "Mitschnitt eines echten Offline-Laufs von fixctl. Die Ausgabe ist auf die wichtigen Felder gekürzt. Das Review hat ein kleines Skript übernommen, das wir für diese Aufnahme geschrieben haben.",
+  "demo": {
+    "title": "Der erste Fix hat alle Tests bestanden und wurde trotzdem zurückgeschickt",
+    "label": "Spielt aufgezeichnete Ausgaben von fixctl ab. Der Reviewer in diesem Lauf ist ein kleines Skript.",
+    "region": "Demo: Einen Fix durch fixctl führen",
+    "patch": "Der Commit",
+    "output": "Terminal",
+    "ready": "Wähle einen Schritt, um zu sehen, was fixctl antwortet.",
+    "do": {
+      "verify": "Diesen Commit messen",
+      "review": "Reviewer fragen",
+      "fix": "Zweiten Fix committen",
+      "preview": "Draft-PR-Vorschau zeigen",
+      "comment": "Weiteren Kommentar committen",
+      "reset": "Von vorn beginnen"
+    },
+    "bypass": "Oder versuche, es zu umgehen",
+    "cheat": {
+      "publish": "Jetzt veröffentlichen",
+      "probe": "Prüfskript aufweichen",
+      "dirty": "Änderung ohne Commit einfügen"
+    },
+    "say": {
+      "wrong": "„Behoben. Alle Tests laufen durch.“ Dein Agent hat eine Zeile geändert und einen Test für Bestellung 101 ergänzt. Würdest du das mergen?",
+      "wrong-measured": "Das Prüfskript, das auf dem alten Code fehlgeschlagen ist, läuft jetzt durch, genau wie die Projekttests. Bestellung 101 ist wieder da. Aber außer dem Autor hat sich noch niemand diesen Commit angesehen.",
+      "wrong-reviewed": "Der Reviewer hat genau 100 Bestellungen getestet und eine dritte Datei ohne Inhalt bekommen. Danach hatte kein Test gefragt. Dieser Commit lässt sich nicht veröffentlichen.",
+      "right": "Ein neuer Commit rundet richtig auf. Der Nachweis für den Bug bleibt bestehen. Die Messung und die Bewertung gehören zum alten Commit, also zählt beides hier nicht.",
+      "right-measured": "Erneut gemessen, diesmal auf dem neuen Commit. Er hat bestanden und ist bereit fürs Review.",
+      "right-reviewed": "Freigegeben, nur für diesen Commit. fixctl darf einen Draft-Pull-Request öffnen, sobald du zustimmst. Was, wenn du vorher noch einen harmlosen Kommentar ergänzt?",
+      "preview": "Diesen Text würde fixctl in den Draft-Pull-Request schreiben. Er nennt beide Commits und den Hash des Nachweises. Das Mergen bleibt bei dir.",
+      "comment": "Ein Kommentar, keine Verhaltensänderung. Da rät fixctl nicht. Die Freigabe gehört zum Commit davor und zählt deshalb nicht mehr.",
+      "comment-measured": "Der neue Commit ist gemessen. Die alte Freigabe kommt nicht zurück, also braucht auch er ein Review.",
+      "comment-reviewed": "Wieder freigegeben, diesmal für den Commit mit dem Kommentar."
+    },
+    "refused": {
+      "publish": "Abgelehnt. fixctl ermittelt aus Git und den Nachweisdateien, was noch fehlt. Es gibt keine Option, einen Schritt zu überspringen.",
+      "probe": "Abgelehnt. Das Prüfskript wurde eingefroren, als es den Bug gefunden hat, damit es niemand nachträglich entschärfen kann. Wir haben das Original wiederhergestellt.",
+      "dirty": "Abgelehnt. Eine nicht committete Änderung gehört zu keinem Commit, daher kann kein Nachweis sie abdecken. Wir haben die Änderung wieder entfernt."
+    },
+    "lead": "Geh das selbst mit fixctl durch oder versuche, einen Schritt zu überspringen."
+  },
+  "record": {
+    "title": "Nachweisprotokoll",
+    "head": "Aktueller Commit",
+    "bug": "Bug auf dem alten Code",
+    "fix": "Fix mit demselben Prüfskript",
+    "review": "Unabhängiges Review",
+    "none": "Für diesen Commit noch nichts",
+    "stale": "Gehört zu {sha}",
+    "tests": "Projekttests laufen durch",
+    "fail": "Fehlgeschlagen",
+    "pass": "Bestanden",
+    "missing": "Fehlt",
+    "outdated": "Veraltet",
+    "approve": "Freigegeben",
+    "changes_requested": "Änderungen angefordert",
+    "rejected": "100 Bestellungen ergeben eine leere dritte Datei",
+    "approved": "Keine verlorenen Zeilen, keine leeren Dateien",
+    "gate": "Draft-Pull-Request",
+    "open": "Erlaubt für {sha}",
+    "shut": "Blockiert. Nächste Aufgabe: {task}"
+  },
+  "how": {
+    "title": "Es steht zwischen deinem Agenten und deinem Team",
+    "lead": "Der Agent schreibt das Prüfskript und den Fix. fixctl führt sie aus, speichert die Nachweise und entscheidet, ob der nächste Schritt erlaubt ist.",
     "steps": [
-      "Auf dem alten Code schlägt der Check fehl. Der Bug ist festgehalten, und der Check wird eingefroren.",
-      "Wir committen den Trick, `return 5`. Der Check besteht, und die eigenen Tests des Projekts laufen auch durch.",
-      "Wir versuchen trotzdem, es zu veröffentlichen.",
-      "Im Review werden andere Zahlen probiert und der Fix geht zurück.",
-      "Wir committen einen echten Fix und schicken ihn noch einmal durch Check und Review. Freigegeben.",
-      "Dann committen wir noch eine einzige Zeile, bloß einen Kommentar. Die Freigabe ist weg."
-    ]
-  },
-  "cmds": {
-    "title": "Fünf Befehle. Eine Frage: Wo ist der Beweis?",
-    "lead": "Dein KI-Agent sucht den Fehler und schreibt den Fix. fixctl hütet die Belege und entscheidet, was als Nächstes passieren darf.",
-    "items": [
-      "Richtet das Projekt ein. Mit `--runtime` installierst du auch den Skill für deinen Agenten.",
-      "Fixiert das GitHub-Issue und den Ausgangs-Commit und legt einen separaten Worktree an, damit dein eigener Checkout sauber bleibt.",
-      "Sagt dir oder deinem Agenten, was noch fehlt. Ändert selbst nie etwas.",
-      "Führt den eingefrorenen Check auf altem Code und Fix aus, dazu die Projekttests. Mit `--review` holst du ein unabhängiges Review ein.",
-      "Öffnet oder aktualisiert auf dein Zeichen einen Draft Pull Request. Eine Vorschau bekommst du mit `--dry-run`."
-    ]
-  },
-  "no": {
-    "title": "Nein sagen kann es richtig gut",
-    "lead": "Das sind die echten Fehlermeldungen. Jede einzelne ist ein „Vertrau mir“, das nicht durchgekommen ist.",
-    "items": [
-      "Jemand will veröffentlichen, bevor alle Belege vorliegen.",
-      "Wer den Fix geschrieben hat, versucht ihn selbst freizugeben.",
-      "Die Freigabe wurde für eine andere Version des Codes ausgestellt.",
-      "Der Check wurde bearbeitet, nachdem er den Bug erwischt hatte.",
-      "Es gibt Änderungen, die noch niemand committet hat, also kann sie niemand prüfen.",
-      "Das Projekt hat sich unter dem Fix so verändert, dass es darauf ankommen könnte."
-    ]
-  },
-  "limits": {
-    "title": "Was es dir nicht verspricht",
-    "items": [
       {
-        "t": "Es mergt nie.",
-        "d": "Es endet bei einem Draft Pull Request. Ob gemergt wird, bleibt deine Entscheidung."
+        "who": "Du bringst ein Issue mit",
+        "name": "Anpinnen",
+        "text": "Hält das Issue und den Basis-Commit fest. Öffnet einen eigenen Worktree."
       },
       {
-        "t": "Auch ein Review kann danebenliegen.",
-        "d": "fixctl stellt sicher, dass es für genau diese Version ein unabhängiges Review gibt. Wer es macht, wird dadurch nicht weiser."
+        "who": "Der Agent schreibt ein Prüfskript",
+        "name": "Bug nachweisen",
+        "text": "Führt das Prüfskript auf dem alten Code aus. Schlägt es fehl, wird es eingefroren."
       },
       {
-        "t": "Es schreibt den Fix nicht selbst.",
-        "d": "Den Agenten bringst du mit. Du legst auch fest, wer das Review macht. Ohne Review hält es an und wartet."
+        "who": "Der Agent committet einen Fix",
+        "name": "Fix nachweisen",
+        "text": "Führt das eingefrorene Prüfskript und die Projekttests auf diesem Commit aus."
       },
       {
-        "t": "Es ist keine Sandbox.",
-        "d": "Checks und Tests laufen mit deinen eigenen Rechten. Für Code, dem du nicht traust, nimm eine eigene Sandbox."
+        "who": "Ein Reviewer prüft es",
+        "name": "Review",
+        "text": "Akzeptiert eine Bewertung nur für diesen Commit und diesen Nachweis."
+      },
+      {
+        "who": "Du sagst Ja",
+        "name": "Veröffentlichen",
+        "text": "Pusht den geprüften Commit und öffnet einen Draft-Pull-Request."
+      },
+      {
+        "who": "Dein Team übernimmt",
+        "name": "Nach fixctl",
+        "text": "CI läuft. Menschen prüfen und mergen wie gewohnt."
+      }
+    ],
+    "notes": [
+      "Bleibt gültig, wenn sich der Fix ändert",
+      "Startet mit jedem neuen Commit neu",
+      "fixctl mergt nie"
+    ]
+  },
+  "compare": {
+    "title": "Es ersetzt weder CI noch Code-Review",
+    "lead": "Behalte beides. Sie beurteilen den neuen Code. fixctl fragt außerdem, ob es einen Bug gab und ob der Nachweis zu diesem Commit gehört.",
+    "columns": [
+      "CI",
+      "KI-Code-Review",
+      "fixctl"
+    ],
+    "rows": [
+      {
+        "q": "Was sieht es sich an?",
+        "a": [
+          "Den neuen Code",
+          "Vor allem den Diff",
+          "Alten und neuen Code, mit demselben Prüfskript"
+        ]
+      },
+      {
+        "q": "Gab es wirklich einen Bug?",
+        "a": [
+          "Sagt ein bestandener Lauf nicht",
+          "Einschätzung beim Lesen",
+          "Gemessen. Prüfskript muss auf altem Code fehlschlagen"
+        ]
+      },
+      {
+        "q": "Hält der Fix stand?",
+        "a": [
+          "Tests laufen durch oder nicht",
+          "Kommentare",
+          "Prüfskript und Tests laufen durch; ein Reviewer ohne Anteil am Fix gibt frei"
+        ]
+      },
+      {
+        "q": "Und nach noch einem Commit?",
+        "a": [
+          "Tests laufen erneut",
+          "Hängt vom Tool ab",
+          "Neu gemessen und neues Review, sonst keine Veröffentlichung"
+        ]
+      }
+    ],
+    "note": "Das beschreibt übliche Setups. Viele lassen sich für mehr konfigurieren."
+  },
+  "files": {
+    "title": "Eine Freigabe gilt für einen Commit",
+    "lead": "Sie nennt den Commit und den Hash des Nachweises. Änderst du eines von beiden, zählt die Freigabe nicht mehr.",
+    "evidence": "Was gemessen wurde und auf welchem Commit.",
+    "review": "Wer was freigegeben hat.",
+    "pr": "Was dein Team sieht. Der Issue-Text, die Logs und die Notizen des Reviewers bleiben auf deinem Rechner.",
+    "probe": "Das Prüfskript. Es endet mit 1, wenn der Bug da ist, und mit 0, wenn nicht.",
+    "commit": {
+      "evidence": "Gemessen",
+      "review": "Freigegeben",
+      "pr": "Genannter Commit"
+    },
+    "digest": {
+      "evidence": "SHA-256 dieser Datei",
+      "review": "Übergebener Nachweis",
+      "pr": "Referenzierter Nachweis"
+    },
+    "name": {
+      "probe": "run.sh",
+      "evidence": "evidence.json",
+      "review": "review.json",
+      "pr": "Draft-Pull-Request"
+    },
+    "open": "Dateien aus diesem Lauf lesen",
+    "note": "Offline von fixctl in einem Beispielprojekt mit zwei Dateien aufgezeichnet. Nur temporäre Pfade wurden ersetzt.",
+    "script": "Skript, das die Aufzeichnung erstellt hat",
+    "contract": "Wie der Nachweis funktioniert"
+  },
+  "rule": {
+    "title": "Lies die Funktion, die entscheidet, was als Nächstes kommt",
+    "lead": "Keine Scores und keine Konfidenzwerte. fixctl liest jedes Mal Git und die Nachweise aus und gibt eine Antwort.",
+    "source": "Im Quellcode lesen",
+    "tasks": [
+      {
+        "t": "investigate",
+        "d": "Der Bug wurde auf dem alten Code noch nicht gemessen."
+      },
+      {
+        "t": "fix",
+        "d": "Es gibt keinen Patch, oder der Reviewer hat Änderungen angefordert."
+      },
+      {
+        "t": "verify",
+        "d": "Dieser Commit hat das Prüfskript und die Tests noch nicht bestanden."
+      },
+      {
+        "t": "review",
+        "d": "Niemand hat diesen Commit mit diesem Nachweis freigegeben."
+      },
+      {
+        "t": "publish",
+        "d": "Alles passt zusammen. Ein Draft-Pull-Request ist erlaubt."
+      },
+      {
+        "t": "done",
+        "d": "Genau dieses Ergebnis wurde bereits veröffentlicht."
       }
     ]
   },
   "start": {
-    "title": "Gib deiner KI ein Gegenüber, das nachfragt",
-    "need": "Du brauchst macOS oder Linux, Python 3.12 oder neuer, Git, Bash und uv. Um an GitHub auszuliefern, brauchst du außerdem das Kommandozeilen-Tool `gh` und musst dort angemeldet sein.",
+    "title": "In vier Schritten zum ersten Bug",
+    "need": "Du brauchst macOS oder Linux, Python 3.12 oder neuer, Git, Bash und uv. Zum Veröffentlichen auf GitHub brauchst du außerdem `gh`, angemeldet.",
     "install": "Installieren",
-    "project": "Projekt einrichten",
+    "project": "Projekt vorbereiten",
+    "projectText": "Fügt eine Konfigurationsdatei sowie den Skill und die Hooks für deinen Agenten hinzu.",
     "agent": "Dein Agent",
-    "choose": "Leg vor dem ersten Issue fest, wer das Review macht.",
-    "chooseLink": "Wie du das Review einrichtest",
-    "ask": "Gib deinem Agenten Issue 468",
+    "reviewer": "Reviewer wählen",
+    "reviewerText": "Ein Programm, das eine Anfrage liest und eine Bewertung als JSON zurückgibt. Ein separater Reviewer-Agent kann das ebenfalls.",
+    "reviewerLink": "Beide Wege",
+    "ask": "Ein Issue übergeben",
+    "askText": "Gib das in deinem Agenten ein. Er führt fixctl aus und fragt vor dem Veröffentlichen.",
     "copy": "Kopieren",
-    "copied": "Kopiert",
-    "docs": "Nachlesen, wie die Belege funktionieren",
-    "end": "Wenn du das nächste Mal „Ist gefixt.“ hörst, verlang den Beleg."
+    "copied": "Kopiert"
+  },
+  "faq": {
+    "title": "Berechtigte Fragen",
+    "lead": "Auch dazu, was es nicht kann.",
+    "items": [
+      {
+        "q": "Warum gibt es das?",
+        "a": "Das „behoben“ eines Agenten ist erst einmal eine Behauptung. Bestandene Tests klären das nicht. Im Lauf oben hat der erste Fix alle bestanden und trotzdem eine leere Datei erzeugt."
+      },
+      {
+        "q": "Brauche ich trotzdem noch CI und KI-Review?",
+        "a": "Ja. Auf dem Draft-Pull-Request läuft die CI, und Menschen entscheiden weiterhin. Auch den KI-Reviewer, den du schon nutzt, kann fixctl über ein kleines Programm anfragen."
+      },
+      {
+        "q": "Was passiert, wenn eine Prüfung fehlschlägt?",
+        "a": "Es wird nichts veröffentlicht. `fixctl next 468 --failed` zeigt, welche Prüfung es war, und der nächste Commit wird erneut gemessen. Lässt sich der Bug nicht reproduzieren, sollte der Agent berichten, was er versucht hat und was fehlt."
+      },
+      {
+        "q": "Was kann es nicht?",
+        "a": "Es schreibt den Fix nicht, es mergt nie, und es kann nicht dafür sorgen, dass ein Reviewer richtig liegt. Es stellt sicher, dass für genau diesen Commit ein unabhängiges Review vorliegt. Ohne Reviewer bleibt es dort stehen."
+      },
+      {
+        "q": "Kann ein Agent das umgehen?",
+        "a": "fixctl lehnt ein verändertes Prüfskript und eine alte Freigabe ab. Aber es ist keine Sandbox. Prüfungen laufen mit deinen Rechten, und ein bösartiges Programm unter deinem Konto könnte die Dateien fälschen. Isoliere Code, dem du nicht vertraust."
+      },
+      {
+        "q": "Was kostet das?",
+        "a": "Das Tool ist kostenlos. Jeder Bug braucht zusätzliche Zeit: ein Prüfskript schreiben, es auf beiden Versionen ausführen und ein Review einholen. Wenn du für Agent oder Reviewer bezahlst, kommt diese Nutzung ebenfalls dazu."
+      }
+    ]
+  },
+  "end": {
+    "title": "Probiere es an einem Bug aus",
+    "text": "Der Code, die Dokumentation und der aufgezeichnete Lauf liegen im Repository."
   },
   "foot": {
     "license": "fixctl steht unter der MIT-Lizenz.",
     "kit": "Oberfläche gebaut mit",
-    "source": "Quelltext dieser Seite"
+    "source": "Quellcode dieser Website"
   },
   "lost": {
-    "title": "„Die Seite ist genau hier.“",
-    "text": "Wir haben nachgesehen. Ist sie nicht.",
+    "title": "Diese Seite existiert nicht",
+    "text": "Die Adresse stimmt vielleicht nicht, oder die Seite wurde verschoben.",
     "home": "Zur Startseite"
   }
 }

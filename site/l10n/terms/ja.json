@@ -1,0 +1,128 @@
+{
+  "headline": {
+    "text": "プルリクエストは、証拠が揃ってから",
+    "meaning": "The pull request comes only after the evidence is complete."
+  },
+  "terms": {
+    "probe": {
+      "use": "プローブ",
+      "why": "Standard katakana for a probe in Japanese engineering docs, short and distinct from unit tests."
+    },
+    "evidence": {
+      "use": "証拠",
+      "why": "Plain and concrete for both engineers and non-coders, avoiding bureaucratic jargon or katakana overload."
+    },
+    "evidence record": {
+      "use": "証拠記録",
+      "why": "Compact compound noun built directly from 証拠 that works cleanly as a section heading."
+    },
+    "commit (noun)": {
+      "use": "コミット",
+      "why": "Universal Git terminology across Japanese Git documentation, GitHub, and engineering blogs."
+    },
+    "to commit": {
+      "use": "コミットする",
+      "why": "Standard Japanese verb form pairing directly with コミット."
+    },
+    "base commit": {
+      "use": "ベースコミット",
+      "why": "Standard term used in Japanese GitHub documentation and Git workflows."
+    },
+    "patch": {
+      "use": "パッチ",
+      "why": "Standard Git and software engineering term in Japanese for a bug-fix change set."
+    },
+    "pull request": {
+      "use": "プルリクエスト",
+      "why": "Standard Japanese form in prose, pairing cleanly with ドラフトプルリクエスト (with PR available for tight UI slots)."
+    },
+    "draft pull request": {
+      "use": "ドラフトプルリクエスト",
+      "why": "Matches Japanese developer and GitHub usage, where draft is always ドラフト rather than 下書き."
+    },
+    "independent review": {
+      "use": "独立したレビュー",
+      "why": "Conveys a review separate from the fix author accurately without implying it must be human."
+    },
+    "reviewer": {
+      "use": "レビュアー",
+      "why": "Universal term in Japanese code review and GitHub workflows."
+    },
+    "approval": {
+      "use": "承認",
+      "why": "Matches GitHub's Japanese terminology for approving a pull request."
+    },
+    "approved (status)": {
+      "use": "承認済み",
+      "why": "Standard Japanese status label pairing directly with 承認."
+    },
+    "changes requested (status)": {
+      "use": "要修正",
+      "why": "Short, idiomatic Japanese status label meaning revision is needed, reading unmistakably as a state beside 承認済み."
+    },
+    "verdict": {
+      "use": "判定",
+      "why": "Concise, natural engineering term for a reviewer's decision and JSON output."
+    },
+    "outdated (status)": {
+      "use": "古い証拠",
+      "why": "Indicates clearly in the status column that real evidence exists from an earlier commit, without implying error, time expiry, or exemption like 対象外."
+    },
+    "to measure (run the probe on a commit)": {
+      "use": "計測する",
+      "why": "Natural engineering verb for running a probe and recording results without confusing it with running tests."
+    },
+    "to publish": {
+      "use": "公開する",
+      "why": "Matches Japanese GitHub Desktop and VS Code wording for publishing local work to GitHub."
+    },
+    "to merge": {
+      "use": "マージする",
+      "why": "Universal Git and GitHub verb in Japanese."
+    },
+    "coding agent": {
+      "use": "コーディングエージェント",
+      "why": "Standard Japanese term in AI developer tooling articles and documentation."
+    },
+    "issue": {
+      "use": "Issue",
+      "why": "Kept in English just as in GitHub's Japanese interface and developer writing."
+    },
+    "worktree": {
+      "use": "worktree",
+      "why": "Kept in English as Japanese Git and agent articles commonly do to distinguish git worktree from working tree."
+    },
+    "hash": {
+      "use": "ハッシュ",
+      "why": "Universal Japanese term for a cryptographic or Git commit hash."
+    },
+    "logs": {
+      "use": "ログ",
+      "why": "Universal Japanese engineering term for execution logs."
+    },
+    "project tests": {
+      "use": "プロジェクトのテスト",
+      "why": "Natural Japanese phrasing that clearly refers to the repository's own test suite."
+    },
+    "code review": {
+      "use": "コードレビュー",
+      "why": "Universal Japanese engineering term."
+    },
+    "skill": {
+      "use": "スキル",
+      "why": "Standard katakana used in Japanese documentation for coding agent skills."
+    },
+    "hook": {
+      "use": "フック",
+      "why": "Standard katakana used in Japanese Git and agent documentation."
+    },
+    "sandbox": {
+      "use": "サンドボックス",
+      "why": "Universal Japanese term for an isolated execution environment."
+    },
+    "terminal": {
+      "use": "ターミナル",
+      "why": "Standard Japanese term on macOS and Linux for the command-line terminal."
+    }
+  }
+}

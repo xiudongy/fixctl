@@ -1,9 +1,13 @@
 // Asks Gemini (through the `agy` command line tool) to translate content/en.json. Everything it needs is in the prompt.
-//   node scripts/translate.mjs de fr        translate       FIX=<folder> node scripts/translate.mjs de    revise with <folder>/de.md
+//   node scripts/translate.mjs terms de fr      l10n/terms/de.json: the words to use
+//   node scripts/translate.mjs headline de fr   prints ideas for the headline. A person puts the chosen one into l10n/terms/de.json as "headline"
+//   node scripts/translate.mjs translate de fr  content/de.json, with those words
+//   node scripts/translate.mjs review de fr     compares it with the English again and corrects it
+// NOTES=<folder> adds the remarks in <folder>/de.md. JOBS=<n> is how many run at once, 4 if not set
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { LANGS } from "../src/langs.js";
 
 const MODEL = process.env.MODEL ?? "gemini-4-hydrogen-xhigh";
@@ -22,12 +26,36 @@ const VOICE = {
   ru: "Russian. вы, lowercase. Quotation marks « ». Avoid past tense forms that give the reader a gender.",
 };
 
-async function one(code) {
+const TERMS = ["probe", "evidence", "evidence record", "commit (noun)", "to commit", "base commit", "patch", "pull request", "draft pull request", "independent review", "reviewer", "approval", "approved (status)", "changes requested (status)", "verdict", "outdated (status)", "to measure (run the probe on a commit)", "to publish", "to merge", "coding agent", "issue", "worktree", "hash", "logs", "project tests", "code review", "skill", "hook", "sandbox", "terminal"];
+const language = (l) => `# Target language\n${l.name} (${l.html}). ${VOICE[l.code]}`;
+const ENGLISH = `# English source\n${read("content/en.json")}`;
+const ONLY_JSON = "Do not use tools and do not read or write files. Answer with the JSON object only.";
+const file = { terms: (code) => `l10n/terms/${code}.json`, words: (code) => `content/${code}.json` };
+const notes = (code) => {
+  const path = join(process.env.NOTES ?? "", `${code}.md`);
+  return process.env.NOTES && existsSync(path) ? [`# Remarks from the page check. Apply all of them\n${readFileSync(path, "utf8")}`] : [];
+};
+const terms = (code) => `# Words to use\nThese are decided. Use each one everywhere, inflected as the sentence needs. The headline is decided too: copy it to hero.title and, after "fixctl · ", to meta.title.\n${read(file.terms(code))}`;
+
+const PROMPTS = {
+  terms: (l) => [read("l10n/brief.md"), language(l), ENGLISH, `# Your task now
+Don't translate the page yet. First decide the words.
+1. "terms": for each term below, the word that developers who work in this language really say and write, as seen in GitHub's own interface in this language, Git documentation and good engineering blogs. Keep the English word where that is what they do. One word per term. A term and its relatives must fit together. "why" is one short sentence in English.
+Terms: ${TERMS.join("; ")}
+# Output
+{"terms": {"probe": {"use": "…", "why": "…"}, …}}`, ...(existsSync(join(root, file.terms(l.code))) ? [`# Your earlier answer\n${read(file.terms(l.code))}`] : []), ...notes(l.code), ONLY_JSON],
+  headline: (l) => [read("l10n/brief.md"), language(l), terms(l.code), ENGLISH, `# Your task now
+Only the headline, hero.title: "Proof before the pull request". Give eight different candidates, best first. Don't translate the English word for word. An engineer must find it exact, and someone who doesn't code must roughly get "first the evidence, then the fix is submitted". A good headline here is short, has a rhythm when read aloud, sounds like something a native developer would say, and is calm: no exclamation, no wordplay that needs explaining, nothing that sounds translated or like an advertisement. "meaning" is a literal back-translation to English.
+Return {"headlines": [{"text": "…", "meaning": "…"}, …]}`, ...notes(l.code), ONLY_JSON],
+  translate: (l) => [read("l10n/brief.md"), language(l), terms(l.code), ENGLISH, ONLY_JSON],
+  review: (l) => [read("l10n/brief.md"), language(l), terms(l.code), ENGLISH, `# Current translation\n${read(file.words(l.code))}`, `# Your task now
+You are the second reader, a senior engineer and native speaker who did not write this translation. Compare every string with the English. Correct: wrong or stronger or weaker meaning, anything missing or added, a term that differs from the decided words, sentences that sound translated or stiff, buttons and labels that are too long. Leave good strings exactly as they are.
+Return {"changes": [{"key": "demo.say.right", "why": "short reason in English"}], "content": <the complete corrected JSON>}.`, ...notes(l.code), ONLY_JSON],
+};
+
+async function one(task, code) {
   const lang = LANGS.find((l) => l.code === code);
-  const fix = process.env.FIX && join(process.env.FIX, `${code}.md`);
-  const prompt = [read("l10n/brief.md"), `# Target language\n${lang.name} (${lang.html}). ${VOICE[code]}`, `# English source\n${read("content/en.json")}`,
-    ...(fix && existsSync(fix) ? [`# Current translation\n${read(`content/${code}.json`)}`, `# Review notes\nApply these, check every other string again, and return the complete corrected JSON.\n${readFileSync(fix, "utf8")}`] : []),
-    "Do not use tools and do not read or write files. Answer with the JSON object only."].join("\n\n");
+  const prompt = PROMPTS[task](lang).join("\n\n");
   const cwd = mkdtempSync(join(tmpdir(), `fixctl-l10n-${code}-`));
   const started = Date.now();
   const result = await new Promise((ok, no) => {
@@ -46,9 +74,16 @@ async function one(code) {
   const text = envelope.response ?? envelope.result ?? envelope.text ?? envelope.output;
   if (typeof text !== "string") throw new Error(`${code}: unexpected agy output, see its keys: ${Object.keys(envelope)}`);
   const data = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
-  writeFileSync(join(root, `content/${code}.json`), `${JSON.stringify(data, null, 2)}\n`);
+  const save = (path, x) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), `${JSON.stringify(x, null, 2)}\n`); };
+  if (task === "headline") return console.log(`${code}: ${used.join(", ")}\n${data.headlines.map((x) => `  ${x.text} (${x.meaning})`).join("\n")}`);
+  if (task === "terms") save(file.terms(code), data);
+  else save(file.words(code), data.content ?? data);
   console.log(`${code}: ${Math.round((Date.now() - started) / 1000)}s ${used.join(", ")}`);
+  for (const c of data.changes ?? []) console.log(`  ${c.key}: ${c.why}`);
 }
-const codes = process.argv.slice(2);
-const done = await Promise.allSettled(codes.map(one));
-for (const [i, r] of done.entries()) if (r.status === "rejected") { console.error(`${codes[i]}: ${r.reason.message}`); process.exitCode = 1; }
+const [task, ...codes] = process.argv.slice(2);
+if (!PROMPTS[task]) throw new Error(`Say one of ${Object.keys(PROMPTS).join(", ")}, then the languages`);
+const queue = [...codes];
+await Promise.all(Array.from({ length: Number(process.env.JOBS ?? 4) }, async () => {
+  for (let code; (code = queue.shift());) await one(task, code).catch((e) => { console.error(`${code}: ${e.message}`); process.exitCode = 1; });
+}));

@@ -1,0 +1,128 @@
+{
+  "headline": {
+    "text": "先有實測證據，再開 PR",
+    "meaning": "First have measured evidence, then open a PR"
+  },
+  "terms": {
+    "probe": {
+      "use": "重現腳本",
+      "why": "Standard Taiwan term for a script that reproduces a bug, making its role concrete to engineers and non-coders without implying monitoring."
+    },
+    "evidence": {
+      "use": "證據",
+      "why": "Direct Traditional Chinese noun that preserves the factual distinction between recorded outputs and unverified claims."
+    },
+    "evidence record": {
+      "use": "證據紀錄",
+      "why": "Pairs 證據 with Taiwan's noun spelling 紀錄, staying distinct from the verb 記錄."
+    },
+    "commit (noun)": {
+      "use": "commit",
+      "why": "Taiwanese developers routinely keep commit in English across Git workflows and technical writing."
+    },
+    "to commit": {
+      "use": "提交",
+      "why": "Standard zh-TW verb for creating a commit in Git, avoiding awkward repetition next to the noun commit."
+    },
+    "base commit": {
+      "use": "基準 commit",
+      "why": "Keeps the familiar English noun commit while making the starting baseline point clear to all readers."
+    },
+    "patch": {
+      "use": "patch",
+      "why": "Taiwanese developers commonly use patch in English for a fix change and avoid the Mainland term 補丁."
+    },
+    "pull request": {
+      "use": "pull request",
+      "why": "Taiwanese developers almost always say pull request or PR rather than literal translations like 拉取請求."
+    },
+    "draft pull request": {
+      "use": "草稿 pull request",
+      "why": "Combines the standard pull request with 草稿 so the unfinished, non-merged status is unmistakable."
+    },
+    "independent review": {
+      "use": "獨立審查",
+      "why": "Standard Taiwan engineering phrasing that aligns directly with 審查者 and 程式碼審查."
+    },
+    "reviewer": {
+      "use": "審查者",
+      "why": "Gender-neutral zh-TW term used in GitHub guides that fits humans, AI agents, and scripts equally well."
+    },
+    "approval": {
+      "use": "核准",
+      "why": "Standard Taiwan GitHub term for a reviewer's sign-off, staying distinct from tests passing (通過)."
+    },
+    "approved (status)": {
+      "use": "已核准",
+      "why": "Idiomatic Taiwan status badge matching 核准 and GitHub review terminology."
+    },
+    "changes requested (status)": {
+      "use": "要求修改",
+      "why": "Matches GitHub's standard zh-TW review status wording."
+    },
+    "verdict": {
+      "use": "判定",
+      "why": "Concise, neutral zh-TW term covering either approval or change requests without legalistic overtones."
+    },
+    "outdated (status)": {
+      "use": "已過時",
+      "why": "Matches GitHub's zh-TW status for reviews superseded by newer commits, distinct from time expiration (已過期)."
+    },
+    "to measure (run the probe on a commit)": {
+      "use": "實測",
+      "why": "Expresses running the script for real on a commit to observe the result without implying size metrics or full verification."
+    },
+    "to publish": {
+      "use": "發布",
+      "why": "Uses standard Taiwan orthography for pushing the reviewed commit and opening the draft pull request."
+    },
+    "to merge": {
+      "use": "合併",
+      "why": "Standard zh-TW term for merging a pull request in Git and GitHub."
+    },
+    "coding agent": {
+      "use": "coding agent",
+      "why": "Taiwanese developers naturally say coding agent and agent in English rather than stiff translated terms."
+    },
+    "issue": {
+      "use": "issue",
+      "why": "Taiwanese developers consistently keep issue in English when talking about GitHub issues."
+    },
+    "worktree": {
+      "use": "worktree",
+      "why": "Standard Git term kept in English by Taiwanese developers rather than translating literally as 工作樹."
+    },
+    "hash": {
+      "use": "hash",
+      "why": "Taiwanese developers overwhelmingly use hash in English and avoid the Mainland term 哈希."
+    },
+    "logs": {
+      "use": "log",
+      "why": "Taiwanese developers commonly say log for execution output, keeping it distinct from 證據紀錄 and avoiding Mainland 日誌."
+    },
+    "project tests": {
+      "use": "專案測試",
+      "why": "Uses Taiwan vocabulary (專案 rather than 項目) for the repository's own test suite."
+    },
+    "code review": {
+      "use": "程式碼審查",
+      "why": "Standard written zh-TW term using Taiwan's 程式碼 while sharing the 審查 root with 獨立審查 and 審查者."
+    },
+    "skill": {
+      "use": "skill",
+      "why": "Kept in English across Taiwan AI-agent tooling discussions for reusable agent skill definitions."
+    },
+    "hook": {
+      "use": "hook",
+      "why": "Standard Git and agent-tooling term kept in English by Taiwanese developers."
+    },
+    "sandbox": {
+      "use": "沙盒",
+      "why": "Standard Taiwan systems and security term, avoiding the Mainland term 沙箱."
+    },
+    "terminal": {
+      "use": "終端機",
+      "why": "Standard Taiwan interface term across macOS, Linux, and developer tools."
+    }
+  }
+}

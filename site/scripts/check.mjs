@@ -7,7 +7,6 @@ import { REVIEWER, RUNTIMES, STEPS, recording, setup } from "../src/facts.js";
 
 const root = join(import.meta.dirname, "..");
 const only = process.argv.slice(2);
-const preview = process.env.PREVIEW === "1";
 const problems = [];
 const bad = (where, what) => problems.push(`${where}: ${what}`);
 const read = (p) => readFileSync(join(root, p), "utf8");
@@ -15,12 +14,12 @@ const flat = (x, at = "") => typeof x === "string" ? [[at, x]] : Object.entries(
 const tokens = (s) => [...s.matchAll(/`[^`]+`|\{\w+\}/g)].map((m) => m[0]).sort().join(" ");
 
 const en = new Map(flat(JSON.parse(read("content/en.json"))));
-const SAME_OK = /^(nav\.github|how\.lanes\.fixctl|compare\.columns\.\d|files\.name\.(probe|evidence|review)|rule\.tasks\.\d\.t|record\.(fail|pass))$/;
+const SAME_OK = /^(nav\.(github|faq)|hero\.facts\.(0\.t|2\.d)|demo\.output|how\.steps\.3\.name|compare\.columns\.\d|files\.name\.(probe|evidence|review)|rule\.tasks\.\d\.t|record\.(fail|pass))$/;
 const HAN = /\p{Script=Han}/u;
 const SCRIPT = { zh: HAN, "zh-hant": HAN, ja: /[\p{Script=Hiragana}\p{Script=Katakana}]/u, ko: /\p{Script=Hangul}/u, ru: /\p{Script=Cyrillic}/u };
 // Characters that only exist in Simplified Chinese
 const SIMPLIFIED = /[们这对时说会过还发验证审码写个试软检错误开关应该谁门]/u;
-for (const { code } of LANGS.filter((l) => l.code !== "en" && (only.length ? only.includes(l.code) : !preview))) {
+for (const { code } of LANGS.filter((l) => l.code !== "en" && (!only.length || only.includes(l.code)))) {
   if (!existsSync(join(root, `content/${code}.json`))) { bad(code, "no content file"); continue; }
   const words = new Map(flat(JSON.parse(read(`content/${code}.json`))));
   for (const k of en.keys()) if (!words.has(k)) bad(code, `missing ${k}`);
@@ -34,10 +33,10 @@ for (const { code } of LANGS.filter((l) => l.code !== "en" && (only.length ? onl
     if (!["zh", "zh-hant", "ja"].includes(code) && HAN.test(s)) bad(code, `${k} contains Chinese characters`);
     if (code === "zh-hant" && SIMPLIFIED.test(s)) bad(code, `${k} has simplified characters: ${s.match(SIMPLIFIED).join("")}`);
     if (code === "fr" && /[^\u00a0\u202f][;?!»]|«[^\u00a0\u202f]|[^\u00a0\u202f\d]:(?!\/)/.test(s.replace(/`[^`]*`/g, ""))) bad(code, `${k} needs a no-break space before : ; ? ! or inside « »`);
-    if (/[—]/.test(s)) bad(code, `${k} has an em dash`);
+    if (code !== "ru" && /[—]/.test(s)) bad(code, `${k} has an em dash`);
   }
 }
-for (const { code } of LANGS.filter((l) => only.length ? only.includes(l.code) : !preview || l.code === "en")) {
+for (const { code } of LANGS.filter((l) => !only.length || only.includes(l.code))) {
   if (!existsSync(join(root, `content/${code}.json`))) continue;
   const { description } = JSON.parse(read(`content/${code}.json`)).meta, most = ["zh", "zh-hant", "ja", "ko"].includes(code) ? 90 : 160;
   if (description.length > most) bad(code, `meta.description has ${description.length} characters, the limit is ${most}`);
@@ -60,7 +59,7 @@ for (const [id] of RUNTIMES) if (!python.includes(`"${id}": (`)) bad("facts", `n
 
 if (!only.length) {
   const sitemap = read("dist/sitemap.xml");
-  for (const lang of LANGS.filter((l) => !preview || l.code === "en")) {
+  for (const lang of LANGS) {
     const path = home(lang.code), file = `dist${path}index.html`;
     if (!existsSync(join(root, file))) { bad(file, "not built"); continue; }
     const html = read(file);
@@ -77,7 +76,6 @@ if (!only.length) {
     for (const [, href] of html.matchAll(/(?:href|src)="(\/[^"?#]*)/g)) if (!existsSync(join(root, "dist", href.endsWith("/") ? `${href}index.html` : href))) bad(file, `broken link ${href}`);
     const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
     if (new Set(ids).size !== ids.length) bad(file, "duplicate id");
-    if (html.includes('class="draft"') !== preview) bad(file, "preview note");
     if (!existsSync(join(root, `dist/og/${lang.code}.png`))) bad(file, "no share image");
     if (!existsSync(join(root, `dist${path}404.html`))) bad(file, "no 404 page");
     if (!sitemap.includes(`<loc>${SITE}${path}</loc>`)) bad("sitemap", `no ${path}`);
@@ -87,5 +85,5 @@ if (!only.length) {
 const walk = (d) => readdirSync(join(root, d), { withFileTypes: true }).flatMap((f) => f.isDirectory() ? walk(join(d, f.name)) : [join(d, f.name)]);
 for (const f of ["src", "content", "scripts", "l10n", "test"].flatMap(walk)) if (new RegExp(["/Us" + "ers/", "/Vol" + "umes/"].join("|")).test(read(f))) bad(f, "local path");
 
-console.log(problems.length ? `${problems.length} problems\n  ${problems.join("\n  ")}` : `OK: ${only.length ? only.join(", ") : `${preview ? "preview, English" : `${LANGS.length} languages`}, facts, links, hreflang, sitemap, share images`}`);
+console.log(problems.length ? `${problems.length} problems\n  ${problems.join("\n  ")}` : `OK: ${only.length ? only.join(", ") : `${LANGS.length} languages, facts, links, hreflang, sitemap, share images`}`);
 process.exitCode = problems.length ? 1 : 0;

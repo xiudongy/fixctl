@@ -23,7 +23,7 @@ if ($("words")) {
 }
 offerLanguage();
 
-function demo({ demo: w, record: r }, { base, commits, logs, states }) {
+function demo({ demo: w, record: r, comma }, { base, commits, logs, states }) {
   let state = START, previewed = false, busy = false;
   const short = (sha) => sha.slice(0, 7);
   const el = (tag, props = {}, ...kids) => { const x = Object.assign(document.createElement(tag), props); x.append(...kids); return x; };
@@ -51,7 +51,7 @@ function demo({ demo: w, record: r }, { base, commits, logs, states }) {
     $("message").textContent = now.message;
     $("head").replaceChildren(commit(now.sha));
     $("diff").replaceChildren(...lines(now.diff.map((l) => [{ "+": "add", "-": "del", "@": "at" }[l[0]] ?? "", l])));
-    entry("fix", fix, fix.state === "pass" ? el("span", {}, el("code", { textContent: logs[fix.commit], translate: false }), `, ${r.tests}`) : stale(fix));
+    entry("fix", fix, fix.state === "pass" ? el("span", {}, el("code", { textContent: logs[fix.commit], translate: false }), comma + r.tests) : stale(fix));
     entry("review", review, { approve: r.approved, changes_requested: r.rejected }[review.state] ?? stale(review));
     const open = task === "publish";
     $("gate").dataset.state = open ? "open" : "shut";

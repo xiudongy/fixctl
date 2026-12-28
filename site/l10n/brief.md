@@ -9,7 +9,7 @@ A command-line tool for bug fixes written by AI agents. A script, the probe, sho
 - Exact first, then warm. Short, calm sentences, the way a good engineer explains something to a colleague. No slogans, no jokes at the reader's expense, no sales talk.
 - Write it the way a good native technical writer would have written it. Rebuild sentences freely, keep the facts. Short stays short.
 - Use the terms developers in your language really use for commit, probe, pull request, draft, worktree, hash. Keep the English word where they do.
-- Use your language's own quotation marks. No em dashes (—).
+- Use your language's own quotation marks. No em dashes (—), except in Russian where grammar needs one.
 - Gender: don't assume anyone's gender. Restructure when needed.
 
 ## Meaning that must survive
