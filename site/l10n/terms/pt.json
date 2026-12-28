@@ -1,0 +1,128 @@
+{
+  "headline": {
+    "text": "Primeiro a evidência, depois o pull request",
+    "meaning": "First the evidence, then the pull request"
+  },
+  "terms": {
+    "probe": {
+      "use": "sonda",
+      "why": "Only where the English says probe. The English word check is verificação."
+    },
+    "evidence": {
+      "use": "evidência",
+      "why": "Matches Portuguese engineering usage and keeps “evidência” distinct from “prova” (proof)."
+    },
+    "evidence record": {
+      "use": "registro de evidências",
+      "why": "Shares the “evidência” root and naturally describes the collected record of checks and review."
+    },
+    "commit (noun)": {
+      "use": "commit",
+      "why": "Brazilian developers and Git Portuguese documentation always keep the English noun."
+    },
+    "to commit": {
+      "use": "fazer commit",
+      "why": "Standard in GitHub and Git Portuguese documentation, fitting cleanly with the noun “commit” without informal slang."
+    },
+    "base commit": {
+      "use": "commit base",
+      "why": "Normal Portuguese noun-modifier order matching Git documentation and engineering blogs."
+    },
+    "patch": {
+      "use": "patch",
+      "why": "Universally kept in English by Brazilian engineers to refer to a code diff or commit fix."
+    },
+    "pull request": {
+      "use": "pull request",
+      "why": "Brazilian developers always use the English phrase (or “PR”) rather than translating it."
+    },
+    "draft pull request": {
+      "use": "pull request em rascunho",
+      "why": "Matches GitHub Portuguese documentation for draft PRs while making the draft state obvious to non-engineers."
+    },
+    "independent review": {
+      "use": "revisão independente",
+      "why": "Direct, natural Portuguese that shares the “revis-” family with reviewer and code review."
+    },
+    "reviewer": {
+      "use": "revisor",
+      "why": "Standard GitHub Portuguese noun from the “revis-” family, though prose can use “quem revisa” or “revisão” to avoid assuming gender."
+    },
+    "approval": {
+      "use": "aprovação",
+      "why": "Exact Portuguese equivalent matching the “aprov-” family used across GitHub reviews."
+    },
+    "approved (status)": {
+      "use": "aprovado",
+      "why": "Standard GitHub Portuguese review status label matching “aprovação”."
+    },
+    "changes requested (status)": {
+      "use": "alterações solicitadas",
+      "why": "Exact status wording used in GitHub Portuguese documentation for requesting changes on a review."
+    },
+    "verdict": {
+      "use": "veredito",
+      "why": "Unambiguous Brazilian Portuguese spelling for a final review decision, avoiding the verb “parecer”."
+    },
+    "outdated (status)": {
+      "use": "desatualizado",
+      "why": "Standard GitHub Portuguese status for evidence or review tied to an earlier commit rather than wrong or time-expired."
+    },
+    "to measure (run the probe on a commit)": {
+      "use": "medir",
+      "why": "Literal and concise Portuguese verb that pairs naturally with “sonda” and “medição”."
+    },
+    "to publish": {
+      "use": "publicar",
+      "why": "Clear, exact verb for pushing and opening the draft pull request."
+    },
+    "to merge": {
+      "use": "fazer merge",
+      "why": "What Brazilian developers actually say and write, matching “fazer commit” and avoiding unnatural literal translations."
+    },
+    "coding agent": {
+      "use": "agente de código",
+      "why": "Concise, idiomatic phrase widely used in Brazilian Portuguese engineering writing."
+    },
+    "issue": {
+      "use": "issue",
+      "why": "Kept in English across GitHub Portuguese documentation and Brazilian developer teams."
+    },
+    "worktree": {
+      "use": "worktree",
+      "why": "Kept in English in Brazilian Portuguese Git usage and documentation."
+    },
+    "hash": {
+      "use": "hash",
+      "why": "Universally kept in English by Brazilian software engineers."
+    },
+    "logs": {
+      "use": "logs",
+      "why": "Universally kept in English by Brazilian developers for command and test output."
+    },
+    "project tests": {
+      "use": "testes do projeto",
+      "why": "Direct, natural Portuguese phrasing understood equally by engineers and non-engineers."
+    },
+    "code review": {
+      "use": "revisão de código",
+      "why": "Used in GitHub Portuguese documentation, keeps the “revis-” root consistent, and stays clear to non-engineers."
+    },
+    "skill": {
+      "use": "skill",
+      "why": "Brazilian developers using AI coding agents keep the English term for agent skills."
+    },
+    "hook": {
+      "use": "hook",
+      "why": "Kept in English across Brazilian Git and agent tooling documentation."
+    },
+    "sandbox": {
+      "use": "sandbox",
+      "why": "Universally kept in English by Brazilian engineers for isolated execution environments."
+    },
+    "terminal": {
+      "use": "terminal",
+      "why": "Identical spelling and meaning in Brazilian Portuguese and English."
+    }
+  }
+}

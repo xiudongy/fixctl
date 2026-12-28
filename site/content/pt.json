@@ -1,183 +1,317 @@
 {
   "meta": {
-    "title": "fixctl · “Tá resolvido.” Segundo quem?",
-    "description": "Quando uma IA diz que corrigiu um bug, o fixctl pede provas: ele era real, a mesma checagem agora passa e quem não escreveu concorda. Grátis e código aberto."
+    "title": "fixctl · Primeiro a evidência, depois o pull request",
+    "description": "Ferramenta de linha de comando open source para correções de agentes de IA. O bug deve ser real, a mesma verificação passar e um revisor independente aprovar."
   },
   "nav": {
-    "skip": "Pular para o conteúdo",
+    "skip": "Ir para o conteúdo",
     "language": "Idioma",
     "theme": "Alternar entre tema claro e escuro",
     "github": "GitHub",
+    "how": "Como funciona",
+    "record": "Evidências",
+    "setup": "Configurar",
     "hint": "Esta página também está disponível em português.",
     "hintGo": "Ler em português",
-    "hintClose": "Fechar"
+    "hintClose": "Fechar",
+    "faq": "Perguntas"
   },
   "hero": {
-    "claim": "“Tá resolvido.”",
-    "ask": "Segundo quem?",
-    "sub": "Quando uma IA diz que corrigiu um bug, o fixctl pede provas. Mostre que o bug era real. Depois de corrigir, passe na mesma checagem. Consiga o sim de quem não escreveu a correção. Se o código mudar depois, esse sim não vale mais.",
-    "cta": "Faça ela provar",
+    "title": "Primeiro a evidência, depois o pull request",
+    "sub": "O fixctl é uma ferramenta de linha de comando. Quando uma IA diz que o bug foi corrigido, ele faz a IA provar que o bug era real, que a mesma verificação agora passa e que um revisor independente concorda.",
+    "install": "Configurar",
     "github": "Ver no GitHub",
-    "note": "Grátis e de código aberto. Funciona com Codex, Claude e Antigravity."
-  },
-  "toy": {
-    "label": "Demo: uma IA, uma soma quebrada e você",
-    "who": "Sua IA",
-    "you": "Você",
-    "said": [
-      "Corrigi a calculadora. Agora está tudo funcionando.",
-      "Você tem razão, desculpe por isso. Agora está corrigido.",
-      "Boa observação! Desta vez encontrei a causa real.",
-      "Peço desculpas pela confusão. Agora com certeza vai funcionar."
-    ],
-    "check": "Confira por conta própria",
-    "again": "Checar de novo",
-    "wrong": "Continua errado",
-    "end": "Quatro promessas. Mesma resposta.",
-    "ask": "Melhor pedir provas"
-  },
-  "bench": {
-    "title": "Sua vez de ser difícil de convencer",
-    "lead": "Esta funçãozinha está quebrada de propósito. Tente aprovar uma correção: uma honesta ou uma trapaça. As regras não ligam para quanta certeza você demonstra.",
-    "demo": "Demo. Roda no seu navegador e segue a ordem de passos do fixctl.",
-    "code": "O código",
-    "input": "A linha que é retornada. Edite.",
-    "ideas": "Correções que sua IA sugere",
-    "reset": "Recomeçar",
-    "same": "O comando real:",
-    "do": {
-      "investigate": "Rodar checagem no código com bug",
-      "fix": "Escolha ou escreva uma correção",
-      "rejected": "Mude a correção para seguir",
-      "unreadable": "Termine a linha para seguir",
-      "verify": "Rodar a mesma checagem na correção",
-      "review": "Pedir revisão a quem não escreveu",
-      "publish": "Fazer mais uma mudança de fininho"
-    },
-    "say": {
-      "investigate": "Antes de alguém corrigir qualquer coisa: o bug é real? 2 + 3 deveria dar 5.",
-      "fix": "Falhou, e isso é uma boa notícia. Uma checagem que nunca falhou não prova nada. Daqui em diante, ninguém pode mexer na checagem.",
-      "verify": "Código novo, sem provas ainda. Ele tem que encarar a mesma checagem.",
-      "failed": "Mesma checagem, resposta errada: {got} em vez de 5. Sem prova, sem aprovação.",
-      "review": "5. A checagem passou. Mas quem escreveu a correção não pode aprovar.",
-      "rejected": "Quem revisou testou {a} + {b} e deu {got}, não {want}. Essa correção só funciona para o exemplo que viu.",
-      "publish": "Aprovado. Quem revisou testou {a} + {b} e deu {got}. Agora mude um caractere e olhe para o comprovante.",
-      "void": "Você mudou o código, então a aprovação sumiu. Ela pertencia àquela versão exata. Não a você, nem à tarefa.",
-      "unreadable": "Esta demo só entende a, b, números inteiros e + - * ( )."
-    }
-  },
-  "slip": {
-    "title": "Comprovante",
-    "version": "Versão",
-    "bug": "O bug é real",
-    "bugWait": "Ninguém mostrou ainda",
-    "check": "A mesma checagem passa",
-    "checkWait": "Sem checagem ainda",
-    "review": "Outra pessoa concorda",
-    "reviewWait": "Ninguém olhou ainda",
-    "old": "código antigo",
-    "new": "a correção",
-    "fail": "falhou",
-    "pass": "passou",
-    "rejected": "devolvida",
-    "lost": "não vale mais",
-    "approved": "Aprovado",
-    "void": "Anulado",
-    "for": "Só para a versão",
-    "stub": "Sem aprovação ainda"
-  },
-  "life": {
-    "title": "Você já vive por essas regras",
-    "items": [
+    "facts": [
       {
-        "life": "Dentista olha o raio X antes de pegar a broca.",
-        "rule": "Primeiro mostre que o bug é real."
+        "t": "Código aberto",
+        "d": "Licença MIT"
       },
       {
-        "life": "Depois que consertam a fechadura, você testa a mesma porta.",
-        "rule": "Depois rode a mesma checagem na correção."
+        "t": "Na sua própria máquina",
+        "d": "macOS e Linux"
       },
       {
-        "life": "Ninguém corrige a própria prova.",
-        "rule": "Quem não escreveu a correção faz a revisão."
+        "t": "Com o agente que você usa",
+        "d": "Codex, Claude, Antigravity"
+      }
+    ]
+  },
+  "proof": {
+    "title": "Um bug, três provas",
+    "lead": "Uma execução real. Uma loja exporta seus pedidos em arquivos de 50. Com 101 pedidos, o último desaparece.",
+    "steps": [
+      {
+        "t": "O bug é real",
+        "d": "Uma pequena verificação roda no código antigo. Ela precisa falhar.",
+        "code": "Código antigo"
       },
       {
-        "life": "Se o lacre do pote estiver rompido, você não come.",
-        "rule": "Se o código mudar, a aprovação é anulada."
+        "t": "A correção funciona",
+        "d": "A mesma verificação roda no código novo. Ela precisa passar, e os testes do projeto também.",
+        "code": "Código novo"
+      },
+      {
+        "t": "Um revisor concorda",
+        "d": "Um revisor que não escreveu a correção procura erros exatamente neste código.",
+        "code": "O mesmo código novo"
       }
     ],
-    "end": "Em software, só esqueceram de cobrar. O fixctl cobra toda vez."
+    "key": "As barras são desenhadas a partir do ID do commit. O commit é a versão salva do código. Mesmas barras, mesmo código.",
+    "gate": "Só agora o fixctl pode abrir um pull request em rascunho. As pessoas ainda revisam e fazem merge."
   },
-  "run": {
-    "title": "A mesma história, de verdade",
-    "lead": "Desta vez em um terminal. Demos ao fixctl um projeto de dois arquivos com esse bug e tentamos trapacear primeiro.",
-    "note": "Gravado de uma execução offline real do fixctl. A saída foi encurtada para mostrar só os campos que importam. Quem fez a revisão foi um script curto que escrevemos para esta gravação.",
+  "demo": {
+    "title": "A primeira correção passou em todos os testes e mesmo assim foi devolvida",
+    "label": "Reproduz a saída gravada do fixctl. O revisor nesta execução é um pequeno script.",
+    "region": "Demonstração: passe uma correção pelo fixctl",
+    "patch": "O commit",
+    "output": "Terminal",
+    "ready": "Escolha uma etapa para ver o que o fixctl responde.",
+    "do": {
+      "verify": "Medir este commit",
+      "review": "Consultar o revisor",
+      "fix": "Fazer commit da 2ª correção",
+      "preview": "Ver prévia do PR em rascunho",
+      "comment": "Fazer commit de um comentário",
+      "reset": "Recomeçar"
+    },
+    "bypass": "Ou tente contornar",
+    "cheat": {
+      "publish": "Publicar agora",
+      "probe": "Afrouxar a verificação",
+      "dirty": "Incluir edição sem commit"
+    },
+    "say": {
+      "wrong": "“Corrigido. Todos os testes passam.” Seu agente mudou uma linha e adicionou um teste para o pedido 101. Você faria merge?",
+      "wrong-measured": "A verificação que falhou no código antigo agora passa, e os testes do projeto também. O pedido 101 voltou. Mas ninguém além de quem o escreveu olhou para este commit.",
+      "wrong-reviewed": "O revisor testou exatamente 100 pedidos e obteve um terceiro arquivo sem nada dentro. Nenhum teste tinha verificado isso. Este commit não pode ser publicado.",
+      "right": "Um novo commit arredonda para cima corretamente. A prova do bug continua valendo. A medição e o veredito pertencem ao commit antigo, então nenhum dos dois conta aqui.",
+      "right-measured": "Medido de novo, desta vez no commit novo. Passa e está pronto para revisão.",
+      "right-reviewed": "Aprovado, apenas para este commit. O fixctl pode abrir um pull request em rascunho quando você autorizar. E se você adicionar antes um comentário inofensivo?",
+      "preview": "Este é o texto que o fixctl colocaria no pull request em rascunho. Ele cita os dois commits e o hash da evidência. Fazer merge continua com você.",
+      "comment": "Um comentário, nenhuma mudança de comportamento. O fixctl não faz suposições sobre isso. A aprovação pertence ao commit anterior a este, então deixa de contar.",
+      "comment-measured": "O novo commit foi medido. A aprovação antiga não volta, então ele também precisa de revisão.",
+      "comment-reviewed": "Aprovado de novo, agora para o commit com o comentário."
+    },
+    "refused": {
+      "publish": "Recusado. O fixctl identifica o que falta pelo Git e pelos arquivos de evidência. Não existe opção para pular uma etapa.",
+      "probe": "Recusado. A verificação está congelada e não pode ser alterada discretamente. Uma nova significa recomeçar: a prova e a aprovação anteriores não contam mais, e é preciso uma nova revisão. Colocamos a original de volta.",
+      "dirty": "Recusado. Uma edição sem commit não pertence a nenhum commit, então nenhuma evidência pode cobri-la. Tiramos a edição de novo."
+    },
+    "lead": "Passe a correção pelo fixctl por conta própria, ou tente pular uma etapa."
+  },
+  "record": {
+    "title": "Registro de evidências",
+    "head": "Commit atual",
+    "bug": "Bug no código antigo",
+    "fix": "Correção com a mesma verificação",
+    "review": "Revisão independente",
+    "none": "Ainda nada para este commit",
+    "stale": "Pertence a {sha}",
+    "tests": "testes do projeto passam",
+    "fail": "Falhou",
+    "pass": "Passou",
+    "missing": "Faltando",
+    "outdated": "Desatualizado",
+    "approve": "Aprovado",
+    "changes_requested": "Alterações solicitadas",
+    "rejected": "100 pedidos geram um terceiro arquivo vazio",
+    "approved": "Nenhuma linha perdida, nenhum arquivo vazio",
+    "gate": "Pull request em rascunho",
+    "open": "Liberado para {sha}",
+    "shut": "Bloqueado. Próxima tarefa: {task}"
+  },
+  "how": {
+    "title": "Fica entre o seu agente e a sua equipe",
+    "lead": "O agente escreve a verificação e a correção. O fixctl executa tudo, guarda as evidências e decide se a próxima etapa está liberada.",
     "steps": [
-      "No código antigo, a checagem falha. O bug fica registrado, e a checagem é congelada.",
-      "Fazemos o commit da trapaça, `return 5`. A checagem passa, e os testes do projeto também.",
-      "Tentamos publicar mesmo assim.",
-      "Quem revisa testa outros números e manda de volta.",
-      "Fazemos o commit de uma correção de verdade e passamos pela checagem e pela revisão de novo. Aprovado.",
-      "Depois fazemos o commit de mais uma linha, só um comentário. A aprovação sumiu."
-    ]
-  },
-  "cmds": {
-    "title": "Cinco comandos. Uma pergunta: cadê a prova?",
-    "lead": "Seu agente de IA investiga e faz a correção. O fixctl guarda as provas e decide o que pode acontecer depois.",
-    "items": [
-      "Configura o projeto. Adicione `--runtime` para instalar a skill para o seu agente.",
-      "Fixa a issue do GitHub e o commit inicial, e abre uma worktree separada para deixar seu checkout limpo.",
-      "Mostra para você, ou para o seu agente, o que ainda está faltando. Nunca altera nada.",
-      "Roda a checagem congelada no código antigo e na correção, além dos testes do projeto. Adicione `--review` para chamar quem faz sua revisão independente.",
-      "Quando você mandar, abre ou atualiza um pull request em rascunho. Veja uma prévia com `--dry-run`."
-    ]
-  },
-  "no": {
-    "title": "Ele é muito bom em dizer não",
-    "lead": "Estas são as mensagens de erro reais dele. Cada uma é um “confia em mim” que não colou.",
-    "items": [
-      "Alguém quer publicar antes que as provas estejam completas.",
-      "Quem escreveu a correção tenta aprová-la.",
-      "A aprovação foi registrada para outra versão do código.",
-      "A checagem foi editada depois de pegar o bug.",
-      "Há mudanças sem commit, então ninguém consegue checá-las.",
-      "O projeto avançou por baixo da correção de um jeito que pode importar."
-    ]
-  },
-  "limits": {
-    "title": "O que ele não promete a você",
-    "items": [
       {
-        "t": "Ele nunca faz merge.",
-        "d": "Ele para em um pull request em rascunho. Fazer o merge continua sendo decisão sua."
+        "who": "Você traz uma issue",
+        "name": "Fixar",
+        "text": "Registra a issue e o commit base. Abre uma worktree separada."
       },
       {
-        "t": "Quem revisa também pode errar.",
-        "d": "O fixctl garante que exista uma revisão independente para esta versão exata. Só não tem como dar sabedoria a quem revisa."
+        "who": "O agente escreve uma verificação",
+        "name": "Provar o bug",
+        "text": "Roda a verificação, chamada de sonda, no código antigo. Depois que ela falha, fica congelada."
       },
       {
-        "t": "Ele não escreve a correção.",
-        "d": "Você traz o agente. E também configura quem revisa. Sem ninguém para revisar, ele para e espera."
+        "who": "O agente faz commit da correção",
+        "name": "Provar a correção",
+        "text": "Roda a sonda congelada e os testes do projeto nesse commit."
       },
       {
-        "t": "Ele não é um sandbox.",
-        "d": "Checagens e testes rodam com as suas permissões. Para código em que você não confia, use um sandbox separado."
+        "who": "Um revisor confere",
+        "name": "Revisar",
+        "text": "Aceita um veredito apenas para este commit e esta evidência."
+      },
+      {
+        "who": "Você autoriza",
+        "name": "Publicar",
+        "text": "Envia o commit revisado e abre um pull request em rascunho."
+      },
+      {
+        "who": "Sua equipe assume",
+        "name": "Depois do fixctl",
+        "text": "O CI roda. As pessoas revisam e fazem merge como antes."
+      }
+    ],
+    "notes": [
+      "Segue válida se a correção mudar",
+      "Recomeça a cada novo commit",
+      "O fixctl nunca faz merge"
+    ]
+  },
+  "compare": {
+    "title": "Não substitui o CI nem a revisão de código",
+    "lead": "Mantenha os dois. Eles avaliam o código novo. O fixctl também pergunta se havia um bug e se a prova pertence a este commit.",
+    "columns": [
+      "CI",
+      "Revisão de código por IA",
+      "fixctl"
+    ],
+    "rows": [
+      {
+        "q": "O que analisa?",
+        "a": [
+          "O código novo",
+          "Principalmente o diff",
+          "O código antigo e o novo, com a mesma verificação"
+        ]
+      },
+      {
+        "q": "Havia mesmo um bug?",
+        "a": [
+          "Uma execução que passa não diz",
+          "Uma opinião pela leitura",
+          "Medido. A verificação precisa falhar no código antigo"
+        ]
+      },
+      {
+        "q": "A correção se sustenta?",
+        "a": [
+          "Testes passam ou falham",
+          "Comentários",
+          "A verificação e os testes passam, e um revisor que não escreveu a correção aprova"
+        ]
+      },
+      {
+        "q": "E depois de mais um commit?",
+        "a": [
+          "Os testes rodam de novo",
+          "Depende da ferramenta",
+          "Medido e revisado de novo, ou não pode ser publicado"
+        ]
+      }
+    ],
+    "note": "Isso descreve configurações comuns. Muitas podem ser configuradas para fazer mais."
+  },
+  "files": {
+    "title": "Uma aprovação vale para um commit",
+    "lead": "Ela cita o commit e o hash da evidência. Se qualquer um mudar, a aprovação deixa de valer.",
+    "evidence": "O que foi medido e em qual commit.",
+    "review": "Quem aprovou o quê.",
+    "pr": "O que a sua equipe vê. O texto da issue, os logs e as anotações do revisor ficam na sua máquina.",
+    "probe": "A sonda. Sai com 1 quando o bug está lá e com 0 quando não está.",
+    "commit": {
+      "evidence": "Medido",
+      "review": "Aprovado",
+      "pr": "Commit citado"
+    },
+    "digest": {
+      "evidence": "SHA-256 deste arquivo",
+      "review": "Evidência recebida",
+      "pr": "Evidência referenciada"
+    },
+    "name": {
+      "probe": "run.sh",
+      "evidence": "evidence.json",
+      "review": "review.json",
+      "pr": "Pull request em rascunho"
+    },
+    "open": "Ler os arquivos desta execução",
+    "note": "Gravado offline no fixctl em um projeto de exemplo com dois arquivos. Apenas os caminhos temporários foram substituídos.",
+    "script": "Script que fez a gravação",
+    "contract": "Como a evidência funciona"
+  },
+  "rule": {
+    "title": "Leia a função que decide o que vem a seguir",
+    "lead": "Sem pontuações nem níveis de confiança. O fixctl lê o Git e as evidências a cada vez e dá uma única resposta.",
+    "source": "Leia no código-fonte",
+    "tasks": [
+      {
+        "t": "investigate",
+        "d": "O bug ainda não foi medido no código antigo."
+      },
+      {
+        "t": "fix",
+        "d": "Não há patch, ou o revisor solicitou alterações."
+      },
+      {
+        "t": "verify",
+        "d": "Este commit ainda não passou na sonda e nos testes."
+      },
+      {
+        "t": "review",
+        "d": "Ninguém aprovou este commit com esta evidência."
+      },
+      {
+        "t": "publish",
+        "d": "Tudo confere. Um pull request em rascunho está liberado."
+      },
+      {
+        "t": "done",
+        "d": "Este resultado exato já foi publicado."
       }
     ]
   },
   "start": {
-    "title": "Dê à sua IA alguém a quem prestar contas",
-    "need": "Você precisa de macOS ou Linux, Python 3.12 ou mais recente, Git, Bash e uv. Para enviar ao GitHub, também precisa da ferramenta de linha de comando `gh`, com a conta conectada.",
+    "title": "Quatro passos até o primeiro bug",
+    "need": "Você precisa de macOS ou Linux, Python 3.12 ou mais recente, Git, Bash e uv. Para publicar no GitHub, também precisa do `gh` autenticado.",
     "install": "Instale",
-    "project": "Configure seu projeto",
+    "project": "Prepare seu projeto",
+    "projectText": "Adiciona um arquivo de configuração, além da skill e dos hooks para o seu agente.",
     "agent": "Seu agente",
-    "choose": "Antes da primeira issue, escolha quem revisa.",
-    "chooseLink": "Como configurar quem revisa",
-    "ask": "Passe a issue 468 para o seu agente",
+    "reviewer": "Escolha um revisor",
+    "reviewerText": "Um programa que lê uma solicitação e devolve um veredito em JSON. Um agente revisor separado também pode fazer isso.",
+    "reviewerLink": "As duas formas",
+    "ask": "Entregue uma issue",
+    "askText": "Digite isso no seu agente. Ele roda o fixctl e pergunta antes de publicar.",
     "copy": "Copiar",
-    "copied": "Copiado",
-    "docs": "Leia como as provas funcionam",
-    "end": "Da próxima vez que você ouvir “Tá resolvido.”, peça para ver o comprovante."
+    "copied": "Copiado"
+  },
+  "faq": {
+    "title": "Perguntas justas",
+    "lead": "Incluindo o que ele não consegue fazer.",
+    "items": [
+      {
+        "q": "Por que isso existe?",
+        "a": "O “corrigido” de um agente é só uma afirmação. Passar nos testes não resolve a questão. Na execução acima, a primeira correção passou em todos eles e ainda gerou um arquivo vazio."
+      },
+      {
+        "q": "Ainda preciso de CI e revisão por IA?",
+        "a": "Sim. O CI roda no pull request em rascunho, e as pessoas continuam decidindo. O revisor de IA que você já usa também pode ser consultado pelo fixctl, por meio de um pequeno programa."
+      },
+      {
+        "q": "O que acontece quando uma verificação falha?",
+        "a": "Nada é publicado. `fixctl next 468 --failed` mostra qual verificação falhou, e o próximo commit é medido de novo. Se não for possível reproduzir o bug, o agente deve relatar o que tentou e o que está faltando."
+      },
+      {
+        "q": "O que ele não consegue fazer?",
+        "a": "Ele não escreve a correção, nunca faz merge e não pode garantir que o revisor acerte. Ele assegura que existe uma revisão independente para este commit exato. Sem um revisor, ele para por aí."
+      },
+      {
+        "q": "Um agente consegue contornar isso?",
+        "a": "O fixctl recusa uma verificação alterada e uma aprovação antiga. Mas ele não é um sandbox. As verificações rodam com as suas permissões, e um programa malicioso na sua conta poderia falsificar os arquivos. Isole o código em que você não confia."
+      },
+      {
+        "q": "Quanto custa?",
+        "a": "A ferramenta é gratuita. Cada bug leva um tempo extra: escrever uma verificação, rodá-la nas duas versões e fazer uma revisão. Se você paga pelo seu agente ou revisor, esse uso também é à parte."
+      }
+    ]
+  },
+  "end": {
+    "title": "Experimente em um bug",
+    "text": "O código, a documentação e a execução gravada estão no repositório."
   },
   "foot": {
     "license": "O fixctl tem licença MIT.",
@@ -185,8 +319,8 @@
     "source": "Código-fonte deste site"
   },
   "lost": {
-    "title": "“A página está bem aqui.”",
-    "text": "Checamos. Não está.",
+    "title": "Esta página não existe",
+    "text": "O endereço pode estar errado ou a página mudou de lugar.",
     "home": "Ir para a página inicial"
   }
 }

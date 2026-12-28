@@ -1,0 +1,128 @@
+{
+  "headline": {
+    "text": "先有证据，再提 PR",
+    "meaning": "First have the evidence, then raise a PR"
+  },
+  "terms": {
+    "probe": {
+      "use": "复现脚本",
+      "why": "Matches the project's Chinese README and everyday Chinese engineering usage for a script that reproduces a bug, fitting both failing on the old code and passing on the fix (复现脚本通过)."
+    },
+    "evidence": {
+      "use": "证据",
+      "why": "Plain, exact Chinese term understood by both engineers and general readers, avoiding confusion with authentication credentials (凭证)."
+    },
+    "evidence record": {
+      "use": "证据记录",
+      "why": "Direct compound of 证据 that names the status panel cleanly and stays consistent with the rest of the 证据 family."
+    },
+    "commit (noun)": {
+      "use": "commit",
+      "why": "Chinese developers routinely keep the English noun commit in speech and technical writing, avoiding collision with the verb 提交."
+    },
+    "to commit": {
+      "use": "提交",
+      "why": "Standard Git verb in Simplified Chinese that pairs cleanly with the kept noun commit."
+    },
+    "base commit": {
+      "use": "基准 commit",
+      "why": "Pairs clear Chinese wording for base with the kept noun commit so all commit-related terms fit together."
+    },
+    "patch": {
+      "use": "补丁",
+      "why": "Established Chinese term for a code patch that both software engineers and general readers immediately understand."
+    },
+    "pull request": {
+      "use": "PR",
+      "why": "Chinese developers almost universally say PR rather than the literal translation 拉取请求."
+    },
+    "draft pull request": {
+      "use": "草稿 PR",
+      "why": "Chosen over the README's Draft PR because 草稿 makes the unmerged draft boundary immediately clear to non-engineer AI users while remaining idiomatic to developers and concise in buttons."
+    },
+    "independent review": {
+      "use": "独立审查",
+      "why": "Natural Chinese engineering phrase that anchors the entire review terminology family around 审查."
+    },
+    "reviewer": {
+      "use": "审查方",
+      "why": "Matches 独立审查 and stays neutral across an AI agent, a program, and a human reviewer without assuming gender."
+    },
+    "approval": {
+      "use": "批准",
+      "why": "Standard GitHub Simplified Chinese term for a review approval that pairs directly with 已批准."
+    },
+    "approved (status)": {
+      "use": "已批准",
+      "why": "Exact GitHub Simplified Chinese status label matching 批准."
+    },
+    "changes requested (status)": {
+      "use": "要求修改",
+      "why": "Idiomatic GitHub Simplified Chinese status label that aligns naturally with prose stating the reviewer asked for changes."
+    },
+    "verdict": {
+      "use": "审查结论",
+      "why": "Calm, plain engineering phrase for the reviewer's formal decision that avoids stiff courtroom wording and fits the 审查 family."
+    },
+    "outdated (status)": {
+      "use": "已过时",
+      "why": "Matches GitHub's Outdated label and means superseded by a newer commit, unlike 已过期 which implies time expiration."
+    },
+    "to measure (run the probe on a commit)": {
+      "use": "实测",
+      "why": "Concise Chinese engineering verb for actually running 复现脚本 on a commit to observe the result, working naturally on both the bug and the fix while staying distinct from 项目测试."
+    },
+    "to publish": {
+      "use": "发布",
+      "why": "Concise, standard CLI verb for pushing the reviewed commit and opening a draft PR, remaining distinct from 合并."
+    },
+    "to merge": {
+      "use": "合并",
+      "why": "Universal Simplified Chinese Git and GitHub term for merging a pull request."
+    },
+    "coding agent": {
+      "use": "编程 Agent",
+      "why": "Chosen over AI Agent because it specifically names the code-writing agent in the workflow diagram and clearly separates it from a separate reviewer agent."
+    },
+    "issue": {
+      "use": "issue",
+      "why": "Chinese developers routinely keep the English term issue when referring to GitHub issues."
+    },
+    "worktree": {
+      "use": "worktree",
+      "why": "Chinese Git users keep worktree in English to avoid confusion with 工作区 (working tree)."
+    },
+    "hash": {
+      "use": "哈希",
+      "why": "Standard Chinese rendering of hash that reads naturally in headings such as 哈希不是签名 and alongside SHA-256."
+    },
+    "logs": {
+      "use": "日志",
+      "why": "Universal Chinese engineering term for command and test execution logs."
+    },
+    "project tests": {
+      "use": "项目测试",
+      "why": "Concise, standard phrase that contrasts cleanly alongside 复现脚本."
+    },
+    "code review": {
+      "use": "代码审查",
+      "why": "Standard Chinese technical term that aligns consistently with 独立审查, 审查方, and 审查结论."
+    },
+    "skill": {
+      "use": "skill",
+      "why": "Users of Codex, Claude, and Antigravity in China commonly refer to agent skills by the English term."
+    },
+    "hook": {
+      "use": "hook",
+      "why": "Chinese developers routinely keep hook in English for both Git hooks and agent hooks."
+    },
+    "sandbox": {
+      "use": "沙箱",
+      "why": "Universal Chinese technical term understood by both engineers and general readers."
+    },
+    "terminal": {
+      "use": "终端",
+      "why": "Standard Simplified Chinese UI term on macOS and Linux."
+    }
+  }
+}

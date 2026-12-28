@@ -1,0 +1,128 @@
+{
+  "headline": {
+    "text": "PR 올리기 전에 증거부터",
+    "meaning": "Before putting up a PR, evidence first"
+  },
+  "terms": {
+    "probe": {
+      "use": "프로브",
+      "why": "Korean systems and Kubernetes documentation consistently transliterate probe as 프로브 rather than translating it literally."
+    },
+    "evidence": {
+      "use": "증거",
+      "why": "It is plain, exact, and avoids the bureaucratic feel of 증빙 while pairing naturally with 증명."
+    },
+    "evidence record": {
+      "use": "증거 기록",
+      "why": "It builds directly on 증거 and reads naturally as a section title for stored measurements and verdicts."
+    },
+    "commit (noun)": {
+      "use": "커밋",
+      "why": "Korean Git documentation and engineering blogs universally use the transliteration 커밋."
+    },
+    "to commit": {
+      "use": "커밋하다",
+      "why": "Attaching 하다 to 커밋 is the standard Korean verb form for making a Git commit."
+    },
+    "base commit": {
+      "use": "베이스 커밋",
+      "why": "Korean developers routinely say 베이스 커밋 and 베이스 브랜치 in Git and GitHub workflows."
+    },
+    "patch": {
+      "use": "패치",
+      "why": "Only for a missing patch in rule.tasks. The fix itself is 수정."
+    },
+    "pull request": {
+      "use": "PR",
+      "why": "Korean engineers almost always write and say PR in blogs, issue trackers, and conversation instead of 풀 리퀘스트."
+    },
+    "draft pull request": {
+      "use": "Draft PR",
+      "why": "Because GitHub UI has no Korean localization, Korean engineering teams write Draft PR directly alongside PR."
+    },
+    "independent review": {
+      "use": "독립 리뷰",
+      "why": "It stays concise for status labels while pairing directly with 코드 리뷰 and 리뷰어."
+    },
+    "reviewer": {
+      "use": "리뷰어",
+      "why": "Korean developers universally use 리뷰어 on GitHub and in team code review guidelines."
+    },
+    "approval": {
+      "use": "승인",
+      "why": "It is the established Korean term for approving a pull request on GitHub."
+    },
+    "approved (status)": {
+      "use": "승인됨",
+      "why": "Adding 됨 cleanly marks a completed status badge and pairs with 변경 요청됨."
+    },
+    "changes requested (status)": {
+      "use": "변경 요청됨",
+      "why": "It mirrors GitHub Korean documentation for Changes requested while clearly reading as a status."
+    },
+    "verdict": {
+      "use": "판정",
+      "why": "It precisely denotes a formal pass or reject decision from a reviewer without sounding like a generic result."
+    },
+    "outdated (status)": {
+      "use": "최신 아님",
+      "why": "It states that the record no longer matches the current commit without implying it is wrong or time-expired."
+    },
+    "to measure (run the probe on a commit)": {
+      "use": "측정하다",
+      "why": "It applies equally well to measuring a failing bug and a passing fix while staying distinct from running tests."
+    },
+    "to publish": {
+      "use": "게시하다",
+      "why": "It matches Korean Git tool localization for publishing to GitHub and remains distinct from merging."
+    },
+    "to merge": {
+      "use": "머지하다",
+      "why": "Korean software engineers predominantly say 머지하다 and 머지 버튼 in everyday GitHub work."
+    },
+    "coding agent": {
+      "use": "코딩 에이전트",
+      "why": "It is the standard Korean phrase across AI developer tools and engineering blogs."
+    },
+    "issue": {
+      "use": "이슈",
+      "why": "Korean developers universally refer to GitHub Issues as 이슈."
+    },
+    "worktree": {
+      "use": "워크트리",
+      "why": "Korean Git guides and parallel coding agent workflows commonly write 워크트리 for git worktree."
+    },
+    "hash": {
+      "use": "해시",
+      "why": "It is the universal Korean term in Git and cryptography contexts."
+    },
+    "logs": {
+      "use": "로그",
+      "why": "Korean uses 로그 naturally for both single and multiple execution outputs."
+    },
+    "project tests": {
+      "use": "프로젝트 테스트",
+      "why": "It is direct, unambiguous, and contrasts cleanly with 프로브."
+    },
+    "code review": {
+      "use": "코드 리뷰",
+      "why": "Korean engineering teams uniformly call the practice 코드 리뷰."
+    },
+    "skill": {
+      "use": "스킬",
+      "why": "Korean coding agent documentation consistently uses 스킬 for agent skills."
+    },
+    "hook": {
+      "use": "훅",
+      "why": "Korean Git and agent tooling guides consistently write 훅."
+    },
+    "sandbox": {
+      "use": "샌드박스",
+      "why": "It is the standard Korean security and runtime isolation term."
+    },
+    "terminal": {
+      "use": "터미널",
+      "why": "Both macOS and Linux Korean locales name the command-line app 터미널."
+    }
+  }
+}

@@ -1,5 +1,6 @@
 // Opens the built site in Chrome: the demo, keyboard, themes, overflow and accessibility in every built language.
-//   PREVIEW=1 npm run build && npm run test:browser
+//   npm run build && npm run test:browser
+// ONLY=de,fr tests those languages, TESTS=<pattern> only the checks whose name matches.
 // SHOTS=<folder> also saves screenshots, OG=1 also redraws public/og, BASE_URL=https://… tests a deployed copy
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -7,7 +8,7 @@ import { extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
-import { LANGS, home } from "../src/langs.js";
+import { LANGS, fonts, home } from "../src/langs.js";
 import { bars } from "../src/demo.js";
 import { replay } from "../src/facts.js";
 
@@ -15,7 +16,7 @@ const root = join(import.meta.dirname, "..");
 const dist = join(root, "dist");
 const shots = process.env.SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
-const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png" };
+const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
 const server = createServer((req, res) => {
   let p = join(dist, decodeURI(req.url.split("?")[0]));
   if (existsSync(p) && statSync(p).isDirectory()) p = join(p, "index.html");
@@ -38,7 +39,7 @@ const open = async (path, options = {}) => {
   return p;
 };
 const jobs = [];
-const test = (name, run) => jobs.push(async () => {
+const test = (name, run) => (!process.env.TESTS || new RegExp(process.env.TESTS).test(name)) && jobs.push(async () => {
   const pages = [];
   try { await run(async (...a) => { const p = await open(...a); pages.push(p); return p; }); passed++; }
   catch (e) { problems.push(`${name}: ${e.message.split("\n").slice(0, 6).join(" ")}`); }
@@ -79,13 +80,14 @@ for (const [device, options] of [["desktop", {}], ["phone", { viewport: { width:
   await step(p, "reset"); await is("reset", "missing", "missing", "shut");
 });
 // 664 is what a phone browser's own bars leave of 844
-for (const height of [844, 664]) test(`phone keeps the record and the next step in view ${height}`, async (open) => {
-  const p = await open("/en/", { ...PHONE, viewport: { width: 390, height } });
+for (const l of langs) for (const height of [844, 664]) test(`phone keeps the record and the next step in view ${l.code} ${height}`, async (open) => {
+  const p = await open(home(l.code), { ...PHONE, locale: l.html, viewport: { width: 390, height } });
   for (const name of ["verify", "review", "fix", "verify", "review", "comment"]) {
     await step(p, name); await settle(p);
     const out = await p.evaluate(() => [...document.querySelectorAll("#gate, #steps button")].map((x) => x.getBoundingClientRect()).filter((r) => r.top < 0 || r.bottom > innerHeight).length);
     assert.equal(out, 0, `after ${name}`);
   }
+  assert.equal(await gate(p), "shut"); assert.equal(await entry(p, "review"), "outdated");
 });
 test("keyboard only", async (open) => {
   const p = await open("/en/"), key = (k) => p.keyboard.press(k);
@@ -109,7 +111,26 @@ test("reduced motion", async (open) => {
 test("without JavaScript", async (open) => {
   const p = await open("/en/", { javaScriptEnabled: false });
   assert.equal(await p.locator("#steps").isVisible(), false);
-  for (const id of ["#say", "#diff", "#setup"]) assert.equal(await p.locator(id).isVisible(), true, id);
+  for (const id of ["#proof ol", "#say", "#diff", "#setup"]) assert.equal(await p.locator(id).isVisible(), true, id);
+});
+for (const l of langs) test(`fonts ${l.code}`, async (open) => {
+  const p = await open(home(l.code), { locale: l.html }), own = fonts(l.code);
+  // The file names in use, and whether the page asks for them: a font that is loaded but not named in the text would be a mistake
+  const [loaded, body, title] = await p.evaluate(async () => { await document.fonts.ready; const first = (x) => getComputedStyle(x).fontFamily.split(",")[0].replaceAll('"', ""); return [[...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replaceAll('"', "")), first(document.body), first(document.querySelector("h1"))]; });
+  const names = !own.length ? [] : l.code === "ru" ? ["Onest", "Onest"] : ["Funnel Display", "Funnel Sans"];
+  assert.deepEqual(loaded, names);
+  if (names.length) assert.deepEqual([title, body], names); else assert.ok(![title, body].some((x) => /Funnel|Onest/.test(x)));
+});
+for (const l of langs) test(`the commit is shown in full ${l.code}`, async (open) => {
+  const p = await open(home(l.code), { locale: l.html, reducedMotion: "reduce" }), bad = [];
+  for (const steps of [[], ["verify", "review", "fix"], ["verify", "review", "comment"]]) {
+    for (const s of steps) await step(p, s);
+    for (const width of [320, 390, 640, 861, 1024, 1226, 1440, 1920]) {
+      await p.setViewportSize({ width, height: 900 });
+      if (await p.evaluate(() => { const d = document.querySelector("#diff"); return d.scrollWidth > d.clientWidth || d.scrollHeight > d.clientHeight; })) bad.push(`${width} after ${steps.at(-1) ?? "start"}`);
+    }
+  }
+  assert.deepEqual(bad, []);
 });
 test("theme, runtime, copy", async (open) => {
   const p = await open("/en/", { colorScheme: "dark", permissions: ["clipboard-read", "clipboard-write"] });
@@ -122,20 +143,103 @@ test("theme, runtime, copy", async (open) => {
   await p.click('[data-copy="c-ask"]');
   assert.equal(await p.evaluate(() => navigator.clipboard.readText()), "/fixctl 468");
 });
-if (langs.length > 1) test("language hint", async (open) => {
+test("language hint", async (open) => {
   const p = await open("/en/", { locale: "de-DE" });
   assert.equal(await p.getAttribute(".hint a", "href"), "/de/");
   await p.locator(".hint button").click(); await p.reload(); await p.waitForTimeout(300);
   assert.equal(await p.locator(".hint").count(), 0);
+});
+for (const l of langs.filter((x) => x.code !== "en")) test(`language hint ${l.code}`, async (open) => {
+  const p = await open("/en/", { locale: l.html }), t = JSON.parse(readFileSync(join(root, `content/${l.code}.json`), "utf8")).nav;
+  assert.deepEqual([await p.textContent(".hint p"), await p.textContent(".hint a"), await p.getAttribute(".hint a", "href")], [t.hint, t.hintGo, home(l.code)]);
+  if (shots) await p.locator(".hint").screenshot({ path: join(shots, `hint-${l.code}.png`) });
+});
+test("language menu", async (open) => {
+  const p = await open("/en/");
+  await p.click(".langs summary");
+  assert.deepEqual(await p.locator(".langs li a").evaluateAll((a) => a.map((x) => x.getAttribute("href"))), LANGS.map((l) => home(l.code)));
+  await p.click('.langs a[lang="ja"]'); await p.waitForURL("**/ja/");
+  assert.equal(await p.getAttribute("html", "lang"), "ja");
+});
+// Nothing in a cell of the workflow, the proofs or the comparison lies on top of something else, and what belongs together is level
+for (const l of langs) test(`cells ${l.code}`, async (open) => {
+  const p = await open(home(l.code), { locale: l.html, reducedMotion: "reduce" }), bad = [];
+  for (const width of [320, 344, 360, 375, 390, 393, 412, 414, 430, 480, 481, 768, 861, 1024, 1025, 1280, 1440, 1920]) {
+    await p.setViewportSize({ width, height: 900 });
+    bad.push(...await p.evaluate((w) => {
+      const out = [], range = document.createRange(), $ = (s) => [...document.querySelectorAll(s)];
+      const lines = (x) => { range.selectNodeContents(x); return [...range.getClientRects()].filter((r) => r.width > 0); };
+      const over = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+      for (const li of $(".flow li, .proof li")) for (const [i, a] of [...li.children].entries()) for (const b of [...li.children].slice(i + 1)) if (lines(a).some((x) => lines(b).some((y) => over(x, y)))) out.push(`${w}: "${a.textContent}" lies on "${b.textContent}"`);
+      // Cells in one row have the same top. Their titles, results and commands' lower edges are level
+      const level = (cells, part, edge) => { const rows = Map.groupBy($(cells), (x) => Math.round(x.getBoundingClientRect().top)); for (const row of rows.values()) { const at = row.map((x) => x.querySelector(part)).filter(Boolean).map((x) => x.getBoundingClientRect()[edge]); if (Math.max(...at) - Math.min(...at) > 1) out.push(`${w}: ${cells} ${part} not level: ${at.map(Math.round)}`); } };
+      if (w > 480) { level(".flow li", "h3", "top"); level(".flow li", "code", "bottom"); }
+      level(".proof li", ".proof__result b", "top"); level(".proof li", ".proof__result span", "top"); level(".proof li", ".print", "top");
+      for (const li of $(".proof li")) if (lines(li.querySelector("b")).length !== 1 || Math.abs(lines(li.querySelector("b"))[0].left - li.querySelector(".print").getBoundingClientRect().left) > 1) out.push(`${w}: a result is not under its bars`);
+      return out;
+    }, width));
+    if (shots && [360, 390, 1280].includes(width)) for (const id of ["proof", "how", "compare"]) await p.locator(`#${id}`).screenshot({ path: join(shots, `${id}-${l.code}-${width}.png`) });
+  }
+  assert.deepEqual(bad.slice(0, 8), []);
+});
+// A screen reader gets every heading and lead as one sentence. Code and links inside may be parts of their own
+for (const l of langs) test(`read aloud ${l.code}`, async (open) => {
+  const p = await open(home(l.code), { locale: l.html }), cdp = await p.context().newCDPSession(p);
+  await p.evaluate(() => document.querySelectorAll(".more").forEach((x) => { x.open = true; }));
+  const parts = await p.evaluate(() => [...document.querySelectorAll("h1, h2, h3, .lead")].map((x) => { const t = document.createTreeWalker(x, NodeFilter.SHOW_TEXT), all = []; for (let n; (n = t.nextNode());) if (n.data.trim()) all.push(n.data.trim()); return [x.tagName, x.textContent.trim(), all, x.querySelectorAll("a, code").length]; }));
+  for (const [tag, text, all, inside] of parts) assert.ok(all.length <= 1 + inside * 2, `${tag} is split into ${all.length}: ${text}`);
+  const { nodes } = await cdp.send("Accessibility.getFullAXTree"), said = nodes.filter((n) => !n.ignored && n.role?.value === "StaticText").map((n) => n.name.value.trim());
+  const names = nodes.filter((n) => !n.ignored && n.role?.value === "heading").map((n) => n.name.value.trim());
+  for (const [tag, text, all] of parts.filter(([, text]) => text)) {
+    if (tag !== "P" && !names.some((n) => n === text || n.replace(/^\d /, "") === text)) assert.fail(`heading name is not "${text}": ${names.filter((n) => n[0] === text[0]).join(" | ")}`);
+    if (tag === "P") for (const x of all) assert.ok(said.includes(x), `not read as one piece: ${x}`);
+  }
+});
+for (const l of langs) test(`line breaks ${l.code}`, async (open) => {
+  const p = await open(home(l.code), { locale: l.html }), bad = [];
+  await p.evaluate(() => document.querySelectorAll(".more").forEach((x) => { x.open = true; }));
+  for (const width of [320, 360, 390, 430, 768, 1024, 1440]) {
+    await p.setViewportSize({ width, height: 900 });
+    bad.push(...await p.evaluate((w) => {
+      const out = [], range = document.createRange(), texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      const box = (n, i) => { range.setStart(n, i); range.setEnd(n, i + 1); return range.getBoundingClientRect(); };
+      const broke = (n, i, j) => box(n, i).height && box(n, j).height && box(n, j).top > box(n, i).top + 8;
+      for (let n; (n = texts.nextNode());) {
+        if (n.parentElement.closest("pre, code, noscript, script, svg, .xxd-sr-only")) continue;
+        // Punctuation and small kana never start a line, opening brackets never end one
+        for (const m of n.data.matchAll(/(?<=\S)[ァィゥェォッャュョぁぃぅぇぉっゃゅょー、。，；：？！」』）”»]/g)) if (broke(n, m.index - 1, m.index)) out.push(`${w}: line starts with ${n.data.slice(m.index, m.index + 8)}`);
+        for (const m of n.data.matchAll(/[「『（“«](?=\S)/g)) if (broke(n, m.index, m.index + 1)) out.push(`${w}: line ends with ${n.data.slice(m.index, m.index + 8)}`);
+        // A word is only cut at its own hyphen
+        for (const m of n.data.matchAll(/[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Hangul}\d](?=[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Hangul}\d])/gu)) if (broke(n, m.index, m.index + 1)) out.push(`${w}: word cut at ${n.data.slice(Math.max(0, m.index - 8), m.index + 8)}`);
+      }
+      // Chinese headings and leads, and the column names in Japanese, are never cut inside a word
+      const words = new Intl.Segmenter(document.documentElement.lang, { granularity: "word" });
+      for (const el of document.querySelectorAll(":lang(zh) :is(h1, h2, h3, .lead), :lang(ja) .versus__who")) {
+        const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n; (n = text.nextNode());) for (const m of n.data.matchAll(/\d\s\p{Script=Han}/gu)) if (broke(n, m.index, m.index + 2)) out.push(`${w}: number without its unit: ${m.input.slice(m.index - 4, m.index + 4)}`);
+        text.currentNode = el;
+        for (let n; (n = text.nextNode());) for (const s of words.segment(n.data)) for (let i = 1; i < s.segment.length; i++) if (broke(n, s.index + i - 1, s.index + i)) out.push(`${w}: word cut: ${s.segment}`);
+      }
+      // One leftover character on the last line of a title or a button
+      for (const el of document.querySelectorAll("h1, h2, h3, button, a.xxd-btn")) {
+        if (!el.getClientRects().length) continue;
+        const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), all = []; for (let n; (n = text.nextNode());) for (let i = 0; i < n.data.length; i++) if (n.data[i].trim()) all.push(box(n, i).top);
+        if (all.length > 3 && all.at(-1) > all.at(-2) + 8) out.push(`${w}: one character left over: ${el.textContent}`);
+      }
+      return out;
+    }, width));
+  }
+  assert.deepEqual([...new Set(bad)].slice(0, 8), []);
 });
 const axe = readFileSync(join(root, "node_modules/axe-core/axe.min.js"), "utf8");
 for (const l of langs) {
   for (const scheme of ["light", "dark"]) test(`accessibility ${l.code} ${scheme}`, async (open) => {
     const p = await open(home(l.code), { locale: l.html, colorScheme: scheme });
     const audit = async (when) => { const { violations } = await p.evaluate(() => axe.run()); assert.deepEqual(violations.map((v) => `${when}: ${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target).join(", ")}`), []); };
-    await p.waitForTimeout(300); await p.evaluate(axe);
+    await p.waitForTimeout(300); await p.evaluate(axe); await p.evaluate(() => document.querySelectorAll(".more").forEach((x) => { x.open = true; }));
     await audit("start"); await step(p, "verify"); await step(p, "review"); await audit("sent back"); await step(p, "fix"); await audit("outdated");
     await step(p, "verify"); await step(p, "review"); await audit("approved");
+    await p.evaluate(() => document.querySelectorAll(".more").forEach((x) => { x.open = false; }));
     await shot(p, `page-${l.code}-${scheme}`);
   });
   test(`fit ${l.code}`, async (open) => {
@@ -154,8 +258,16 @@ for (const l of langs) {
         }
         return out.slice(0, 4);
       }, width));
-      // Words in the drawing stay inside their boxes
-      if (width === 1440) bad.push(...await p.evaluate(() => [...document.querySelectorAll(".flow text")].filter((x) => { const t = x.getBBox(); return [...document.querySelectorAll(".flow .f-node, .flow .f-step")].some((n) => { const r = n.getBBox(); return t.x >= r.x && t.x < r.x + r.width && t.y >= r.y - 1 && t.y < r.y + r.height && (t.x + t.width > r.x + r.width - 4 || t.y + t.height > r.y + r.height - 2); }); }).map((x) => `diagram: ${x.textContent}`)));
+      // One net: the frames are stacked without a gap, have the same edges, and every cell starts on one of six columns
+      bad.push(...await p.evaluate((w) => {
+        const out = [], near = (x, y) => Math.abs(x - y) < 0.6, box = (x) => x.getBoundingClientRect();
+        const frames = [...document.querySelectorAll(".frame")].map(box), { left, right } = frames[0], column = (right - left - 2 - 5) / 6;
+        if (left < 1 || right > w - 1) out.push(`${w}: no line at the side`);
+        for (const [i, f] of frames.entries()) if (!near(f.left, left) || !near(f.right, right) || (i && !near(f.top, frames[i - 1].bottom + 1))) out.push(`${w}: frame ${i} is off the net`);
+        const cells = [...document.querySelectorAll(".cells > *, .versus tr > *, .demo > *")].filter((x) => x.getClientRects().length && getComputedStyle(x).display !== "contents");
+        for (const x of cells) { const r = box(x), at = r.left - left - 1 + (x.matches(".demo__record, .demo__patch") && r.left > left + 2 ? 1 : 0); if (![0, 1, 2, 3, 4, 5].some((n) => near(at, n * (column + 1)))) out.push(`${w}: ${x.className || x.tagName} "${x.textContent.trim().slice(0, 20)}" starts at ${at.toFixed(1)}`); }
+        return out.slice(0, 4);
+      }, width));
       if (width === 390 || width === 860) await shot(p, `${width}-${l.code}`);
     }
     assert.deepEqual(bad, []);
@@ -167,16 +279,18 @@ if (process.env.OG === "1") for (const l of langs) test(`share image ${l.code}`,
     const t = JSON.parse(readFileSync(join(root, `content/${l.code}.json`), "utf8"));
     await p.goto(pathToFileURL(join(root, "scripts/og.html")).href);
     const now = { commit: replay.commits.right.sha, base: replay.base };
-    const fits = await p.evaluate(({ html, title, r, now, bars }) => {
+    const fits = await p.evaluate(async ({ html, title, r, now, bars }) => {
       document.documentElement.lang = html;
       const set = (id, text) => { document.getElementById(id).textContent = text; };
       set("title", title);
       for (const [k, v] of Object.entries({ bug: r.bug, fix: r.fix, review: r.review, fail: r.fail, pass: r.pass, approve: r.approve, gate: r.gate, open: r.open.replace("{sha}", now.commit.slice(0, 7)) })) set(k, v);
       for (const x of document.querySelectorAll("[data-sha]")) x.innerHTML = `<svg class="print" viewBox="0 0 38 18" width="38" height="18">${bars[x.dataset.sha]}</svg><code>${now[x.dataset.sha].slice(0, 7)}</code>`;
+      // site.css names the fonts too, with paths that only work in dist/
+      await Promise.allSettled([...document.fonts].map((f) => f.load()));
       const h = document.querySelector("h1");
       let size = parseFloat(getComputedStyle(h).fontSize);
       while (size > 48 && (h.scrollWidth > h.clientWidth + 1 || h.offsetHeight > 400)) h.style.fontSize = `${size -= 4}px`;
-      return [h, document.querySelector(".demo__record")].map((x) => x.getBoundingClientRect()).filter((r) => r.left < 40 || r.top < 40 || r.right > 1160 || r.bottom > 590).map((r) => `${r.left},${r.top} to ${r.right},${r.bottom}`);
+      return [h, document.querySelector(".demo__record")].map((x) => ({ ...x.getBoundingClientRect().toJSON(), ...(x === h && { right: h.getBoundingClientRect().left + h.scrollWidth + 572 }) })).filter((r) => r.left < 40 || r.top < 40 || r.right > 1160 || r.bottom > 590).map((r) => `${r.left},${r.top} to ${r.right},${r.bottom}`);
     }, { html: l.html, title: t.hero.title, r: t.record, now, bars: { commit: bars(now.commit), base: bars(now.base) } });
     assert.deepEqual(fits, []);
     await p.screenshot({ path: join(root, `public/og/${l.code}.png`) });
@@ -185,7 +299,7 @@ if (process.env.OG === "1") for (const l of langs) test(`share image ${l.code}`,
 
 try {
   const queue = [...jobs];
-  await Promise.all(Array.from({ length: 4 }, async () => { for (let job; (job = queue.shift());) await job(); }));
+  await Promise.all(Array.from({ length: 2 }, async () => { for (let job; (job = queue.shift());) await job(); }));
 } finally {
   await browser.close();
   server.close();

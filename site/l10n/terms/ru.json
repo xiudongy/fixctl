@@ -1,0 +1,128 @@
+{
+  "headline": {
+    "text": "Сначала доказательства, потом pull request",
+    "meaning": "First the evidence, then the pull request"
+  },
+  "terms": {
+    "probe": {
+      "use": "скрипт проверки",
+      "why": "Immediately tells engineers and non-coders that this is a diagnostic check script, fits small UI boxes, and stays distinct from project tests."
+    },
+    "evidence": {
+      "use": "доказательства",
+      "why": "Russian technical prose uses plural «доказательства» for recorded proof artifacts, pairing naturally with singular «доказательство» for proof."
+    },
+    "evidence record": {
+      "use": "сводка доказательств",
+      "why": "Idiomatic in Russian engineering interfaces for a live multi-field status record, avoiding the bureaucratic tone of «протокол»."
+    },
+    "commit (noun)": {
+      "use": "коммит",
+      "why": "Russian developers universally say and write «коммит» rather than the textbook term «фиксация»."
+    },
+    "to commit": {
+      "use": "сделать коммит",
+      "why": "Neutral written Russian pairing a plain verb with the standard noun «коммит», avoiding the chat slang «коммитить»."
+    },
+    "base commit": {
+      "use": "базовый коммит",
+      "why": "Standard phrase in Russian Git guides and engineering blogs, pairing directly with «коммит»."
+    },
+    "patch": {
+      "use": "патч",
+      "why": "Universal neutral term in Russian software engineering for a code diff or fix commit."
+    },
+    "pull request": {
+      "use": "pull request",
+      "why": "Russian engineers normally keep «pull request» in English in written prose."
+    },
+    "draft pull request": {
+      "use": "черновик pull request",
+      "why": "Combines the standard Russian noun «черновик» with «pull request», allowing natural Russian case declension on «черновик»."
+    },
+    "independent review": {
+      "use": "независимое ревью",
+      "why": "Pairs «независимое» with the standard developer term «ревью», keeping PR review distinct from automated checks and the probe script."
+    },
+    "reviewer": {
+      "use": "ревьюер",
+      "why": "The exact noun Russian developers use for the person or agent reviewing code, matching «ревью»."
+    },
+    "approval": {
+      "use": "одобрение",
+      "why": "Clear and calm for both engineers and non-coders, avoiding slang («аппрув») while pairing with «одобрено»."
+    },
+    "approved (status)": {
+      "use": "одобрено",
+      "why": "Standard Russian review status label matching «одобрение»."
+    },
+    "changes requested (status)": {
+      "use": "запрошены правки",
+      "why": "Idiomatic Russian rendering of GitHub's Changes requested status, using «правки» as developers do in reviews."
+    },
+    "verdict": {
+      "use": "вердикт",
+      "why": "Natural and exact in Russian for a reviewer's or automated check's final decision."
+    },
+    "outdated (status)": {
+      "use": "устарело",
+      "why": "Conveys being superseded by a newer commit rather than time expiration or error."
+    },
+    "to measure (run the probe on a commit)": {
+      "use": "измерять",
+      "why": "Preserves the measurement metaphor without colliding with general verification verbs."
+    },
+    "to publish": {
+      "use": "публиковать",
+      "why": "Matches Russian Git and IDE terminology (such as publishing a branch) and stays clear to non-engineers."
+    },
+    "to merge": {
+      "use": "выполнить слияние",
+      "why": "Neutral written Russian used by Git and GitHub Russian documentation (with noun «слияние»), avoiding the chat slang «мержить»."
+    },
+    "coding agent": {
+      "use": "ИИ-агент",
+      "why": "Standard neutral Russian term in technical prose that avoids compound anglicisms like «кодинг-агент»."
+    },
+    "issue": {
+      "use": "issue",
+      "why": "Russian developers usually keep «issue» in English for GitHub issues, avoiding ambiguity with internal tasks or workflow steps."
+    },
+    "worktree": {
+      "use": "worktree",
+      "why": "Russian engineers keep «worktree» in English when referring to git worktree directories."
+    },
+    "hash": {
+      "use": "хеш",
+      "why": "Normative Russian spelling used across Git documentation and engineering articles."
+    },
+    "logs": {
+      "use": "логи",
+      "why": "Universal Russian engineering term for execution logs."
+    },
+    "project tests": {
+      "use": "тесты проекта",
+      "why": "Exact, idiomatic Russian phrasing for a repository's own test suite."
+    },
+    "code review": {
+      "use": "код-ревью",
+      "why": "What Russian developers say, and it matches «независимое ревью»."
+    },
+    "skill": {
+      "use": "скилл",
+      "why": "Standard Cyrillic loanword in Russian AI-agent tooling communities, parallel to «хук»."
+    },
+    "hook": {
+      "use": "хук",
+      "why": "Universal Russian developer term across Git, editors, and agent tooling."
+    },
+    "sandbox": {
+      "use": "песочница",
+      "why": "Standard Russian technical term for an isolated execution environment, clear to every reader."
+    },
+    "terminal": {
+      "use": "терминал",
+      "why": "Standard Russian term in operating system interfaces and developer documentation."
+    }
+  }
+}

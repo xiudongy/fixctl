@@ -1,10 +1,14 @@
 <!doctype html><meta charset="utf-8"><script src="../public/xxd/boot.js" data-default-theme="light" data-lock-theme="light"></script>
 <link rel="stylesheet" href="../public/xxd/xxd.min.css"><link rel="stylesheet" href="../src/site.css">
 <style>
-body{width:1200px;height:630px;margin:0;box-sizing:border-box;padding:64px;display:grid;grid-template-columns:1fr 500px;gap:48px;align-items:center;background:var(--bg);color:var(--ink);font-family:var(--font-body);overflow:hidden}
+@font-face{font-family:"Funnel Display";src:url("../public/fonts/funnel-display.woff2");font-weight:300 800}
+@font-face{font-family:"Onest";src:url("../public/fonts/onest-cyrillic.woff2");font-weight:100 900;unicode-range:U+400-4FF}
+@font-face{font-family:"Onest";src:url("../public/fonts/onest-latin.woff2");font-weight:100 900;unicode-range:U+20-FF,U+2010-2122}
+@font-face{font-family:"Funnel Sans";src:url("../public/fonts/funnel-sans.woff2");font-weight:300 800}
+body{width:1200px;height:630px;margin:0;box-sizing:border-box;padding:64px;display:grid;grid-template-columns:minmax(0,1fr) 500px;gap:48px;align-items:center;background:var(--bg);color:var(--ink);font-family:var(--font-body);overflow:hidden}
 .name{font:600 28px/1 var(--font-mono);margin-bottom:40px}
-h1{font-size:76px}
-.demo__record{grid-area:auto;border:1px solid var(--ink);background:var(--paper)}.demo__record ol{border:0}.entry:first-child{border-top:0}.entry{padding:18px 24px}.entry p,.entry code,.gate{font-size:18px!important;line-height:30px!important}.gate{padding:20px 24px}.print rect{animation:none}
+h1{font-size:76px;overflow-wrap:normal!important}:lang(ja) h1{word-break:keep-all}
+.demo__record{grid-area:auto;border:1px solid var(--rule)}.entry:first-child{border-top:0}.entry{padding:18px 24px}.entry p,.entry code,.gate{font-size:18px!important;line-height:30px!important}.gate{padding:20px 24px;border-top:1px solid var(--rule)}.print rect{animation:none}
 </style>
 <body class="xxd-page"><div><p class="name">fixctl</p><h1 id="title"></h1></div>
 <div class="demo__record"><ol>

@@ -1,0 +1,128 @@
+{
+  "headline": {
+    "text": "Primero la evidencia, luego el pull request",
+    "meaning": "First the evidence, then the pull request"
+  },
+  "terms": {
+    "probe": {
+      "use": "sonda",
+      "why": "Standard Spanish systems term, as in Kubernetes docs, that stays clearly distinct from project tests."
+    },
+    "evidence": {
+      "use": "evidencia",
+      "why": "Exact, pan-Hispanic term for recorded verification artifacts that avoids colliding with unit tests."
+    },
+    "evidence record": {
+      "use": "registro de evidencia",
+      "why": "Pairs naturally with evidencia and is the standard Spanish label for a structured status record."
+    },
+    "commit (noun)": {
+      "use": "commit",
+      "why": "Spanish-speaking developers across Spain and Latin America universally keep the English noun."
+    },
+    "to commit": {
+      "use": "hacer commit",
+      "why": "Matches how good Spanish technical writing expresses the action without colloquialisms like commitear."
+    },
+    "base commit": {
+      "use": "commit base",
+      "why": "Follows normal Spanish noun-modifier order and keeps the commit family consistent."
+    },
+    "patch": {
+      "use": "parche",
+      "why": "Established Spanish Git and software engineering term used across all regions."
+    },
+    "pull request": {
+      "use": "pull request",
+      "why": "Developers in both Spain and Latin America almost always keep pull request in English."
+    },
+    "draft pull request": {
+      "use": "pull request en borrador",
+      "why": "Combines the familiar English term with Spanish GitHub docs terminology for draft."
+    },
+    "independent review": {
+      "use": "revisión independiente",
+      "why": "Natural, exact phrase that anchors the revisión and revisor family."
+    },
+    "reviewer": {
+      "use": "revisor",
+      "why": "Standard term matching revisión for a reviewing agent, script, or role, while human references can be phrased neutrally."
+    },
+    "approval": {
+      "use": "aprobación",
+      "why": "Direct, unambiguous noun matching aprobado across Spanish engineering workflows."
+    },
+    "approved (status)": {
+      "use": "aprobado",
+      "why": "Matches Spanish GitHub review status wording while reserving pasa for passing probes and tests."
+    },
+    "changes requested (status)": {
+      "use": "cambios solicitados",
+      "why": "Matches the standard wording in Spanish GitHub documentation for review verdicts requiring edits."
+    },
+    "verdict": {
+      "use": "veredicto",
+      "why": "Exact, concise technical term in Spain and Latin America for the reviewer's formal decision."
+    },
+    "outdated (status)": {
+      "use": "desactualizado",
+      "why": "Conveys that valid evidence belongs to an earlier commit rather than being wrong or time-expired."
+    },
+    "to measure (run the probe on a commit)": {
+      "use": "medir",
+      "why": "Pairs naturally with sonda and medición to describe running the probe against a commit."
+    },
+    "to publish": {
+      "use": "publicar",
+      "why": "Direct, idiomatic verb across all regions for pushing the commit and opening the draft pull request."
+    },
+    "to merge": {
+      "use": "hacer merge",
+      "why": "Widely used across Spain and Latin America and matches GitHub's English Merge button."
+    },
+    "coding agent": {
+      "use": "agente de código",
+      "why": "Concise, gender-neutral phrase common in Spanish AI engineering writing and compact enough for diagram lanes."
+    },
+    "issue": {
+      "use": "issue",
+      "why": "Developers consistently keep issue for GitHub issues rather than corporate words like incidencia."
+    },
+    "worktree": {
+      "use": "worktree",
+      "why": "Kept in English in Spanish Git usage and blogs to refer specifically to git worktree."
+    },
+    "hash": {
+      "use": "hash",
+      "why": "Universally kept in English by Spanish-speaking developers for cryptographic digests."
+    },
+    "logs": {
+      "use": "logs",
+      "why": "Kept in English in technical Spanish and avoids colliding with registro in registro de evidencia."
+    },
+    "project tests": {
+      "use": "tests del proyecto",
+      "why": "Developers commonly say tests, avoiding collision with prueba (proof) and sonda (probe)."
+    },
+    "code review": {
+      "use": "revisión de código",
+      "why": "Clear to both engineers and non-specialists while fitting the revisión family consistently."
+    },
+    "skill": {
+      "use": "skill",
+      "why": "Kept in English across Spanish documentation and discussions about coding agents."
+    },
+    "hook": {
+      "use": "hook",
+      "why": "Universally kept in English by Spanish-speaking developers for Git and agent hooks."
+    },
+    "sandbox": {
+      "use": "sandbox",
+      "why": "Standard technical term kept in English across Spain and Latin America for isolated execution environments."
+    },
+    "terminal": {
+      "use": "terminal",
+      "why": "Identical term and spelling in both Spain and Latin America for the command-line interface."
+    }
+  }
+}

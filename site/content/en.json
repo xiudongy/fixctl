@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "fixctl · Proof before the pull request",
-    "description": "An open-source CLI for bug fixes written by AI agents. It measures the bug and the fix with the same probe and requires an independent review before a draft PR."
+    "description": "An open-source command-line tool for bug fixes written by AI agents. The bug must be real, the same check must pass, and an independent reviewer must agree."
   },
   "nav": {
     "skip": "Skip to content",
@@ -9,24 +9,59 @@
     "theme": "Switch between light and dark",
     "github": "GitHub",
     "how": "How it works",
-    "compare": "CI and AI review",
-    "record": "The evidence",
+    "record": "Evidence",
     "setup": "Set up",
     "hint": "This page is also available in English.",
     "hintGo": "Read in English",
-    "hintClose": "Close"
+    "hintClose": "Close",
+    "faq": "Questions"
   },
   "hero": {
     "title": "Proof before the pull request",
-    "sub": "fixctl is a command-line tool for bug fixes written by AI agents. It shows that the bug exists on the old code, runs the same check on the fix, and requires an independent review before anything becomes a draft pull request. If the code changes after that, the approval no longer counts.",
+    "sub": "fixctl is a command-line tool. When an AI says the bug is fixed, it makes the AI prove that the bug was real, that the same check now passes, and that an independent reviewer agrees.",
     "install": "Set it up",
     "github": "View on GitHub",
-    "facts": "Open source under MIT. Runs locally on macOS and Linux. Works with Codex, Claude and Antigravity, or on its own."
+    "facts": [
+      {
+        "t": "Open source",
+        "d": "MIT license"
+      },
+      {
+        "t": "On your own machine",
+        "d": "macOS and Linux"
+      },
+      {
+        "t": "With the agent you use",
+        "d": "Codex, Claude, Antigravity"
+      }
+    ]
+  },
+  "proof": {
+    "title": "One bug, three proofs",
+    "lead": "A real run. A shop exports its orders in files of 50. With 101 orders, the last one goes missing.",
+    "steps": [
+      {
+        "t": "The bug is real",
+        "d": "A small check runs on the old code. It has to fail.",
+        "code": "Old code"
+      },
+      {
+        "t": "The fix works",
+        "d": "The same check runs on the new code. It has to pass, and so do the project’s tests.",
+        "code": "New code"
+      },
+      {
+        "t": "A reviewer agrees",
+        "d": "A reviewer that didn’t write the fix looks for mistakes in exactly this code.",
+        "code": "The same new code"
+      }
+    ],
+    "key": "The bars are drawn from the ID of the commit, the saved version of the code. Same bars, same code.",
+    "gate": "Only now may fixctl open a draft pull request. People still review and merge it."
   },
   "demo": {
-    "title": "Issue #468: Export drops the last orders",
-    "label": "Demo. Replays output recorded from fixctl.",
-    "situation": "A shop exports its orders in files of 50. With 101 orders, the last one is missing.",
+    "title": "The first fix passed every test and was still sent back",
+    "label": "Replays output recorded from fixctl. The reviewer in this run is a small script.",
     "region": "Demo: take a fix through fixctl",
     "patch": "The commit",
     "output": "Terminal",
@@ -42,35 +77,36 @@
     "bypass": "Or try to get around it",
     "cheat": {
       "publish": "Publish now",
-      "probe": "Loosen the probe",
+      "probe": "Loosen the check",
       "dirty": "Slip in an uncommitted edit"
     },
     "say": {
       "wrong": "“Fixed. All tests pass.” Your agent changed one line and added a test for order 101. Would you merge it?",
-      "wrong-measured": "The probe that failed on the old code now passes, and so do the project’s tests. Order 101 is back. One thing is missing: nobody except the author has looked at this commit.",
+      "wrong-measured": "The check that failed on the old code now passes, and so do the project’s tests. Order 101 is back. But nobody except the author has looked at this commit.",
       "wrong-reviewed": "The reviewer tried exactly 100 orders and got a third file with nothing in it. No test had asked. This commit can’t be published.",
       "right": "A new commit rounds up properly. The proof of the bug still stands. The measurement and the verdict belong to the old commit, so neither counts here.",
       "right-measured": "Measured again, this time on the new commit. It passes and is ready for review.",
-      "right-reviewed": "Approved, for this commit only. fixctl may now open a draft pull request when you say so. What if you add just one harmless comment first?",
+      "right-reviewed": "Approved, for this commit only. fixctl may open a draft pull request when you say so. What if you add one harmless comment first?",
       "preview": "This is the text fixctl would put in the draft pull request. It names both commits and the hash of the evidence. Merging stays with you.",
-      "comment": "One comment, no change in behavior. fixctl doesn’t guess about that. The approved commit is no longer the one you would ship, so the approval stops counting.",
+      "comment": "One comment, no change in behavior. fixctl doesn’t guess about that. The approval belongs to the commit before this one, so it stops counting.",
       "comment-measured": "The new commit is measured. The old approval doesn’t come back, so it needs a review too.",
       "comment-reviewed": "Approved again, now for the commit with the comment in it."
     },
     "refused": {
       "publish": "Refused. fixctl works out what is missing from Git and the evidence files. There is no option to skip a step.",
-      "probe": "Refused. The probe was frozen when it caught the bug, so nobody can make it easier afterwards. We put the original back.",
+      "probe": "Refused. The check is frozen and can’t be changed quietly. A new one means starting over: the old proof and approval no longer count, and it needs a new review. We put the original back.",
       "dirty": "Refused. An uncommitted edit belongs to no commit, so no evidence can cover it. We took the edit out again."
-    }
+    },
+    "lead": "Take it through fixctl yourself, or try to skip a step."
   },
   "record": {
     "title": "Evidence record",
     "head": "Current commit",
-    "bug": "Bug measured on the old code",
-    "fix": "Fix measured with the same probe",
+    "bug": "Bug, on the old code",
+    "fix": "Fix, with the same check",
     "review": "Independent review",
     "none": "Nothing for this commit yet",
-    "stale": "Belongs to {sha}, not to the current commit",
+    "stale": "Belongs to {sha}",
     "tests": "project tests pass",
     "fail": "Fail",
     "pass": "Pass",
@@ -85,100 +121,203 @@
     "shut": "Blocked. Next task: {task}"
   },
   "how": {
-    "title": "Where it sits in your workflow",
-    "lead": "Between the agent that writes the fix and the pull request your team sees. The agent investigates and writes code. fixctl runs the checks, keeps the evidence and decides whether the next step is allowed.",
-    "diagram": "Diagram: an issue goes through fixctl to a draft pull request. The steps are listed below.",
-    "lanes": { "you": "You and GitHub", "reviewer": "Reviewer", "fixctl": "fixctl", "agent": "Coding agent" },
-    "from": {
-      "issue": "Issue #468",
-      "probe": "Investigates and writes a probe",
-      "patch": "Commits a patch",
-      "verdict": "Checks the code and the evidence",
-      "allow": "You allow publishing",
-      "merge": "CI runs, people review and merge"
-    },
+    "title": "It sits between your agent and your team",
+    "lead": "The agent writes the check and the fix. fixctl runs them, keeps the evidence and decides whether the next step is allowed.",
     "steps": [
-      { "name": "Pin", "text": "Records the issue and the base commit. Opens a separate worktree." },
-      { "name": "Prove the bug", "text": "Runs the probe on the base commit. It has to fail. Then the probe is frozen." },
-      { "name": "Prove the fix", "text": "Runs the same probe on the patch, plus the project’s tests. All have to pass." },
-      { "name": "Review", "text": "Accepts a verdict only for this exact commit and evidence." },
-      { "name": "Publish", "text": "Pushes the reviewed commit and opens a draft." }
+      {
+        "who": "You bring an issue",
+        "name": "Pin",
+        "text": "Records the issue and the starting commit. Opens a separate worktree."
+      },
+      {
+        "who": "The agent writes a check",
+        "name": "Prove the bug",
+        "text": "Runs the check, called the probe, on the old code. Once it has failed, it is frozen."
+      },
+      {
+        "who": "The agent commits a fix",
+        "name": "Prove the fix",
+        "text": "Runs the frozen probe and the project’s tests on that commit."
+      },
+      {
+        "who": "A reviewer checks it",
+        "name": "Review",
+        "text": "Accepts a verdict only for this commit and this evidence."
+      },
+      {
+        "who": "You say yes",
+        "name": "Publish",
+        "text": "Pushes the reviewed commit and opens a draft pull request."
+      },
+      {
+        "who": "Your team takes over",
+        "name": "After fixctl",
+        "text": "CI runs. People review and merge as before."
+      }
     ],
-    "loop": "Changes requested, or any new commit: measure and review again",
-    "after": "After fixctl"
-  },
-  "compare": {
-    "title": "What it adds to CI and AI code review",
-    "lead": "Keep both. Each answers a different question, and CI still runs on the draft pull request that fixctl opens.",
-    "columns": ["CI", "AI code review", "fixctl"],
-    "rows": [
-      { "q": "What does it look at?", "a": ["The code after the change", "Mainly the diff", "The code before and after, with the same probe"] },
-      { "q": "Was there really a bug?", "a": ["Not something a passing test run tells you", "An opinion from reading", "Measured: the probe has to fail on the old code"] },
-      { "q": "Does the fix hold up?", "a": ["Tests pass or fail", "Comments and suggestions", "The probe and tests pass, and a reviewer who didn’t write the fix approves"] },
-      { "q": "And after one more commit?", "a": ["Tests run again", "Depends on the tool", "The fix has to be measured and reviewed again"] },
-      { "q": "What are you left with?", "a": ["A status check", "A comment thread", "A draft pull request and the evidence files behind it"] }
-    ],
-    "note": "This describes common setups. Many can be configured to do more. Your AI reviewer can also be the reviewer that fixctl calls."
-  },
-  "files": {
-    "title": "What an approval is tied to",
-    "lead": "These are the files from the run above. An approval names one commit and the hash of one evidence file. Change either and it no longer matches.",
-    "probe": "The probe. A script that exits 1 when the bug is there and 0 when it isn’t. The same file runs on both commits.",
-    "evidence": "The measurements. `oracle` is the hash of the frozen probe. Each `digest` covers the logs of one run.",
-    "review": "The verdict. `evidence` is the SHA-256 of the `evidence.json` shown here.",
-    "pr": "What your team sees. The issue text, the logs and the reviewer’s notes stay on your machine.",
-    "commit": "Same commit",
-    "digest": "Same evidence",
-    "name": { "probe": "run.sh", "evidence": "evidence.json", "review": "review.json", "pr": "Draft pull request" },
-    "note": "Recorded offline from fixctl in a two-file sample project. Only temporary paths were replaced. The reviewer in this run is a small script. In your project it is an agent or a program you choose.",
-    "script": "Script that made the recording"
-  },
-  "rule": {
-    "title": "One function decides what comes next",
-    "lead": "No scores and no confidence levels. fixctl reads Git and the evidence files each time and gives one answer. Ask for it with `fixctl next 468`.",
-    "source": "Read it in the source",
-    "tasks": [
-      { "t": "investigate", "d": "The bug hasn’t been measured on the old code." },
-      { "t": "fix", "d": "There is no patch, or the reviewer asked for changes." },
-      { "t": "verify", "d": "This commit hasn’t passed the probe and the tests." },
-      { "t": "review", "d": "Nobody has approved this commit with this evidence." },
-      { "t": "publish", "d": "Everything matches. A draft pull request is allowed." },
-      { "t": "done", "d": "This exact result has already been published." }
+    "notes": [
+      "Stays valid when the fix changes",
+      "Starts again with every new commit",
+      "fixctl never merges"
     ]
   },
-  "limits": {
-    "title": "What it doesn’t do",
-    "items": [
-      { "t": "It never merges", "d": "It stops at a draft pull request. CI, code owners and the merge button work as before." },
-      { "t": "It can’t make a reviewer right", "d": "It makes sure an independent review exists for this exact commit. With named agents it refuses a verdict from the agent that wrote the fix. With a reviewer program, you vouch for it." },
-      { "t": "It isn’t a sandbox", "d": "Probes and tests run with your permissions. Use a separate sandbox for code you don’t trust." },
-      { "t": "Its hashes aren’t signatures", "d": "They detect files that changed. They can’t stop a malicious program that runs under your account." },
-      { "t": "It doesn’t write the fix", "d": "You bring the agent and the reviewer. Without a reviewer, fixctl stops at the review step." },
-      { "t": "It takes extra time", "d": "Every fix needs a probe, a run on both commits and a review. That is the price of not taking “fixed” on trust." }
+  "compare": {
+    "title": "It doesn’t replace CI or code review",
+    "lead": "Keep both. They judge the new code. fixctl also asks whether there was a bug, and whether the proof belongs to this commit.",
+    "columns": [
+      "CI",
+      "AI code review",
+      "fixctl"
+    ],
+    "rows": [
+      {
+        "q": "What does it look at?",
+        "a": [
+          "The new code",
+          "Mainly the diff",
+          "The old and the new code, with the same check"
+        ]
+      },
+      {
+        "q": "Was there really a bug?",
+        "a": [
+          "A passing run doesn’t say",
+          "An opinion from reading",
+          "Measured. The check has to fail on the old code"
+        ]
+      },
+      {
+        "q": "Does the fix hold up?",
+        "a": [
+          "Tests pass or fail",
+          "Comments",
+          "The check and the tests pass, and a reviewer that didn’t write the fix approves"
+        ]
+      },
+      {
+        "q": "And after one more commit?",
+        "a": [
+          "Tests run again",
+          "Depends on the tool",
+          "Measured and reviewed again, or it can’t be published"
+        ]
+      }
+    ],
+    "note": "This describes common setups. Many can be configured to do more."
+  },
+  "files": {
+    "title": "An approval fits one commit",
+    "lead": "It names the commit and the hash of the evidence. Change either one and the approval no longer counts.",
+    "evidence": "What was measured, and on which commit.",
+    "review": "Who approved what.",
+    "pr": "What your team sees. The issue text, the logs and the reviewer’s notes stay on your machine.",
+    "probe": "The probe. It exits with 1 when the bug is there and with 0 when it isn’t.",
+    "commit": {
+      "evidence": "Measured",
+      "review": "Approved",
+      "pr": "Commit it names"
+    },
+    "digest": {
+      "evidence": "SHA-256 of this file",
+      "review": "Evidence it was given",
+      "pr": "Evidence it refers to"
+    },
+    "name": {
+      "probe": "run.sh",
+      "evidence": "evidence.json",
+      "review": "review.json",
+      "pr": "Draft pull request"
+    },
+    "open": "Read the files from this run",
+    "note": "Recorded offline from fixctl in a sample project with two files. Only temporary paths were replaced.",
+    "script": "Script that made the recording",
+    "contract": "How the evidence works"
+  },
+  "rule": {
+    "title": "Read the function that decides what comes next",
+    "lead": "No scores and no confidence levels. fixctl reads Git and the evidence each time and gives one answer.",
+    "source": "Read it in the source",
+    "tasks": [
+      {
+        "t": "investigate",
+        "d": "The bug hasn’t been measured on the old code."
+      },
+      {
+        "t": "fix",
+        "d": "There is no patch, or the reviewer asked for changes."
+      },
+      {
+        "t": "verify",
+        "d": "This commit hasn’t passed the probe and the tests."
+      },
+      {
+        "t": "review",
+        "d": "Nobody has approved this commit with this evidence."
+      },
+      {
+        "t": "publish",
+        "d": "Everything matches. A draft pull request is allowed."
+      },
+      {
+        "t": "done",
+        "d": "This exact result has already been published."
+      }
     ]
   },
   "start": {
-    "title": "Set it up",
-    "need": "You need macOS or Linux, Python 3.12 or newer, Git, Bash and uv. Publishing to GitHub also needs the `gh` command, signed in.",
-    "install": "Install from source",
+    "title": "Four steps to the first bug",
+    "need": "You need macOS or Linux, Python 3.12 or newer, Git, Bash and uv. Publishing to GitHub also needs `gh`, signed in.",
+    "install": "Install it",
     "project": "Prepare your project",
-    "projectText": "Adds `.fixctl.toml`, ignores `.fixctl/`, and installs the skill and hooks for your agent.",
+    "projectText": "Adds a config file, plus the skill and hooks for your agent.",
     "agent": "Your agent",
-    "reviewer": "Choose the reviewer",
-    "reviewerText": "Any program that reads a JSON request and returns a JSON verdict. With named agents in your host, a separate reviewer agent can do it instead.",
-    "reviewerLink": "Both ways to set up a reviewer",
+    "reviewer": "Choose a reviewer",
+    "reviewerText": "A program that reads a request and returns a verdict as JSON. A separate reviewer agent can do it too.",
+    "reviewerLink": "Both ways",
     "ask": "Hand over an issue",
-    "askText": "Type this in your agent. It runs the fixctl commands and asks you before publishing.",
+    "askText": "Type this in your agent. It runs fixctl and asks before publishing.",
     "copy": "Copy",
-    "copied": "Copied",
-    "docs": "Read the evidence contract"
+    "copied": "Copied"
+  },
+  "faq": {
+    "title": "Fair questions",
+    "lead": "Including what it can’t do.",
+    "items": [
+      {
+        "q": "Why does this exist?",
+        "a": "An agent’s “fixed” is a claim. Passing tests don’t settle it. In the run above, the first fix passed all of them and still produced an empty file."
+      },
+      {
+        "q": "Do I still need CI and AI review?",
+        "a": "Yes. CI runs on the draft pull request, and people still decide. The AI reviewer you already use can also be the one fixctl asks, through a small program."
+      },
+      {
+        "q": "What happens when a check fails?",
+        "a": "Nothing is published. `fixctl next 468 --failed` shows which check it was, and the next commit is measured again. If the bug can’t be reproduced, the agent should report what it tried and what is missing."
+      },
+      {
+        "q": "What can’t it do?",
+        "a": "It doesn’t write the fix, it never merges, and it can’t make a reviewer right. It makes sure that an independent review exists for this exact commit. Without a reviewer, it stops there."
+      },
+      {
+        "q": "Can an agent get around it?",
+        "a": "fixctl refuses a changed check and an old approval. But it isn’t a sandbox. Checks run with your permissions, and a malicious program under your account could forge the files. Isolate code you don’t trust."
+      },
+      {
+        "q": "What does it cost?",
+        "a": "The tool is free. Each bug takes extra time: writing a check, running it on both versions, and a review. If you pay for your agent or reviewer, that use is extra too."
+      }
+    ]
+  },
+  "end": {
+    "title": "Try it on one bug",
+    "text": "The code, the docs and the recorded run are in the repository."
   },
   "foot": {
     "license": "fixctl is MIT licensed.",
     "kit": "Interface built with",
     "source": "Source of this site"
   },
-  "preview": "Preview of the redesign, in English only. The other languages have not been changed yet.",
   "lost": {
     "title": "This page doesn’t exist",
     "text": "The address may be wrong, or the page has moved.",
