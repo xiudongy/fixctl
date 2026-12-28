@@ -88,7 +88,7 @@ function proof({ proof: p, record: r }) {
     <h3>${esc(x.t)}</h3><p>${esc(x.d)}</p>
     <p class="proof__code"><span>${esc(x.code)}</span><code translate="no">${short(shas[i])}</code></p>
     ${print(shas[i], 'preserveAspectRatio="none"')}
-    <p class="proof__result"><span>${facts[i]}</span><b>${esc(r[states[i]])}</b></p>
+    <p class="proof__result"><b>${esc(r[states[i]])}</b><span>${facts[i]}</span></p>
   </li>`).join("")}</ol>
   <div class="cells split"><p class="gate" data-state="open">${esc(p.gate)}</p><p class="small">${esc(p.key)}</p></div>`;
 }
@@ -150,18 +150,10 @@ const compare = ({ columns, rows, note }) => `<table class="cells versus" role="
 /** The last step is outside fixctl and has no command. A note covers the two steps before it. */
 const flow = ({ steps: all, notes }) => `<ol class="cells flow">${all.map((s, i) => `<li${STEPS[i] ? "" : ' data-after'}><p class="small">${esc(s.who)}</p><h3>${esc(s.name)}</h3><p>${esc(s.text)}</p>${STEPS[i] ? `<code translate="no" dir="ltr">${STEPS[i].replace("--review", "<span>--review</span>")}</code>` : ""}${i % 2 ? `<span class="flow__note">${esc(notes[(i - 1) / 2])}</span>` : ""}</li>`).join("")}</ol>`;
 
-/** Chinese has no spaces, so a browser may break a line inside a word. Mark the places between words in headings and leads. Japanese has word-break: auto-phrase for this. */
-const phrases = (html, { html: tag }) => {
-  if (!tag.startsWith("zh")) return html;
-  const words = new Intl.Segmenter(tag, { granularity: "word" });
-  const mark = (text) => [...words.segment(text)].reduce((out, { segment: s }) => out + (out && !/^[\s\p{P}了的吗呢吧]/u.test(s) && !/[\s“「（]$/.test(out) ? "<wbr>" : "") + s, "");
-  return html.replace(/<(h[123]|p class="lead")[^>]*>[\s\S]*?<\/(?:h[123]|p)>/g, (block) => block.split(/(<[^>]+>|&\w+;)/).map((x, n) => (n % 2 ? x : mark(x))).join(""));
-};
-
 export function page(t, lang, v) {
   const { hero, start } = t, join = joins(lang.code), { gap, comma } = join;
   const words = { demo: { do: t.demo.do, say: t.demo.say, refused: t.demo.refused, ready: t.demo.ready }, record: t.record, comma, copied: start.copied, copy: start.copy };
-  return phrases(`${head(t, lang, v, { ...t.meta, path: home(lang.code) })}
+  return `${head(t, lang, v, { ...t.meta, path: home(lang.code) })}
 <body class="xxd-page">
 ${topbar(t, lang, true)}
 <main id="main">
@@ -196,10 +188,10 @@ ${foot(t, join)}
 <script type="module" src="/app.js?${v}"></script>
 </body>
 </html>
-`, lang);
+`;
 }
 
-export const notFound = (t, lang, v) => phrases(`${head(t, lang, v, { title: `404 · fixctl` })}
+export const notFound = (t, lang, v) => `${head(t, lang, v, { title: `404 · fixctl` })}
 <body class="xxd-page">
 ${topbar(t, lang)}
 <main id="main"><section class="row"><div class="frame lost"><h1>${esc(t.lost.title)}</h1><p>${esc(t.lost.text)}</p><p class="actions"><a class="xxd-btn" data-variant="primary" data-size="lg" href="${home(lang.code)}">${esc(t.lost.home)}</a></p></div></section></main>
@@ -207,4 +199,4 @@ ${foot(t, joins(lang.code))}
 <script type="module" src="/app.js?${v}"></script>
 </body>
 </html>
-`, lang);
+`;

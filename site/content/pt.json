@@ -11,8 +11,8 @@
     "how": "Como funciona",
     "record": "Evidências",
     "setup": "Configurar",
-    "hint": "Esta página também está disponível em inglês.",
-    "hintGo": "Ler em inglês",
+    "hint": "Esta página também está disponível em português.",
+    "hintGo": "Ler em português",
     "hintClose": "Fechar",
     "faq": "Perguntas"
   },
@@ -94,7 +94,7 @@
     },
     "refused": {
       "publish": "Recusado. O fixctl identifica o que falta pelo Git e pelos arquivos de evidência. Não existe opção para pular uma etapa.",
-      "probe": "Recusado. A verificação foi congelada quando pegou o bug, então ninguém pode facilitá-la depois. Colocamos a original de volta.",
+      "probe": "Recusado. A verificação está congelada e não pode ser alterada discretamente. Uma nova significa recomeçar: a prova e a aprovação anteriores não contam mais, e é preciso uma nova revisão. Colocamos a original de volta.",
       "dirty": "Recusado. Uma edição sem commit não pertence a nenhum commit, então nenhuma evidência pode cobri-la. Tiramos a edição de novo."
     },
     "lead": "Passe a correção pelo fixctl por conta própria, ou tente pular uma etapa."
@@ -156,7 +156,7 @@
       }
     ],
     "notes": [
-      "Segue válido se a correção mudar",
+      "Segue válida se a correção mudar",
       "Recomeça a cada novo commit",
       "O fixctl nunca faz merge"
     ]

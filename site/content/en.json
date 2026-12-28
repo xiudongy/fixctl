@@ -94,7 +94,7 @@
     },
     "refused": {
       "publish": "Refused. fixctl works out what is missing from Git and the evidence files. There is no option to skip a step.",
-      "probe": "Refused. The check was frozen when it caught the bug, so nobody can make it easier afterwards. We put the original back.",
+      "probe": "Refused. The check is frozen and can’t be changed quietly. A new one means starting over: the old proof and approval no longer count, and it needs a new review. We put the original back.",
       "dirty": "Refused. An uncommitted edit belongs to no commit, so no evidence can cover it. We took the edit out again."
     },
     "lead": "Take it through fixctl yourself, or try to skip a step."

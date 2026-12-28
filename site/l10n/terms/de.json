@@ -61,8 +61,8 @@
       "why": "Exact German wording used for GitHub's 'Changes requested' review status."
     },
     "verdict": {
-      "use": "Bewertung",
-      "why": "Natural German term for a reviewer's assessment without the courtroom tone of Urteil, staying clearly distinct from both test results and fixctl's own state decisions."
+      "use": "Urteil",
+      "why": "A clear decision, approve or request changes. Bewertung sounds like a rating."
     },
     "outdated (status)": {
       "use": "Veraltet",

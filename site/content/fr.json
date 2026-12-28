@@ -11,8 +11,8 @@
     "how": "Fonctionnement",
     "record": "Preuves",
     "setup": "Installation",
-    "hint": "Cette page est aussi disponible en anglais.",
-    "hintGo": "Lire en anglais",
+    "hint": "Cette page existe aussi en français.",
+    "hintGo": "Lire en français",
     "hintClose": "Fermer",
     "faq": "Questions"
   },
@@ -94,7 +94,7 @@
     },
     "refused": {
       "publish": "Refusé. fixctl détermine ce qui manque à partir de Git et des fichiers de preuves. Aucune option ne permet de sauter une étape.",
-      "probe": "Refusé. La vérification a été figée quand elle a détecté le bug, personne ne peut donc la rendre plus facile après coup. Nous avons remis l’originale.",
+      "probe": "Refusé. La vérification est figée, impossible de la modifier discrètement. Une nouvelle oblige à repartir de zéro : l’ancienne preuve et l’approbation ne comptent plus, et il faut une nouvelle revue. Nous avons remis l’originale.",
       "dirty": "Refusé. Une modification non commitée n’appartient à aucun commit, aucune preuve ne peut donc la couvrir. Nous l’avons retirée."
     },
     "lead": "Faites-le passer vous-même dans fixctl, ou essayez de sauter une étape."

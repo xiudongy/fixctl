@@ -1,5 +1,6 @@
 // Opens the built site in Chrome: the demo, keyboard, themes, overflow and accessibility in every built language.
 //   npm run build && npm run test:browser
+// ONLY=de,fr tests those languages, TESTS=<pattern> only the checks whose name matches.
 // SHOTS=<folder> also saves screenshots, OG=1 also redraws public/og, BASE_URL=https://… tests a deployed copy
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -38,7 +39,7 @@ const open = async (path, options = {}) => {
   return p;
 };
 const jobs = [];
-const test = (name, run) => jobs.push(async () => {
+const test = (name, run) => (!process.env.TESTS || new RegExp(process.env.TESTS).test(name)) && jobs.push(async () => {
   const pages = [];
   try { await run(async (...a) => { const p = await open(...a); pages.push(p); return p; }); passed++; }
   catch (e) { problems.push(`${name}: ${e.message.split("\n").slice(0, 6).join(" ")}`); }
@@ -148,6 +149,11 @@ test("language hint", async (open) => {
   await p.locator(".hint button").click(); await p.reload(); await p.waitForTimeout(300);
   assert.equal(await p.locator(".hint").count(), 0);
 });
+for (const l of langs.filter((x) => x.code !== "en")) test(`language hint ${l.code}`, async (open) => {
+  const p = await open("/en/", { locale: l.html }), t = JSON.parse(readFileSync(join(root, `content/${l.code}.json`), "utf8")).nav;
+  assert.deepEqual([await p.textContent(".hint p"), await p.textContent(".hint a"), await p.getAttribute(".hint a", "href")], [t.hint, t.hintGo, home(l.code)]);
+  if (shots) await p.locator(".hint").screenshot({ path: join(shots, `hint-${l.code}.png`) });
+});
 test("language menu", async (open) => {
   const p = await open("/en/");
   await p.click(".langs summary");
@@ -155,10 +161,44 @@ test("language menu", async (open) => {
   await p.click('.langs a[lang="ja"]'); await p.waitForURL("**/ja/");
   assert.equal(await p.getAttribute("html", "lang"), "ja");
 });
+// Nothing in a cell of the workflow, the proofs or the comparison lies on top of something else, and what belongs together is level
+for (const l of langs) test(`cells ${l.code}`, async (open) => {
+  const p = await open(home(l.code), { locale: l.html, reducedMotion: "reduce" }), bad = [];
+  for (const width of [320, 344, 360, 375, 390, 393, 412, 414, 430, 480, 481, 768, 861, 1024, 1025, 1280, 1440, 1920]) {
+    await p.setViewportSize({ width, height: 900 });
+    bad.push(...await p.evaluate((w) => {
+      const out = [], range = document.createRange(), $ = (s) => [...document.querySelectorAll(s)];
+      const lines = (x) => { range.selectNodeContents(x); return [...range.getClientRects()].filter((r) => r.width > 0); };
+      const over = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+      for (const li of $(".flow li, .proof li")) for (const [i, a] of [...li.children].entries()) for (const b of [...li.children].slice(i + 1)) if (lines(a).some((x) => lines(b).some((y) => over(x, y)))) out.push(`${w}: "${a.textContent}" lies on "${b.textContent}"`);
+      // Cells in one row have the same top. Their titles, results and commands' lower edges are level
+      const level = (cells, part, edge) => { const rows = Map.groupBy($(cells), (x) => Math.round(x.getBoundingClientRect().top)); for (const row of rows.values()) { const at = row.map((x) => x.querySelector(part)).filter(Boolean).map((x) => x.getBoundingClientRect()[edge]); if (Math.max(...at) - Math.min(...at) > 1) out.push(`${w}: ${cells} ${part} not level: ${at.map(Math.round)}`); } };
+      if (w > 480) { level(".flow li", "h3", "top"); level(".flow li", "code", "bottom"); }
+      level(".proof li", ".proof__result b", "top"); level(".proof li", ".proof__result span", "top"); level(".proof li", ".print", "top");
+      for (const li of $(".proof li")) if (lines(li.querySelector("b")).length !== 1 || Math.abs(lines(li.querySelector("b"))[0].left - li.querySelector(".print").getBoundingClientRect().left) > 1) out.push(`${w}: a result is not under its bars`);
+      return out;
+    }, width));
+    if (shots && [360, 390, 1280].includes(width)) for (const id of ["proof", "how", "compare"]) await p.locator(`#${id}`).screenshot({ path: join(shots, `${id}-${l.code}-${width}.png`) });
+  }
+  assert.deepEqual(bad.slice(0, 8), []);
+});
+// A screen reader gets every heading and lead as one sentence. Code and links inside may be parts of their own
+for (const l of langs) test(`read aloud ${l.code}`, async (open) => {
+  const p = await open(home(l.code), { locale: l.html }), cdp = await p.context().newCDPSession(p);
+  await p.evaluate(() => document.querySelectorAll(".more").forEach((x) => { x.open = true; }));
+  const parts = await p.evaluate(() => [...document.querySelectorAll("h1, h2, h3, .lead")].map((x) => { const t = document.createTreeWalker(x, NodeFilter.SHOW_TEXT), all = []; for (let n; (n = t.nextNode());) if (n.data.trim()) all.push(n.data.trim()); return [x.tagName, x.textContent.trim(), all, x.querySelectorAll("a, code").length]; }));
+  for (const [tag, text, all, inside] of parts) assert.ok(all.length <= 1 + inside * 2, `${tag} is split into ${all.length}: ${text}`);
+  const { nodes } = await cdp.send("Accessibility.getFullAXTree"), said = nodes.filter((n) => !n.ignored && n.role?.value === "StaticText").map((n) => n.name.value.trim());
+  const names = nodes.filter((n) => !n.ignored && n.role?.value === "heading").map((n) => n.name.value.trim());
+  for (const [tag, text, all] of parts.filter(([, text]) => text)) {
+    if (tag !== "P" && !names.some((n) => n === text || n.replace(/^\d /, "") === text)) assert.fail(`heading name is not "${text}": ${names.filter((n) => n[0] === text[0]).join(" | ")}`);
+    if (tag === "P") for (const x of all) assert.ok(said.includes(x), `not read as one piece: ${x}`);
+  }
+});
 for (const l of langs) test(`line breaks ${l.code}`, async (open) => {
   const p = await open(home(l.code), { locale: l.html }), bad = [];
   await p.evaluate(() => document.querySelectorAll(".more").forEach((x) => { x.open = true; }));
-  for (const width of [320, 390, 768, 1024, 1440]) {
+  for (const width of [320, 360, 390, 430, 768, 1024, 1440]) {
     await p.setViewportSize({ width, height: 900 });
     bad.push(...await p.evaluate((w) => {
       const out = [], range = document.createRange(), texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -171,6 +211,14 @@ for (const l of langs) test(`line breaks ${l.code}`, async (open) => {
         for (const m of n.data.matchAll(/[「『（“«](?=\S)/g)) if (broke(n, m.index, m.index + 1)) out.push(`${w}: line ends with ${n.data.slice(m.index, m.index + 8)}`);
         // A word is only cut at its own hyphen
         for (const m of n.data.matchAll(/[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Hangul}\d](?=[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Hangul}\d])/gu)) if (broke(n, m.index, m.index + 1)) out.push(`${w}: word cut at ${n.data.slice(Math.max(0, m.index - 8), m.index + 8)}`);
+      }
+      // Chinese headings and leads, and the column names in Japanese, are never cut inside a word
+      const words = new Intl.Segmenter(document.documentElement.lang, { granularity: "word" });
+      for (const el of document.querySelectorAll(":lang(zh) :is(h1, h2, h3, .lead), :lang(ja) .versus__who")) {
+        const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n; (n = text.nextNode());) for (const m of n.data.matchAll(/\d\s\p{Script=Han}/gu)) if (broke(n, m.index, m.index + 2)) out.push(`${w}: number without its unit: ${m.input.slice(m.index - 4, m.index + 4)}`);
+        text.currentNode = el;
+        for (let n; (n = text.nextNode());) for (const s of words.segment(n.data)) for (let i = 1; i < s.segment.length; i++) if (broke(n, s.index + i - 1, s.index + i)) out.push(`${w}: word cut: ${s.segment}`);
       }
       // One leftover character on the last line of a title or a button
       for (const el of document.querySelectorAll("h1, h2, h3, button, a.xxd-btn")) {

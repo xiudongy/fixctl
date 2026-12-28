@@ -11,8 +11,8 @@
     "how": "Cómo funciona",
     "record": "Evidencia",
     "setup": "Configuración",
-    "hint": "Esta página también está disponible en inglés.",
-    "hintGo": "Leer en inglés",
+    "hint": "Esta página también está disponible en español.",
+    "hintGo": "Leer en español",
     "hintClose": "Cerrar",
     "faq": "Preguntas"
   },
@@ -94,7 +94,7 @@
     },
     "refused": {
       "publish": "Rechazado. fixctl deduce lo que falta a partir de Git y los archivos de evidencia. No hay opción para saltarse un paso.",
-      "probe": "Rechazado. La comprobación se congeló cuando detectó el bug, así que nadie puede suavizarla después. Restauramos la original.",
+      "probe": "Rechazado. La comprobación está congelada y no se puede cambiar sin que se note. Una nueva implica empezar de cero: la prueba y la aprobación anteriores ya no cuentan, y hace falta una nueva revisión. Restauramos la original.",
       "dirty": "Rechazado. Un cambio sin commit no pertenece a ningún commit, así que ninguna evidencia puede cubrirlo. Lo quitamos."
     },
     "lead": "Pásalo por fixctl por tu cuenta, o intenta saltarte un paso."

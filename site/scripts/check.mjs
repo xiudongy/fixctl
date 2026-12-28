@@ -19,6 +19,13 @@ const HAN = /\p{Script=Han}/u;
 const SCRIPT = { zh: HAN, "zh-hant": HAN, ja: /[\p{Script=Hiragana}\p{Script=Katakana}]/u, ko: /\p{Script=Hangul}/u, ru: /\p{Script=Cyrillic}/u };
 // Characters that only exist in Simplified Chinese
 const SIMPLIFIED = /[们这对时说会过还发验证审码写个试软检错误开关应该谁门]/u;
+// The language hint offers the page in the reader's own language, so it names that language and not English
+const OWN = { zh: /简体中文/, "zh-hant": /繁體中文/, ja: /日本語/, ko: /한국어/, de: /Deutsch/, fr: /français/, es: /español/, pt: /português/, ru: /русском/ };
+const ENGLISH = /engl|angl|ingl|англ|英[文語语]|영어/i;
+// Chinese headings and leads are only broken at punctuation and spaces. A longer stretch than this would be cut inside a word on a small phone
+const wide = (s) => [...s].reduce((sum, c) => sum + (/[\u2e80-\uffff“”]/.test(c) ? 1 : 0.55), 0);
+const stretches = (s) => s.replace(/`/g, "").split(/(?<=[，。；：、？！」”）])|(?=[（「“])| /).map((x) => x.replace(/[，。；：、？！]$/, ""));
+const HEADING = /^(hero\.title|(proof|demo|how|compare|files|start|faq|end)\.title|(proof|how)\.steps\.\d\.(t|name)|start\.(install|project|reviewer|ask)|faq\.items\.\d\.q)$/, LEAD = /^(hero\.sub|(proof|demo|how|compare|files|faq)\.lead|start\.need|end\.text)$/;
 for (const { code } of LANGS.filter((l) => l.code !== "en" && (!only.length || only.includes(l.code)))) {
   if (!existsSync(join(root, `content/${code}.json`))) { bad(code, "no content file"); continue; }
   const words = new Map(flat(JSON.parse(read(`content/${code}.json`))));
@@ -33,6 +40,8 @@ for (const { code } of LANGS.filter((l) => l.code !== "en" && (!only.length || o
     if (!["zh", "zh-hant", "ja"].includes(code) && HAN.test(s)) bad(code, `${k} contains Chinese characters`);
     if (code === "zh-hant" && SIMPLIFIED.test(s)) bad(code, `${k} has simplified characters: ${s.match(SIMPLIFIED).join("")}`);
     if (code === "fr" && /[^\u00a0\u202f][;?!»]|«[^\u00a0\u202f]|[^\u00a0\u202f\d]:(?!\/)/.test(s.replace(/`[^`]*`/g, ""))) bad(code, `${k} needs a no-break space before : ; ? ! or inside « »`);
+    if (/^nav\.hint(Go)?$/.test(k) && (!OWN[code].test(s) || ENGLISH.test(s))) bad(code, `${k} must name its own language, not English: ${s}`);
+    if (code.startsWith("zh")) for (const x of stretches(s)) if (wide(x) > (HEADING.test(k) ? 10.5 : LEAD.test(k) ? 14.5 : Infinity)) bad(code, `${k} needs a comma or a space in “${x}”`);
     if (code !== "ru" && /[—]/.test(s)) bad(code, `${k} has an em dash`);
   }
 }

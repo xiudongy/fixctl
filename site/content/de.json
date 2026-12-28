@@ -11,8 +11,8 @@
     "how": "So funktioniert es",
     "record": "Nachweis",
     "setup": "Einrichtung",
-    "hint": "Diese Seite gibt es auch auf Englisch.",
-    "hintGo": "Auf Englisch lesen",
+    "hint": "Diese Seite gibt es auch auf Deutsch.",
+    "hintGo": "Auf Deutsch lesen",
     "hintClose": "Schließen",
     "faq": "Fragen"
   },
@@ -84,7 +84,7 @@
       "wrong": "„Behoben. Alle Tests laufen durch.“ Dein Agent hat eine Zeile geändert und einen Test für Bestellung 101 ergänzt. Würdest du das mergen?",
       "wrong-measured": "Das Prüfskript, das auf dem alten Code fehlgeschlagen ist, läuft jetzt durch, genau wie die Projekttests. Bestellung 101 ist wieder da. Aber außer dem Autor hat sich noch niemand diesen Commit angesehen.",
       "wrong-reviewed": "Der Reviewer hat genau 100 Bestellungen getestet und eine dritte Datei ohne Inhalt bekommen. Danach hatte kein Test gefragt. Dieser Commit lässt sich nicht veröffentlichen.",
-      "right": "Ein neuer Commit rundet richtig auf. Der Nachweis für den Bug bleibt bestehen. Die Messung und die Bewertung gehören zum alten Commit, also zählt beides hier nicht.",
+      "right": "Ein neuer Commit rundet richtig auf. Der Nachweis für den Bug bleibt bestehen. Die Messung und das Urteil gehören zum alten Commit, also zählt beides hier nicht.",
       "right-measured": "Erneut gemessen, diesmal auf dem neuen Commit. Er hat bestanden und ist bereit fürs Review.",
       "right-reviewed": "Freigegeben, nur für diesen Commit. fixctl darf einen Draft-Pull-Request öffnen, sobald du zustimmst. Was, wenn du vorher noch einen harmlosen Kommentar ergänzt?",
       "preview": "Diesen Text würde fixctl in den Draft-Pull-Request schreiben. Er nennt beide Commits und den Hash des Nachweises. Das Mergen bleibt bei dir.",
@@ -94,7 +94,7 @@
     },
     "refused": {
       "publish": "Abgelehnt. fixctl ermittelt aus Git und den Nachweisdateien, was noch fehlt. Es gibt keine Option, einen Schritt zu überspringen.",
-      "probe": "Abgelehnt. Das Prüfskript wurde eingefroren, als es den Bug gefunden hat, damit es niemand nachträglich entschärfen kann. Wir haben das Original wiederhergestellt.",
+      "probe": "Abgelehnt. Das Prüfskript ist eingefroren und lässt sich nicht unbemerkt ändern. Ein neues heißt, von vorn anzufangen: Alter Nachweis und alte Freigabe zählen nicht mehr, und ein neues Review ist nötig. Wir haben das Original wiederhergestellt.",
       "dirty": "Abgelehnt. Eine nicht committete Änderung gehört zu keinem Commit, daher kann kein Nachweis sie abdecken. Wir haben die Änderung wieder entfernt."
     },
     "lead": "Geh das selbst mit fixctl durch oder versuche, einen Schritt zu überspringen."
@@ -142,7 +142,7 @@
       {
         "who": "Ein Reviewer prüft es",
         "name": "Review",
-        "text": "Akzeptiert eine Bewertung nur für diesen Commit und diesen Nachweis."
+        "text": "Akzeptiert ein Urteil nur für diesen Commit und diesen Nachweis."
       },
       {
         "who": "Du sagst Ja",
@@ -272,7 +272,7 @@
     "projectText": "Fügt eine Konfigurationsdatei sowie den Skill und die Hooks für deinen Agenten hinzu.",
     "agent": "Dein Agent",
     "reviewer": "Reviewer wählen",
-    "reviewerText": "Ein Programm, das eine Anfrage liest und eine Bewertung als JSON zurückgibt. Ein separater Reviewer-Agent kann das ebenfalls.",
+    "reviewerText": "Ein Programm, das eine Anfrage liest und ein Urteil als JSON zurückgibt. Ein separater Reviewer-Agent kann das ebenfalls.",
     "reviewerLink": "Beide Wege",
     "ask": "Ein Issue übergeben",
     "askText": "Gib das in deinem Agenten ein. Er führt fixctl aus und fragt vor dem Veröffentlichen.",

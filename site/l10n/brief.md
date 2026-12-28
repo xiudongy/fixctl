@@ -17,6 +17,10 @@ A command-line tool for bug fixes written by AI agents. A script, the probe, sho
 - "Outdated" (`record.outdated`): the evidence is real but belongs to an earlier commit. It is not "wrong" or "expired after some time".
 - The proof that the bug exists stays valid after a new commit. Only the evidence about the fix is outdated.
 - `how`, `compare`, `files`, `rule`, `start`, `faq` are facts. Be exact and don't make them stronger: draft pull request, independent reviewer, "never merges", "isn’t a sandbox".
+- `nav.hint` and `nav.hintGo` are shown to a visitor whose browser is set to your language while they read another one. The link leads to the page in your language. Name your own language, never English: German says “auf Deutsch”, not “auf Englisch”.
+- The frozen probe can’t be changed quietly. It can be replaced by starting over, and then the old proof and approval no longer count. Never write that nobody can change it.
+- `how.notes.0`: the proof of the bug stays valid when the fix changes. Don’t add “no matter how” or “always”.
+- In Chinese, the headings and leads (`title`, `hero.sub`, `lead`, `end.text`, `start.need`) are only broken at punctuation and spaces. Use a comma or other words when a stretch is longer than 14 characters, or 10 in a title. Latin letters count half.
 - Buttons (`demo.do`, `demo.cheat`, `hero.install`) say what the next click does. At most about 30 characters, or 14 in Chinese, Japanese and Korean.
 - `how.steps`, `how.notes` and `compare` sit in narrow cells. Stay as short as the English.
 - `meta.title` at most 60 characters and starts with "fixctl · ". `meta.description` at most 160 characters, or 90 in Chinese, Japanese and Korean.
