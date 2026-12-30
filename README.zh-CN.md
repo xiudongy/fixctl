@@ -11,15 +11,17 @@ Agent 定位并修复问题。fixctl 检查原问题能否复现、同一份验�
 ```sh
 uv tool install .
 cd /path/to/project
-fixctl init --check
-fixctl init --runtime codex
+fixctl doctor
+fixctl setup --runtime codex
 ```
 
 项目集成支持 `codex`、`claude`、`antigravity`，只用 CLI 可省略 `--runtime`。先设置[独立审查渠道](docs/TECH-DESIGN.md#independent-review)。在 Agent 中调用 `$fixctl 468` 或 `/fixctl 468`。
 
 | 命令 | 行为 |
 | --- | --- |
-| `fixctl init` | 初始化配置，忽略本地工单数据 |
+| `fixctl setup` | 补齐项目配置，忽略本地工单数据。用 `--runtime NAME` 安装项目集成 |
+| `fixctl update` | 升级由工具管理器安装的 CLI，同步当前项目已安装的集成 |
+| `fixctl doctor` | 只读检查项目、测试入口、review 渠道、已安装文件和 Hook |
 | `fixctl start 468` | 固定 Issue 与基准提交，创建或恢复隔离的 worktree |
 | `fixctl next 468` | 只读返回下一步和工单路径 |
 | `fixctl verify 468` | 执行复现脚本与项目测试。指定 `--review` 可调用预先配置的独立 reviewer |
@@ -27,9 +29,15 @@ fixctl init --runtime codex
 
 从原 checkout 操作控制器。在返回的 worktree 内修代码。参数可用数字、`GH-468` 或完整 GitHub URL。Shell 中的 `'#468'` 要加引号。离线演练用 `fixctl start 468 --offline --title "合计错误"`，此模式只记录本地结果。
 
+## 项目维护
+
+`init` 保留为 `setup` 的兼容别名。重复执行会保留已有配置和本地修改。查看返回的诊断结果后，按团队需要提交共享配置。
+
+先用 `fixctl update --dry-run` 预览当前 CLI 会同步哪些文件。通过 uv tool 或 pipx 安装时，`fixctl update` 会调用原工具升级，再用新版 CLI 同步当前项目。使用 `uv tool install .` 时，先更新安装源所在的 checkout。editable 安装或无法识别安装来源时，需手动更新 CLI。其他项目分别执行 `fixctl update --sync-only`。列在 `customized` 中的文件会保留，模板变化需手动合并。
+
 ## 接入与原生回归测试
 
-`init --check` 只读检查 Git、常见项目目录、测试入口和 review 配置。建议命令需要先核对。确认项目可信后，可选用 `init --check-setup` 在本地 HEAD 的临时 checkout 运行配置的 setup。它会执行项目代码，不能替代工单验证。
+`doctor` 只读检查 Git、常见项目目录、测试入口和 review 配置。建议命令需要先核对。确认项目可信后，可选用 `doctor --run-setup` 在本地 HEAD 的临时 checkout 运行配置的 setup。它会执行项目代码，不能替代工单验证。
 
 新增一条独立的 pytest 或 Node `node:test` 单元测试时，可省去 `ac.json` 和 `run.sh`。在 `.fixctl/468/artifacts/repro/` 下放置这两个文件。
 

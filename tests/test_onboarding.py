@@ -26,10 +26,10 @@ def test_read_only_preflight(tmp_path, capsys):
     package.mkdir(parents=True)
     (package / "pnpm-lock.yaml").touch()
     write(package / "package.json", dict(scripts={"test": "touch forbidden"}))
-    args = ["--repo", str(tmp_path), "init", "--check", "--runtime", "claude"]
+    args = ["--repo", str(tmp_path), "doctor", "--runtime", "claude"]
     assert main(args) == 0
     first = json.loads(capsys.readouterr().out)
-    assert first["head"] is None and "RUN_INIT" in first["warnings"]
+    assert first["head"] is None and "RUN_SETUP" in first["warnings"]
     assert [p["path"] for p in first["packages"]] == [".", "packages/front"]
     assert first["packages"][1]["suggestions"][0]["command"] == "pnpm test"
     assert "forbidden" not in str(first)
@@ -197,7 +197,7 @@ while ! test -f "$FIXCTL_TICKET_DIR/ready"; do sleep .05; done
 def test_opt_in_setup(tmp_path, capsys, setup):
     t = fixture(tmp_path, f'[project]\nworktree_setup_cmd="{setup}"\n')
     capsys.readouterr()
-    cli(t, "init", "--check-setup", ok=setup.startswith("test"))
+    cli(t, "doctor", "--run-setup", ok=setup.startswith("test"))
     if setup.startswith("test"):
         status = json.loads(capsys.readouterr().out)
         assert status["clean_checkout"]["setup"] == "passed"
@@ -216,6 +216,6 @@ def test_review_channel_preflight(tmp_path):
     cli(t, "verify")
     now = observe(t)
     assert not now["review_ready"] and now["blocker"]["code"] == "NO_REVIEWER"
-    cli(t, "init", "--runtime", "claude")
+    cli(t, "setup", "--runtime", "claude")
     assert observe(t)["review_ready"]
     cli(t, "publish", ok=False)

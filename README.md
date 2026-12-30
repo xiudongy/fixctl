@@ -11,15 +11,17 @@ Use Python 3.12+, Git and Bash on macOS or Linux. GitHub delivery also needs an 
 ```sh
 uv tool install .
 cd /path/to/project
-fixctl init --check
-fixctl init --runtime codex
+fixctl doctor
+fixctl setup --runtime codex
 ```
 
 Choose `codex`, `claude` or `antigravity` for project integration. Omit the runtime to use the CLI alone. Configure the [review channel](docs/TECH-DESIGN.md#independent-review) before opening a ticket. In a trusted project, invoke `/fixctl 468` or `$fixctl 468` through the installed skill.
 
 | Command | Result |
 | --- | --- |
-| `fixctl init` | Create minimal configuration and ignore local artifacts. |
+| `fixctl setup` | Create missing configuration and ignore local artifacts. Add `--runtime NAME` for project integration. |
+| `fixctl update` | Upgrade a managed CLI and sync installed integrations in this checkout. |
+| `fixctl doctor` | Inspect the project, test commands, review channel, installed files and hooks. |
 | `fixctl start 468` | Pin the GitHub issue and base, then create or resume an isolated worktree. |
 | `fixctl next 468` | Read the current task and evidence paths as JSON. |
 | `fixctl verify 468` | Measure the frozen probe, project tests and their inputs. Add `--review` to invoke a configured independent reviewer. |
@@ -27,9 +29,15 @@ Choose `codex`, `claude` or `antigravity` for project integration. Omit the runt
 
 Run these commands in the original checkout. Use a number, `GH-468` or the matching GitHub URL. Quote `'#468'` in a shell. For a local exercise use `fixctl start 468 --offline --title "Wrong total"`. Offline publication records a local result and never pushes.
 
+## Maintaining a project
+
+`init` remains an alias for `setup`. Repeating setup keeps existing configuration and local edits. Review the returned diagnostics and commit the project files your team shares.
+
+Run `fixctl update --dry-run` to preview the sync using the current CLI. For uv tool and pipx installations, `fixctl update` uses the original manager, then runs the new CLI to sync this checkout. If you installed with `uv tool install .`, update the source checkout first. For editable or unknown installations, update the CLI manually. Use `fixctl update --sync-only` in each additional project. Review files listed under `customized` and merge template changes manually.
+
 ## First verification
 
-`init --check` inspects Git, package directories, test suggestions and review configuration without executing project code or installing anything. After inspecting the project, `init --check-setup` explicitly runs trusted setup in a disposable checkout of local HEAD.
+`doctor` inspects Git, package directories, test suggestions and review configuration without executing project code or installing anything. After inspecting the project, `doctor --run-setup` explicitly runs trusted setup in a disposable checkout of local HEAD.
 
 For one new pytest or Node `node:test` regression, supply [native.json and a test file](docs/TECH-DESIGN.md#native-regression-tests) instead of a shell probe. Verify the expected failing assertion on base, then commit the exact test with the fix and verify again. Project tests remain mandatory.
 

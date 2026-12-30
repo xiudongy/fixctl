@@ -8,24 +8,30 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
+from fixctl import __version__
 from fixctl.errors import Blocked
+from fixctl.integrations import RUNTIMES, add_hooks, detected, integration
 from fixctl.proof import execute
 from fixctl.store import Record, git, origin, read, require, reviewer_command, settings, use_seals
 
-RUNTIMES = {
-    "claude": (".claude", "commands", "settings.json"),
-    "codex": (".codex", "prompts", "hooks.json"),
-    "antigravity": (".agents", "workflows", "hooks.json"),
-}
-
 
 def runtime_files(root: Path) -> list[str]:
-    installed = []
-    for name, (folder, _, conf) in RUNTIMES.items():
-        directory = root / folder
-        if (directory / "skills/fixctl/SKILL.md").is_file() and (directory / conf).is_file():
-            installed.append(name)
-    return installed
+    ready = []
+    for name in detected(root):
+        folder, _, config = RUNTIMES[name]
+        base = root / folder
+        try:
+            skill = base / "skills/fixctl/SKILL.md"
+            if (
+                skill.is_file()
+                and skill.resolve() == skill
+                and base.resolve() == base
+                and not add_hooks(read(base / config), name == "antigravity")
+            ):
+                ready.append(name)
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+    return ready
 
 
 def detect(path: Path) -> Record:
@@ -41,6 +47,7 @@ def detect(path: Path) -> Record:
         suggestions.append(dict(runner="pytest", command="python3 -m pytest", executable="python3"))
     if regular("package.json"):
         pkg = read(path / "package.json")
+        require(isinstance(pkg.get("scripts", {}), dict), "Invalid scripts in package.json")
         manager = next(
             (
                 m
@@ -103,8 +110,20 @@ def inspect_repo(root: Path, runtime: str | None) -> Record:
             warnings.append("CHECK_PACKAGE_PATH")
     packages = []
     for path in sorted(paths):
-        info = detect(path)
         rel = str(path.relative_to(root))
+        try:
+            info = detect(path)
+        except (OSError, ValueError):
+            warnings.append("CHECK_PACKAGE_MANIFEST")
+            packages.append(
+                dict(
+                    path=rel,
+                    configured=rel in configured_paths,
+                    suggestions=[],
+                    next_action="Inspect package.json.",
+                )
+            )
+            continue
         if rel == "." or info["suggestions"] or rel in configured_paths:
             packages.append(dict(path=rel, configured=rel in configured_paths, **info))
     installed = runtime_files(root)
@@ -113,24 +132,50 @@ def inspect_repo(root: Path, runtime: str | None) -> Record:
     if not commit:
         warnings.append("NO_COMMIT")
     if not configured:
-        warnings.append("RUN_INIT")
+        warnings.append("RUN_SETUP")
     if not configured_paths:
         warnings.append("SUPPLY_TEST_COMMAND_OR_TESTS_SH")
     if branch and branch != project.get("default_branch", "main"):
         warnings.append("CHECK_DEFAULT_BRANCH")
     if not repo or not shutil.which("gh"):
         warnings.append("GITHUB_UNAVAILABLE_USE_OFFLINE")
-    if runtime and runtime not in installed:
+    integrations = {}
+    for name in detected(root):
+        try:
+            details = integration(root, name)
+        except (OSError, ValueError, AttributeError, TypeError) as exc:
+            warnings.append("INVALID_RUNTIME")
+            integrations[name] = dict(
+                error=str(exc), next_action=f"Inspect {RUNTIMES[name][0]} settings and paths."
+            )
+            continue
+        integrations[name] = details
+        if details["needs_sync"]:
+            warnings.append("SYNC_RUNTIME")
+            details["next_action"] = "fixctl update --sync-only"
+        if details["customized"]:
+            warnings.append("REVIEW_CUSTOMIZATIONS")
+    if runtime and runtime not in integrations:
         warnings.append("INSTALL_RUNTIME")
+        integrations[runtime] = dict(next_action=f"fixctl setup --runtime {runtime}")
+    review: Record = dict(require_seals=sealed, external_configured=reviewer)
     if sealed or not reviewer:
-        warnings.append(
-            "VERIFY_NAMED_HOST_EVENTS"
-            if installed
-            else "CONFIGURE_NAMED_HOST"
-            if sealed
-            else "CONFIGURE_INDEPENDENT_REVIEW"
-        )
+        if installed:
+            warnings.append("VERIFY_NAMED_HOST_EVENTS")
+            review["next_action"] = "Confirm the host sends named agent and completion events."
+        elif sealed:
+            warnings.append("CONFIGURE_NAMED_HOST")
+            review["next_action"] = "Run fixctl setup --runtime NAME and verify named host events."
+        else:
+            warnings.append("CONFIGURE_INDEPENDENT_REVIEW")
+            review["next_action"] = (
+                "Configure a trusted local git fixctl.reviewer command or install a named host with fixctl setup --runtime NAME."
+            )
     return dict(
+        cli_version=__version__,
+        config_version=cfg.get("version"),
+        tools={tool: bool(shutil.which(tool)) for tool in ("git", "gh", "bash")},
+        integrations=integrations,
         configured=configured,
         head=commit,
         github_repo=repo,
@@ -139,7 +184,7 @@ def inspect_repo(root: Path, runtime: str | None) -> Record:
         packages=packages,
         setup_configured=bool(project.get("worktree_setup_cmd")),
         runtime_files=installed,
-        review=dict(require_seals=sealed, external_configured=reviewer),
+        review=review,
         unverified=[
             "clean_checkout",
             "dependencies",
@@ -148,7 +193,7 @@ def inspect_repo(root: Path, runtime: str | None) -> Record:
             "reviewer",
             "github_access",
         ],
-        warnings=warnings,
+        warnings=list(dict.fromkeys(warnings)),
     )
 
 
@@ -175,7 +220,7 @@ def check_setup(root: Path, status: Record) -> None:
                     raise Blocked(
                         "SETUP_FAILED",
                         "Clean checkout setup failed",
-                        "Check project.worktree_setup_cmd and retry init --check-setup.",
+                        "Check project.worktree_setup_cmd and retry fixctl doctor --run-setup.",
                     )
             require(
                 git(checkout, "status", "--porcelain=v2", "--branch").splitlines()

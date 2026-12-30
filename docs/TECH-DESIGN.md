@@ -13,11 +13,19 @@ A ticket has `issue.json`, `evidence.json`, `review.json` and `artifacts/`. The 
 
 The final condition takes precedence over another publication. A dirty worktree, changed frozen probe or damaged controller file stops the command with a diagnostic. `done` records a historical delivery. It makes no claim about subsequent PR state or CI.
 
+## Project maintenance
+
+`setup [--runtime NAME]` creates a missing version 2 config and appends the local artifact ignore rule once. The optional project installation writes the bundled Skill, roles, command and host hooks. `init` is a compatibility alias. Setup and update both return static diagnostics.
+
+`update` requires a configured checkout. It validates the config and installed integrations before invoking the owning uv tool or pipx installation. The tool directory must match the running interpreter. The upgraded interpreter performs the project sync. Source, editable and unrecognized installations return a manual CLI update instruction and sync using the current templates. No checkout is pulled automatically. `--sync-only` skips the manager. `--dry-run` skips both upgrade and writes, so the preview reflects the installed CLI.
+
+Each runtime stores a version and stock file digests in `skills/fixctl/.fixctl-install.json`. Sync restores missing files, replaces recognized stock templates and adds missing hook registrations. Existing custom files are listed for manual review. The top-level `integrations` plan describes changes from the previous state. `diagnostics.integrations` describes the resulting state. A successful upgrade can still require manual resolution if the new CLI cannot sync. Run `doctor` and retry with `update --sync-only` after correcting the reported problem.
+
 ## Preflight and recovery
 
-`init --check [--runtime NAME]` works before initialization. It reads Git metadata, the config if present, and common manifests in the root, configured packages and direct children of apps, packages and services. It checks whether suggested executables are on PATH. Suggestions, installed runtime files and reviewer configuration do not prove that dependencies, hooks, GitHub access or tests work. A successful inspection can report warnings. Inspect each command before configuring it. The default branch suggestion uses the local origin/HEAD ref when available.
+`doctor [--runtime NAME]` works before initialization. It reads Git metadata, the config if present, and common manifests in the root, configured packages and direct children of apps, packages and services. It checks whether suggested executables are on PATH. Suggestions, installed runtime files and reviewer configuration do not prove that dependencies, hooks, GitHub access or tests work. A successful inspection can report warnings. Inspect each command before configuring it. The default branch suggestion uses the local origin/HEAD ref when available.
 
-`init --check-setup` is a separate opt-in for trusted repositories. It creates a temporary detached checkout of local HEAD, executes the configured worktree setup if present, requires a clean checkout on the same commit, then removes it. Setup receives FIXCTL_SIDE=base, FIXCTL_REPO_ROOT and a unique FIXCTL_RUN_ID. This preliminary check has no ticket directory, creates no ticket evidence and does not run tests. External effects of setup are the operator's responsibility.
+`doctor --run-setup` is a separate opt-in for trusted repositories. It creates a temporary detached checkout of local HEAD, executes the configured worktree setup if present, requires a clean checkout on the same commit, then removes it. Setup receives FIXCTL_SIDE=base, FIXCTL_REPO_ROOT and a unique FIXCTL_RUN_ID. This preliminary check has no ticket directory, creates no ticket evidence and does not run tests. External effects of setup are the operator's responsibility.
 
 The CLI emits JSON on stdout. Controller failures emit a JSON diagnostic on stderr with code, message and next_action and exit 1. Argument errors and interrupts retain their own exit codes. Hook transports retain their native refusal format. Common recovery cases follow.
 

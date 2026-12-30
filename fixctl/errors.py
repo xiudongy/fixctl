@@ -23,7 +23,7 @@ def diagnostic(exc: Exception) -> dict[str, str]:
             next_action="Inspect fixctl next N --failed and check the environment.",
         )
     elif isinstance(exc, FileNotFoundError):
-        code, action = "NOT_FOUND", "Check the path and installed tools with fixctl init --check."
+        code, action = "NOT_FOUND", "Check the path and installed tools with fixctl doctor."
     elif isinstance(exc, OSError):
         code, action = "IO_ERROR", "Check the reported path or resource and retry."
     return dict(code=code, message=str(exc), next_action=action)

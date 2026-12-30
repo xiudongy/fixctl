@@ -1,4 +1,4 @@
-"""Install only the selected project runtime and accept named host events."""
+"""Accept named host events."""
 
 from __future__ import annotations
 
@@ -11,57 +11,9 @@ from pathlib import Path
 from fixctl.core.shell import WRITE_TOOLS, check_shell_command
 from fixctl.decision import check_author, observe, submit_review
 from fixctl.errors import Blocked, diagnostic
-from fixctl.preflight import RUNTIMES as RUNTIMES
+from fixctl.integrations import install as install
 from fixctl.proof import unchanged, valid
 from fixctl.store import Record, Ticket, read, require, settings, sha, write
-
-
-def install(root: Path, runtime: str) -> None:
-    folder, commands, config = RUNTIMES[runtime]
-    base = root / folder
-    require(base.resolve() == base, "Refusing linked runtime folder")
-    skill = Path(__file__).parent / "skill"
-    config_file = base / config
-    data = read(config_file) if config_file.exists() else {}
-    agy = runtime == "antigravity"
-    hooks = data.setdefault("fixctl" if agy else "hooks", {})
-    for event in ["PreToolUse", "Stop"] if agy else ["PreToolUse", "SubagentStop", "Stop"]:
-        entries = hooks.setdefault(event, [])
-        require(isinstance(entries, list), "Invalid runtime hook list")
-        hook = {"type": "command", "command": "fixctl hook"}
-        if any(h.get("command") == "fixctl hook" for e in entries for h in e.get("hooks", [e])):
-            continue
-        entry: Record = hook if agy and event == "Stop" else {"hooks": [hook]}
-        if event == "PreToolUse":
-            entry["matcher"] = (
-                "Bash|shell|exec|Write|Edit|MultiEdit|NotebookEdit|run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content"
-            )
-        entries.append(entry)
-    files = {base / "skills" / "fixctl" / p.relative_to(skill): p.read_text() for p in skill.rglob("*.md")}
-    files[base / commands / "fixctl.md"] = (
-        f"Read {folder}/skills/fixctl/SKILL.md and follow it for $ARGUMENTS.\n"
-    )
-    if runtime == "claude":
-        for role in (skill / "roles").glob("*.md"):
-            files[base / "agents" / f"fixctl-{role.name}"] = (
-                f"---\nname: fixctl-{role.stem}\ndescription: Independent fixctl {role.stem}\n---\n\n"
-                + role.read_text()
-            )
-    for file, body in files.items():
-        require(file.resolve() == file, "Refusing linked skill files")
-        file.parent.mkdir(exist_ok=True, parents=True)
-        file.write_text(body)
-    write(config_file, data)
-    # Only retire unmodified files installed by the five-command release.
-    legacy = {
-        base
-        / "skills/fixctl/roles/reproducer.md": "722c4693b61dfe8a354c8af4e5277fdb0ace6652139fc1861dc98372947003b5",
-        base
-        / "agents/fixctl-reproducer.md": "26cd64436a5c57767adb096499994e715fb830c76a4d3906321f3ff75854607f",
-    }
-    for path, expected in legacy.items():
-        if path.is_file() and path.resolve() == path and sha(path) == expected:
-            path.unlink()
 
 
 def stop(root: Path, actor: str, role: str) -> None:

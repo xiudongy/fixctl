@@ -1,4 +1,4 @@
-"""Five commands. Only publish can deliver a patch."""
+"""Project maintenance and ticket commands. Only publish can deliver a patch."""
 
 from __future__ import annotations
 
@@ -12,33 +12,47 @@ from pathlib import Path
 
 from fixctl.decision import external_review, observe, supplement
 from fixctl.errors import Blocked, diagnostic
+from fixctl.integrations import RUNTIMES, install, integration
 from fixctl.metrics import active, busy, failures, record, report
-from fixctl.preflight import RUNTIMES, check_setup, inspect_repo
+from fixctl.preflight import check_setup, inspect_repo
 from fixctl.proof import explain, verify
 from fixctl.publish import publish
-from fixctl.runtime import hook, install
+from fixctl.runtime import hook
 from fixctl.store import Record, Ticket, git, number, require, settings
+from fixctl.update import update
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fixctl")
     parser.add_argument("--repo", type=Path, default=Path.cwd())
-    commands = parser.add_subparsers(dest="action", required=True)
-    init = commands.add_parser("init", help="Configure this checkout and optionally install a project skill")
-    inspection = init.add_mutually_exclusive_group()
-    inspection.add_argument(
-        "--check", action="store_true", help="Inspect setup without writing files or running project commands"
+    commands = parser.add_subparsers(dest="action", required=True, metavar="COMMAND")
+    setup = commands.add_parser(
+        "setup", aliases=["init"], help="Configure this checkout and optionally install a project skill"
     )
-    inspection.add_argument(
-        "--check-setup",
-        action="store_true",
-        help="Execute trusted worktree setup on a detached local HEAD without opening a ticket",
+    setup.add_argument("--runtime", choices=RUNTIMES)
+    upgrade = commands.add_parser(
+        "update", help="Upgrade a managed CLI and sync installed project integrations"
     )
-    init.add_argument("--runtime", choices=RUNTIMES)
+    upgrade.add_argument("--sync-only", action="store_true", help="Skip upgrading the CLI")
+    upgrade.add_argument("--dry-run", action="store_true", help="Preview changes using the current CLI")
+    doctor = commands.add_parser("doctor", help="Inspect this checkout without executing project commands")
+    doctor.add_argument("--runtime", choices=RUNTIMES)
+    doctor.add_argument(
+        "--run-setup", action="store_true", help="Run trusted project setup in a detached checkout of HEAD"
+    )
     start = commands.add_parser("start", help="Pin an issue and open or resume its worktree")
     start.add_argument("--offline", action="store_true")
     start.add_argument("--title", default="")
     start.add_argument("--refresh", action="store_true", help="Archive previous proof and pin a new base")
+    view = commands.add_parser("next", help="Inspect current evidence without changing the ticket")
+    view.add_argument("--role", choices=("main", "investigator", "fixer", "reviewer"))
+    view.add_argument(
+        "--wait", type=int, default=0, metavar="SECONDS", help="Wait up to this long for the ticket lock"
+    )
+    view.add_argument("--explain", action="store_true", help="Show which checks verify would reuse or run")
+    view.add_argument("--failed", action="store_true", help="Locate failures in the current attempt")
+    view.add_argument("--perf", action="store_true", help="Show local timing, reviews and usage")
+    view.add_argument("--timeline", action="store_true", help="Include recorded events and job timings")
     check = commands.add_parser(
         "verify", help="Run the frozen probe, project checks and optional independent reviewer"
     )
@@ -55,15 +69,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include explicitly reviewed Before/After pairs in the draft",
     )
-    view = commands.add_parser("next", help="Inspect current evidence without changing the ticket")
-    view.add_argument("--role", choices=("main", "investigator", "fixer", "reviewer"))
-    view.add_argument(
-        "--wait", type=int, default=0, metavar="SECONDS", help="Wait up to this long for the ticket lock"
-    )
-    view.add_argument("--explain", action="store_true", help="Show which checks verify would reuse or run")
-    view.add_argument("--failed", action="store_true", help="Locate failures in the current attempt")
-    view.add_argument("--perf", action="store_true", help="Show local timing, reviews and usage")
-    view.add_argument("--timeline", action="store_true", help="Include recorded events and job timings")
     for cmd in (start, view, check, send):
         cmd.add_argument("issue", help="123, GH-123 or a GitHub issue URL")
     return parser
@@ -113,27 +118,31 @@ def dispatch(args: argparse.Namespace) -> Record:
     if not (root / ".git").exists():
         root = Path(git(root, "rev-parse", "--show-toplevel")).resolve()
     require(".fixctl" not in root.parts, "Run the controller from the main checkout")
-    if args.action == "init":
-        if args.check or args.check_setup:
-            status = inspect_repo(root, args.runtime)
-            if args.check_setup:
-                check_setup(root, status)
-            return status
+    if args.action == "doctor":
+        status = inspect_repo(root, args.runtime)
+        if args.run_setup:
+            check_setup(root, status)
+        return status
+    if args.action == "update":
+        return update(root, args.sync_only, args.dry_run)
+    if args.action in ("setup", "init"):
         config = root / ".fixctl.toml"
+        ignored = root / ".gitignore"
+        require(not ignored.is_symlink(), "Refusing linked .gitignore")
+        if args.runtime:
+            integration(root, args.runtime)
         if not config.exists():
             with config.open("x") as stream:
                 stream.write(
                     'version = 2\n# test_command = "pytest -q"\n\n[project]\ndefault_branch = "main"\n'
                 )
         settings(root)
-        ignored = root / ".gitignore"
-        require(not ignored.is_symlink(), "Refusing linked .gitignore")
         if not ignored.exists() or ".fixctl/" not in ignored.read_text().splitlines():
             with ignored.open("a") as stream:
                 stream.write("\n.fixctl/\n")
         if args.runtime:
             install(root, args.runtime)
-        return dict(config=str(config), runtime=args.runtime)
+        return dict(config=str(config), runtime=args.runtime, diagnostics=inspect_repo(root, args.runtime))
     t = Ticket(root, number(args.issue))
     if args.action != "start" and not (t.path.is_dir() and t.private.is_dir()):
         raise Blocked("NO_TICKET", "Run start first", f"fixctl start {t.id}")

@@ -119,9 +119,14 @@ def use_seals(cfg: Record) -> bool:
 
 def settings(root: Path) -> Record:
     file = root / ".fixctl.toml"
-    require(file.is_file() and not file.is_symlink(), "Run fixctl init first")
+    require(file.is_file() and not file.is_symlink(), "Run fixctl setup first")
     cfg = tomllib.loads(file.read_text())
-    require(cfg.get("version") in (1, 2), "Unsupported .fixctl.toml")
+    if cfg.get("version") not in (1, 2):
+        raise Blocked(
+            "UNSUPPORTED_CONFIG",
+            "Unsupported .fixctl.toml",
+            "Review the schema and migrate to version 2 before retrying.",
+        )
     verifier = cfg.get("verifier", {})
     for section in ("project", "governance", "verifier"):
         require(isinstance(cfg.get(section, {}), dict), f"Invalid {section} section")
