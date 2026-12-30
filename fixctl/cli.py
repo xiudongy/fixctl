@@ -12,14 +12,13 @@ from pathlib import Path
 
 from fixctl.decision import external_review, observe, supplement
 from fixctl.errors import Blocked, diagnostic
-from fixctl.integrations import RUNTIMES, plan_install
-from fixctl.metrics import active, busy, failures, record, report
+from fixctl.events import active, busy, failures, record
+from fixctl.integrations import RUNTIMES, detected, plan_install
 from fixctl.preflight import inspect_repo
-from fixctl.proof import explain, verify
+from fixctl.proof import verify
 from fixctl.publish import publish
 from fixctl.runtime import hook
 from fixctl.store import Record, Ticket, git, number, require, settings
-from fixctl.update import update
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,8 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="action", required=True, metavar="COMMAND")
     setup = commands.add_parser("setup", aliases=["init"], help="Set up project files and skills")
     setup.add_argument("--runtime", choices=RUNTIMES)
-    upgrade = commands.add_parser("update", help="Upgrade the CLI and sync project integrations")
-    upgrade.add_argument("--sync-only", action="store_true", help="Skip upgrading the CLI")
+    upgrade = commands.add_parser("update", help="Sync installed integrations in this project")
     upgrade.add_argument("--dry-run", action="store_true", help="Preview changes using the current CLI")
     doctor = commands.add_parser("doctor", help="Inspect this checkout without executing project commands")
     doctor.add_argument("--runtime", choices=RUNTIMES)
@@ -43,8 +41,6 @@ def build_parser() -> argparse.ArgumentParser:
     view.add_argument("--wait", type=int, default=0, metavar="SECONDS", help="Wait for the ticket lock")
     view.add_argument("--explain", action="store_true", help="Show which checks verify would reuse or run")
     view.add_argument("--failed", action="store_true", help="Locate failures in the current attempt")
-    view.add_argument("--perf", action="store_true", help="Show local timing, reviews and usage")
-    view.add_argument("--timeline", action="store_true", help="Include recorded events and job timings")
     check = commands.add_parser("verify", help="Run the frozen probe and project checks")
     mode = check.add_mutually_exclusive_group()
     mode.add_argument("--rerun", action="store_true")
@@ -59,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def view_ticket(t: Ticket, args: argparse.Namespace) -> Record:
-    now = observe(t)
+    now = observe(t, explain=args.explain)
     role = args.role
     if role:
         fields = ("ticket", "task", "directory", "worktree", "base", "head", "evidence")
@@ -67,7 +63,7 @@ def view_ticket(t: Ticket, args: argparse.Namespace) -> Record:
         view.update(role=role, issue="issue.json")
         if role == "reviewer":
             require(
-                not (args.failed or args.perf or args.timeline or args.explain),
+                not (args.failed or args.explain),
                 "Reviewer starts from requirements alone",
             )
             view["order"] = ["issue.json", "base..head", "evidence.json"]
@@ -85,13 +81,11 @@ def view_ticket(t: Ticket, args: argparse.Namespace) -> Record:
             view["findings_file"] = "review.json"
         if "needs_evidence" in now:
             view["request_file"] = "review.json"
+        if args.explain:
+            view["verification"] = now["verification"]
         now = view
-    if args.explain:
-        now["verification"] = explain(t, now["head"])
     if args.failed:
         now["failures"] = failures(t, now["head"])
-    if args.perf or args.timeline:
-        now["perf"] = report(t, args.timeline)
     return now
 
 
@@ -111,6 +105,18 @@ def setup_project(root: Path, runtime: str | None) -> Record:
     return dict(config=str(config), runtime=runtime, diagnostics=inspect_repo(root, runtime))
 
 
+def update_project(root: Path, dry_run: bool) -> Record:
+    settings(root)
+    # Validate every destination before applying any plan.
+    plans = {name: plan_install(root, name) for name in detected(root)}
+    changes = {name: plan.report for name, plan in plans.items()}
+    if not dry_run:
+        for plan in plans.values():
+            plan.apply()
+    diagnostics = inspect_repo(root, integrations=changes if dry_run else None)
+    return dict(dry_run=dry_run, integrations=changes, diagnostics=diagnostics)
+
+
 def dispatch(args: argparse.Namespace) -> Record:
     root = args.repo.resolve()
     if not (root / ".git").exists():
@@ -119,7 +125,7 @@ def dispatch(args: argparse.Namespace) -> Record:
     if args.action == "doctor":
         return inspect_repo(root, args.runtime, run_setup=args.run_setup)
     if args.action == "update":
-        return update(root, args.sync_only, args.dry_run)
+        return update_project(root, args.dry_run)
     if args.action in ("setup", "init"):
         return setup_project(root, args.runtime)
     t = Ticket(root, number(args.issue))

@@ -17,13 +17,13 @@ The final condition takes precedence over another publication. A dirty worktree,
 
 `setup [--runtime NAME]` creates a missing version 2 config and appends the local artifact ignore rule once. The optional project installation writes the bundled Skill, roles, command and host hooks. `init` is a compatibility alias. Setup and update both return static diagnostics.
 
-`update` requires a configured checkout. It validates the config and installed integrations before invoking the owning uv tool or pipx installation. The tool directory must match the running interpreter. The upgraded interpreter performs the project sync. Source, editable and unrecognized installations return a manual CLI update instruction and sync using the current templates. No checkout is pulled automatically. `--sync-only` skips the manager. `--dry-run` skips both upgrade and writes, so the preview reflects the installed CLI.
+`update` validates the project config and all installed integrations before writing. `update --dry-run` previews changes using the same local templates without modifying any files. Upgrade the CLI separately through the original installation method.
 
-Each runtime stores a version and stock file digests in `skills/fixctl/.fixctl-install.json`. Sync restores missing files, replaces recognized stock templates and adds missing hook registrations. Existing custom files are listed for manual review. The top-level `integrations` plan describes changes from the previous state. `diagnostics.integrations` describes the resulting state. A successful upgrade can still require manual resolution if the new CLI cannot sync. Run `doctor` and retry with `update --sync-only` after correcting the reported problem.
+Each runtime stores a version and managed file digests in `skills/fixctl/.fixctl-install.json`. Sync restores missing files, updates files matching their previous digest and adds missing hook registrations. Divergent files without a matching digest are listed under `customized` for manual review. Sync leaves obsolete files alone. The top-level `integrations` plan describes the proposed changes. `diagnostics.integrations` describes the state at the end of the command.
 
 ## Preflight and recovery
 
-`doctor [--runtime NAME]` works before initialization. It reads Git metadata, the config if present, and common manifests in the root, configured packages and direct children of apps, packages and services. It checks whether suggested executables are on PATH. Suggestions, installed runtime files and reviewer configuration do not prove that dependencies, hooks, GitHub access or tests work. A successful inspection can report warnings. Inspect each command before configuring it. The default branch suggestion uses the local origin/HEAD ref when available.
+`doctor [--runtime NAME]` works before setup. It reads Git metadata, configured test directories and review settings. It checks installed Skills, reviewer roles and Hook registrations. For Claude, both the reviewer role and agent profile must be present. Runtime files alone cannot prove that the host emits the required events. Choose test commands from the project's documentation and CI. The default branch check uses the local origin/HEAD ref when available.
 
 `doctor --run-setup` is a separate opt-in for trusted repositories. It creates a temporary detached checkout of local HEAD, executes the configured worktree setup if present, requires a clean checkout on the same commit, then removes it. Setup receives FIXCTL_SIDE=base, FIXCTL_REPO_ROOT and a unique FIXCTL_RUN_ID. This preliminary check has no ticket directory, creates no ticket evidence and does not run tests. External effects of setup are the operator's responsibility.
 
@@ -183,11 +183,16 @@ An outstanding question follows its commit across both `verify --rerun` and `sta
 
 ## Local views and measurements
 
-`next 468 --role main|investigator|fixer|reviewer` provides paths for one role. The reviewer starts with requirements alone. During evidence review use plain `next 468` to obtain the current digest and comparison pairs. `next 468 --failed` locates failed jobs in the latest recorded verification for the current ticket run and HEAD. The view omits log contents. Use the original logs and CLI error to diagnose a failure.
+`next 468 --role main|investigator|fixer|reviewer` provides paths for one role. The reviewer starts with requirements alone. During evidence review use plain `next 468` to obtain the current digest and comparison pairs. `next 468 --failed` locates failed jobs in the latest recorded verification for the current ticket run and HEAD. Input failures report a phase and error code even when no job started. The view omits log contents. Use the original logs and CLI error to diagnose a failure.
 
-`next 468 --perf` includes a `perf` object with elapsed seconds from initial start through first successful publication (including pauses), counts of requests, verdicts and other events, and optional usage. Offline publication counts as a local delivery. `--timeline` includes events in recorded order. Verification seconds measure wall time within collection. Concurrent job durations overlap. Keep review waits and retries separate when interpreting results. The best-effort event log lives under the private Git ticket directory. Historical tickets can lack timestamps. No metrics authorize delivery.
+Run the offline report from a fixctl source checkout with Python 3.12+. Pass the original project root and ticket number. The script reads the private Git ticket directory's `events.jsonl` and optional usage export. It works even when the ticket worktree is dirty or gone. It neither invokes verification nor grants delivery credit.
 
-The perf summary adds milestone timestamps and elapsed seconds to first observed RED, GREEN, formal review activity and approval. It includes started jobs, reused jobs on successful attempts and error counts. New timeline entries include version, run, verification plan, job timings, phase durations and failure code. queue_seconds measures local worker dispatch delay only. Any external queue hidden inside a project command is part of its execution time. Old events may lack these fields. Times for overlapping jobs must not be summed as wall time.
+```sh
+python3 -m tools.ticket_report --repo /path/to/project 468
+python3 -m tools.ticket_report --repo /path/to/project 468 --timeline
+```
+
+The JSON report includes event counts, verification errors and total verification wall time, first RED, GREEN, review and approval timestamps, and time from start to first publication including pauses. Offline publication counts as local delivery. RED and GREEN are recorded when evidence is pinned, so a subsequent failure cannot hide a completed stage. The event log is best effort. Older logs may lack timestamps. The optional timeline includes raw events in recorded order. New records retain failed job details for recovery and omit per-phase timings and full plans.
 
 A host can append one JSON object per request to `.fixctl/468/usage.jsonl`. Use a unique request ID and input inclusive of cached tokens. Cached input and cost in millionths of a US dollar are optional.
 
@@ -195,7 +200,7 @@ A host can append one JSON object per request to `.fixctl/468/usage.jsonl`. Use 
 {"ticket":"468","id":"req-1","input":2300,"cached":1800,"output":180,"cost_microusd":4200}
 ```
 
-Usage covers the exported requests only, including revisions if exported. Duplicate IDs count once. Check skipped rows for malformed, conflicting or foreign records. Missing cache or spend data stays unknown. For paired trials, save the `perf` object at first delivery on both sides and use `tests/compare_delivery.py` with one JSONL record per matched ticket containing `base` and `candidate`. Keep the host, model, effort and cache conditions comparable. Separately track missed defects, unsupported blocks and QA returns over equal observation windows.
+Usage covers the exported requests only, including revisions if exported. Duplicate IDs count once. Check skipped rows for malformed, conflicting or foreign records. Missing cache or spend data stays unknown. For paired trials, save the report JSON at first delivery on both sides and use `tests/compare_delivery.py` with one JSONL record per matched ticket containing `base` and `candidate`. Keep the host, model, effort and cache conditions comparable. Separately track missed defects, unsupported blocks and QA returns over equal observation windows.
 
 ## UI comparisons
 

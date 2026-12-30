@@ -1,12 +1,11 @@
 """Maintenance must preserve project-owned configuration and local edits."""
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
-from fixctl import __version__, update
+from fixctl import __version__
 from fixctl.cli import main
 from fixctl.integrations import MANIFEST, templates
 from fixctl.store import git, read, sha, write
@@ -32,8 +31,7 @@ def files(root):
     }
 
 
-def test_setup_compatibility_and_manual_upgrade(tmp_path, command, monkeypatch):
-    monkeypatch.setattr(update, "manager", lambda: None)
+def test_setup_compatibility_and_project_sync(tmp_path, command):
     (tmp_path / ".fixctl.toml").write_text('version=1\ntest_command="touch forbidden"\n')
     (tmp_path / ".gitignore").write_text("build/")
     status = command("init", "--runtime", "codex")["diagnostics"]
@@ -41,7 +39,7 @@ def test_setup_compatibility_and_manual_upgrade(tmp_path, command, monkeypatch):
     assert (tmp_path / ".gitignore").read_text().splitlines() == ["build/", ".fixctl/"]
     before = files(tmp_path)
     assert command("setup", "--runtime", "codex")["diagnostics"] == status
-    assert command("update")["cli"]["action"] == "manual"
+    assert "cli" not in command("update")
     assert files(tmp_path) == before and not (tmp_path / "forbidden").exists()
 
 
@@ -75,7 +73,7 @@ def test_sync_plan_and_local_edits(tmp_path, command):
     assert plan["customized"] == ["agents/fixctl-reviewer.md"]
     assert plan["files"] == {"skills/fixctl/SKILL.md": "replace", "skills/fixctl/roles/fixer.md": "create"}
     assert files(tmp_path) == before
-    result = command("update", "--sync-only")
+    result = command("update")
     assert result["integrations"]["claude"] == plan
     assert result["diagnostics"]["runtime_files"] == ["claude", "codex"]
     assert not result["diagnostics"]["integrations"]["claude"]["needs_sync"]
@@ -85,7 +83,7 @@ def test_sync_plan_and_local_edits(tmp_path, command):
     assert role.is_file() and not (tmp_path / ".agents").exists()
     before = files(tmp_path)
     command("setup", "--runtime", "claude")
-    command("update", "--sync-only")
+    command("update")
     assert files(tmp_path) == before and custom.read_text() == "local reviewer"
 
 
@@ -93,14 +91,13 @@ def test_legacy_templates_and_untracked_customization(tmp_path, command):
     base = tmp_path / ".codex"
     skill = base / "skills/fixctl/SKILL.md"
     skill.parent.mkdir(parents=True)
-    current = templates("codex")[Path("skills/fixctl/SKILL.md")]
-    skill.write_text(current.replace("fixctl doctor", "fixctl init --check"))
+    skill.write_text("previous untracked skill")
     local = skill.with_name("rules.md")
     local.write_text("local")
     command("setup", "--runtime", "codex")
-    assert skill.read_text() == current
+    assert skill.read_text() == "previous untracked skill"
     assert "REVIEW_CUSTOMIZATIONS" in command("doctor")["warnings"]
-    command("update", "--sync-only")
+    command("update")
     assert local.read_text() == "local"
 
 
@@ -111,7 +108,7 @@ def test_invalid_runtime_blocks_all_writes(tmp_path, command):
     (tmp_path / ".codex/hooks.json").write_text("{")
     before = files(tmp_path)
     assert "INVALID_RUNTIME" in command("doctor")["warnings"]
-    command("update", "--sync-only", ok=False)
+    command("update", ok=False)
     assert files(tmp_path) == before
 
 
@@ -123,60 +120,28 @@ def test_migration_required(tmp_path, command):
     assert files(tmp_path) == before
 
 
-@pytest.mark.parametrize("owner", ["uv", "pipx"])
-def test_manager_handoff(command, tmp_path, monkeypatch, owner):
-    command("setup", "--runtime", "codex")
-    (tmp_path / ".codex/hooks.json").unlink()
-    monkeypatch.setattr(update, "manager", lambda: owner)
-    monkeypatch.setattr(sys, "prefix", str(tmp_path / "fixctl"))
-    calls = []
-
-    def run(cwd, *args, **kwargs):
-        calls.append(args)
-        assert cwd != tmp_path
-        if args[0] == sys.executable:
-            assert args[1:] == ("-I", "-m", "fixctl", "--repo", str(tmp_path), "update", "--sync-only")
-            return '{"diagnostics":{"cli_version":"next"}}'
-        return str(tmp_path)
-
-    monkeypatch.setattr(update, "run", run)
-    assert command("update", "--dry-run")["cli"]["action"] == "upgrade"
-    assert not calls
-    result = command("update")
-    assert calls[1][0] == owner and "upgrade" in calls[1] and calls[1][-1] == "fixctl"
-    assert result["diagnostics"]["cli_version"] == "next"
-    assert not (tmp_path / ".codex/hooks.json").exists()
-
-
-@pytest.mark.parametrize("failure", ["UPGRADE_FAILED", "MANAGER_MISMATCH", "SYNC_FAILED"])
-def test_failed_upgrade_does_not_sync(command, tmp_path, monkeypatch, failure):
-    command("setup", "--runtime", "codex")
-    (tmp_path / ".codex/hooks.json").unlink()
-    monkeypatch.setattr(update, "manager", lambda: "uv")
-    monkeypatch.setattr(sys, "prefix", str(tmp_path / "fixctl"))
-    before = files(tmp_path)
-
-    def run(cwd, *args, **kwargs):
-        if args == ("uv", "tool", "dir"):
-            return str(tmp_path / "other" if failure == "MANAGER_MISMATCH" else tmp_path)
-        assert failure != "MANAGER_MISMATCH"
-        if failure == "UPGRADE_FAILED" or args[0] == sys.executable:
-            raise ValueError("tool failed")
-        return ""
-
-    monkeypatch.setattr(update, "run", run)
-    assert command("update", ok=False)["code"] == failure
-    assert files(tmp_path) == before
-
-
-def test_bad_optional_package_does_not_block_setup(tmp_path, command):
+@pytest.mark.parametrize("path", ["missing", "../outside", "/tmp"])
+def test_only_configured_test_directories_are_checked(tmp_path, command, path):
     package = tmp_path / "packages/web"
     package.mkdir(parents=True)
     (package / "package.json").write_text("{")
-    result = command("setup")["diagnostics"]
-    assert "CHECK_PACKAGE_MANIFEST" in result["warnings"]
-    assert result["packages"][1]["path"] == "packages/web"
-    assert "fixctl.reviewer" in result["review"]["next_action"]
+    assert command("setup")["diagnostics"]["packages"] == []
+    (tmp_path / ".fixctl.toml").write_text(
+        f'version=2\n[[packages]]\npath="{path}"\ntest_cmd="touch forbidden"\n'
+    )
+    result = command("doctor")
+    assert result["packages"] == [dict(path=path, valid=False)]
+    assert "CHECK_PACKAGE_PATH" in result["warnings"]
+    assert "CHECK_PACKAGE_MANIFEST" not in result["warnings"]
+
+
+@pytest.mark.parametrize("runtime", ["claude", "codex", "antigravity"])
+def test_update_repairs_reviewer(tmp_path, command, runtime):
+    folder = {"claude": ".claude", "codex": ".codex", "antigravity": ".agents"}[runtime]
+    command("setup", "--runtime", runtime)
+    (tmp_path / folder / "skills/fixctl/roles/reviewer.md").unlink()
+    assert not command("doctor")["runtime_files"]
+    assert command("update")["diagnostics"]["runtime_files"] == [runtime]
 
 
 def test_setup_rejects_linked_destination_before_writing(tmp_path, command):

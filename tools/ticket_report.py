@@ -1,37 +1,11 @@
-"""Local diagnostics only. Neither the verifier nor publication trusts these records."""
+"""Read local events and optional host usage without opening the ticket or running project code."""
 
-from __future__ import annotations
-
+import argparse
 import json
-import time
-from collections.abc import Iterator
-from contextlib import suppress
 from pathlib import Path
 
-from fixctl import __version__
-from fixctl.store import Record, Ticket, read, write
-
-
-def record(t: Ticket, kind: str, **fields: object) -> None:
-    path = t.private / "events.jsonl"
-    with suppress(OSError):
-        if not path.is_symlink() and (not path.exists() or path.is_file()):
-            with path.open("a") as stream:
-                stream.write(
-                    json.dumps(dict(kind=kind, at=time.time(), version=__version__, **fields)) + "\n"
-                )
-
-
-def rows(path: Path) -> Iterator[Record]:
-    if path.is_file() and not path.is_symlink():
-        with path.open("rb") as stream:
-            for line in stream:
-                with suppress(ValueError, RecursionError):
-                    row = json.loads(line)
-                    if isinstance(row, dict):
-                        yield row
-                        continue
-                yield {}
+from fixctl.events import rows
+from fixctl.store import Record, Ticket, number
 
 
 def usage(t: Ticket) -> Record | None:
@@ -71,13 +45,12 @@ def usage(t: Ticket) -> Record | None:
     )
 
 
-def report(t: Ticket, timeline: bool) -> Record:
+def report(t: Ticket, timeline: bool = False) -> Record:
     events = list(rows(t.private / "events.jsonl"))
     counts: dict[str, int] = {}
     attempts = []
     start = end = None
     milestones: dict[str, float] = {}
-    executed = reused = 0
     errors: dict[str, int] = {}
     for row in events:
         kind = row.get("kind")
@@ -89,13 +62,11 @@ def report(t: Ticket, timeline: bool) -> Record:
             for stage in ("red", "green"):
                 if row.get(stage) is True:
                     milestones.setdefault(stage, row["at"])
-            if isinstance(row.get("jobs"), list):
-                executed += sum(isinstance(j, dict) and "started" in j for j in row["jobs"])
-            if isinstance(row.get("plan"), list) and row.get("ok") is True:
-                reused += sum(isinstance(c, dict) and c.get("reuse") is True for c in row["plan"])
             error = row.get("error")
             if isinstance(error, str):
                 errors[error] = errors.get(error, 0) + 1
+        if kind in ("red", "green"):
+            milestones.setdefault(kind, row["at"])
         if kind in ("approve", "needs_evidence", "changes_requested"):
             milestones.setdefault("review", row["at"])
             if kind == "approve":
@@ -113,8 +84,6 @@ def report(t: Ticket, timeline: bool) -> Record:
             for stage, at in milestones.items()
             if start is not None and at >= start
         },
-        executed_jobs=executed,
-        reused_jobs_on_success=reused,
         verification_errors=errors,
         verification_seconds=round(sum(a["seconds"] for a in attempts), 3) if attempts else None,
         failed_verifications=sum(a.get("ok") is False for a in attempts),
@@ -129,29 +98,20 @@ def report(t: Ticket, timeline: bool) -> Record:
     return result
 
 
-def failures(t: Ticket, head: str) -> list[Record]:
-    run = t.load("issue")["run"]
-    last = {}
-    for event in rows(t.private / "events.jsonl"):
-        if event.get("kind") == "verify" and event.get("run") == run:
-            last = event
-    if last.get("head") != head:
-        return []
-    return [job for job in last.get("jobs", []) if not job.get("ok")]
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("issue", type=number)
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--timeline", action="store_true")
+    args = parser.parse_args()
+    ticket = Ticket(args.repo.resolve(), args.issue)
+    try:
+        if not (ticket.private / "events.jsonl").is_file():
+            parser.error("No local event history for this ticket")
+        print(json.dumps(report(ticket, args.timeline), ensure_ascii=False))
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
 
 
-def active(t: Ticket, **fields: object) -> None:
-    """Atomic last-known phase while the exclusive lock is held. Never grants credit."""
-
-    with suppress(OSError):
-        write(t.private / "active", dict(at=time.time(), **fields))
-
-
-def busy(t: Ticket) -> Record:
-    result: Record = dict(ticket=t.id, task="wait", next_action=f"fixctl next {t.id} --wait 60")
-    with suppress(OSError, ValueError):
-        info = read(t.private / "active")
-        result["activity"] = {
-            k: info[k] for k in ("at", "attempt", "started", "head", "side", "phase", "run") if k in info
-        }
-    return result
+if __name__ == "__main__":
+    main()

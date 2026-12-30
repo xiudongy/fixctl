@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from fixctl import native
 from fixctl.errors import Blocked, diagnostic
-from fixctl.metrics import active, record
+from fixctl.events import active, record
 from fixctl.store import Record, Ticket, digest, git, read, require, settings, sha, snapshot
 
 LEVEL = {"unit": 1, "job": 1, "integration": 2, "api": 2, "ui": 3, "e2e": 3}
@@ -196,9 +196,7 @@ def measure(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check: 
     """Run exactly the probe and commands assigned to this checkout."""
     if check.cancel and check.cancel.is_set():
         raise CancelledError
-    started = time.monotonic()
     job.update(side=side, phase="inputs", ok=False, started=time.time(), commit=commit)
-    job["queue_seconds"] = round(time.monotonic() - job.pop("queued"), 3)
     try:
         if check.cancel:
             require(t.head == commit, "Commit changed while waiting for an isolated worker")
@@ -207,9 +205,7 @@ def measure(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check: 
     except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
         job["error"] = diagnostic(exc)["code"]
         raise
-    finally:
-        job["seconds"] = round(time.monotonic() - started, 3)
-    return dict(result, seconds=job["seconds"])
+    return result
 
 
 @contextlib.contextmanager
@@ -265,7 +261,6 @@ def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check
     def invoke(phase: str, argv: list[str], cwd: Path) -> int:
         log = folder / f"{phase}.log"
         job.update(phase=phase, log=str(log.relative_to(t.path)), exit=None)
-        begin = time.monotonic()
         try:
             fields = ("attempt", "started", "side", "phase", "run")
             active(t, head=commit, **{key: job[key] for key in fields})
@@ -273,8 +268,6 @@ def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check
         except subprocess.TimeoutExpired:
             job["timeout"] = True
             raise
-        finally:
-            job.setdefault("phase_seconds", {})[phase] = round(time.monotonic() - begin, 3)
         return job["exit"]
 
     with detached_checkout(t.root, commit, folder.name) as checkout:
@@ -311,11 +304,18 @@ def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check
     return dict(commit=commit, run=folder.name, digest=digest(folder), acs=statuses, captures=captures)
 
 
-def valid(t: Ticket, side: Record, commit: str, *, test: int | None = None) -> bool:
+def valid(
+    t: Ticket,
+    side: Record,
+    commit: str,
+    *,
+    test: int | None = None,
+    digest_of: Callable[[Path], str] = digest,
+) -> bool:
     if side.get("commit") != commit or not re.fullmatch("[a-f0-9]{32}", side.get("run", "")):
         return False
     path = t.artifacts / side["run"]
-    if not path.is_dir() or digest(path) != side["digest"]:
+    if not path.is_dir() or digest_of(path) != side["digest"]:
         return False
     if test is not None:
         return (path / f"tests-{test}.log").is_file()
@@ -323,7 +323,7 @@ def valid(t: Ticket, side: Record, commit: str, *, test: int | None = None) -> b
         return True
     tests = side["tests"]
     return side.get("test_count") == len(tests) and all(
-        valid(t, part, commit, test=i) for i, part in enumerate(tests)
+        valid(t, part, commit, test=i, digest_of=digest_of) for i, part in enumerate(tests)
     )
 
 
@@ -346,14 +346,21 @@ def subjects(result: Record):
 
 
 def parts_for(prior: Record, count: int) -> list[Record]:
-    if len(prior.get("tests", [])) != count:
+    if prior.get("test_count") != count or len(prior.get("tests", [])) != count:
         return [{} for _ in range(count + 1)]
     probe = {k: v for k, v in prior.items() if k not in ("tests", "test_count")}
     return [probe, *prior.get("tests", [])]
 
 
 def plan(
-    t: Ticket, issue: Record, proof: Record, head: str, isolated: bool, count: int, rerun: bool = False
+    t: Ticket,
+    issue: Record,
+    proof: Record,
+    head: str,
+    isolated: bool,
+    count: int,
+    rerun: bool = False,
+    digest_of: Callable[[Path], str] = digest,
 ) -> list[Record]:
     """The verifier and next --explain share this exact reuse decision."""
     rows: list[Record] = []
@@ -367,7 +374,7 @@ def plan(
             reason = "no_receipt"
         elif receipt.get("commit") != commit:
             reason = "commit_changed"
-        elif not valid(t, receipt, commit, test=test):
+        elif not valid(t, receipt, commit, test=test, digest_of=digest_of):
             reason = "artifact_invalid"
         else:
             reason = "current"
@@ -384,21 +391,48 @@ def plan(
     return rows
 
 
-def explain(t: Ticket, head: str) -> Record:
-    issue = t.load("issue")
-    proof = t.load("evidence")
+def prepare_inputs(
+    t: Ticket, issue: Record, proof: Record, cfg: Record, files: frozenset[str]
+) -> tuple[Record, tuple[Command, ...]]:
+    """Validate new inputs before planning. Only verify can pin the resulting proof."""
+    if not proof:
+        repro = t.artifacts / "repro"
+        oracle, files = snapshot(repro)
+        proof = dict(issue=issue["run"], oracle=oracle)
+        if "native.json" in files:
+            require(not {"run.sh", "ac.json"} & files, "Choose either native.json or a shell probe")
+            regression = native.specification(repro)
+            proof["regression"] = {k: regression[k] for k in ("file", "runner", "test")}
+        elif "run.sh" not in files or "ac.json" not in files:
+            raise Blocked(
+                "MISSING_PROBE",
+                "Missing regression probe",
+                "Supply run.sh and ac.json or native.json in artifacts/repro/.",
+            )
+        else:
+            criteria(repro)
+    return proof, checks(cfg, files)
+
+
+def explain(
+    t: Ticket,
+    issue: Record,
+    proof: Record,
+    head: str,
+    files: frozenset[str],
+    digest_of: Callable[[Path], str],
+) -> Record:
     cfg = settings(t.root)
-    files = unchanged(t, issue, proof) if proof else snapshot(t.artifacts / "repro")[1]
     isolated = cfg.get("verifier", {}).get("isolated_checks", False)
     try:
-        commands = checks(cfg, files)
-    except Blocked as exc:
+        proof, commands = prepare_inputs(t, issue, proof, cfg, files)
+    except (ValueError, OSError, TypeError, KeyError, AttributeError) as exc:
         return dict(blocker=diagnostic(exc))
     return dict(
         mode="isolated" if isolated else "shared",
-        probe="native" if "native.json" in files else "shell",
+        probe="native" if "regression" in proof else "shell",
         tests=[dict(check=f"tests-{i}", directory=rel) for i, rel, _ in commands],
-        plan=plan(t, issue, proof, head, isolated, len(commands)),
+        plan=plan(t, issue, proof, head, isolated, len(commands), digest_of=digest_of),
     )
 
 
@@ -409,7 +443,6 @@ def verify(t: Ticket, rerun: bool = False) -> None:
     head = t.check_head(issue["base"])
     cfg = settings(t.root)
     jobs: list[Record] = []
-    decisions: list[Record] = []
     attempt = uuid4().hex
     started = time.monotonic()
     ok = False
@@ -417,25 +450,12 @@ def verify(t: Ticket, rerun: bool = False) -> None:
     active(t, attempt=attempt, phase="inputs", head=head)
     error = None
     try:
-        if not proof:
-            oracle, files = snapshot(t.artifacts / "repro")
-            proof = dict(issue=issue["run"], oracle=oracle)
-            if "native.json" in files:
-                require(not {"run.sh", "ac.json"} & files, "Choose either native.json or a shell probe")
-                regression = native.specification(t.artifacts / "repro")
-                proof["regression"] = {k: regression[k] for k in ("file", "runner", "test")}
-            elif "run.sh" not in files:
-                raise Blocked(
-                    "MISSING_PROBE",
-                    "Missing regression probe",
-                    "Supply artifacts/repro/run.sh or native.json",
-                )
-        commands = checks(cfg, files)
+        proof, commands = prepare_inputs(t, issue, proof, cfg, files)
         decisions = plan(t, issue, proof, head, isolated, len(commands), rerun)
         native_probe = "regression" in proof
 
         def job() -> Record:
-            row: Record = dict(queued=time.monotonic(), attempt=attempt, phase="queued", ok=False)
+            row: Record = dict(attempt=attempt, phase="queued", ok=False)
             jobs.append(row)
             return row
 
@@ -443,7 +463,8 @@ def verify(t: Ticket, rerun: bool = False) -> None:
             if side == "fix" and head == issue["base"]:
                 break
             reuse = decisions[0]["reuse"] if side == "base" else all(d["reuse"] for d in decisions[1:])
-            if reuse and valid(t, proof.get(side, {}), commit):
+            # The plan checked all receipts. Partial results still need final validation and pinning.
+            if reuse and side in proof:
                 continue
             # Never spend a previous approval during a rerun, even if interrupted.
             proof.pop("supplements", None)
@@ -470,6 +491,7 @@ def verify(t: Ticket, rerun: bool = False) -> None:
             require(t.head == head, "Commit changed during verification")
             require(valid(t, proof[side], commit), "Verification artifacts changed")
             t.pin("evidence", proof)
+            record(t, "red" if side == "base" else "green", run=issue["run"], head=commit)
         ok = True
     except KeyboardInterrupt:
         error = "INTERRUPTED"
@@ -478,22 +500,15 @@ def verify(t: Ticket, rerun: bool = False) -> None:
         error = diagnostic(exc)["code"]
         raise
     finally:
-        for row in jobs:
-            row.pop("queued", None)
         record(
             t,
             "verify",
             run=issue["run"],
-            attempt=attempt,
             head=head,
             ok=ok,
-            jobs=jobs,
             error=error,
-            plan=decisions,
-            isolated=isolated,
-            native="native.json" in files,
-            red=ok and "base" in proof,
-            green=ok and "fix" in proof,
+            jobs=[job for job in jobs if not job["ok"]],
+            phase="inputs" if not jobs else "verification",
             seconds=round(time.monotonic() - started, 3),
         )
 

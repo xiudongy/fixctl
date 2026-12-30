@@ -13,7 +13,7 @@ Finish existing tickets with their matching CLI and skill, or open a new ticket 
 
 ## Upgrading from the first five-command release
 
-Reinstall the CLI and run `fixctl setup --runtime <runtime>`. The installer replaces the stock Reproducer profile with Investigator and leaves customized legacy files untouched. Route the initial task `investigate` to `fixctl-investigator`. Keep the existing `artifacts/repro/` location. Use the probe and logs to support [the four answers](TECH-DESIGN.md#investigation). Notes in `ac.json` are optional. For existing frozen records, finish with the original version or use `start --refresh` before changing the probe. Legacy approvals do not authorize sharing images.
+Reinstall the CLI and run `fixctl setup --runtime <runtime>`. Inspect and retire obsolete Reproducer profiles manually. Merge files listed under `customized` before using the new workflow. Route the initial task `investigate` to `fixctl-investigator`. Keep the existing `artifacts/repro/` location. Use the probe and logs to support [the four answers](TECH-DESIGN.md#investigation). Notes in `ac.json` are optional. For existing frozen records, finish with the original version or use `start --refresh` before changing the probe. Legacy approvals do not authorize sharing images.
 
 External reviewers must inspect the new `comparisons` entries and supply `visuals` for UI approvals. No new fields are needed for text-only review. Set up the optional image uploader before opening the ticket.
 
@@ -23,9 +23,9 @@ Update the CLI and installed skills together. Existing final review responses re
 
 ## Upgrading from 671bc8d
 
-Keep the existing shell probe and project commands for open tickets. Native regression tests are optional for new work. Install the new CLI once using your original install method. Run `fixctl doctor` and `fixctl update --dry-run` in each checkout, then `fixctl update --sync-only`. Reconcile customized templates manually. Use `fixctl setup --runtime NAME` to add a new integration. Scripts using `fixctl init` still work. Only use `fixctl doctor --run-setup` after inspecting the configured command.
+Keep the existing shell probe and project commands for open tickets. Native regression tests are optional for new work. Install the new CLI once using your original install method. Run `fixctl doctor` and `fixctl update --dry-run` in each checkout, then `fixctl update`. Reconcile customized templates manually. Use `fixctl setup --runtime NAME` to add a new integration. Scripts using `fixctl init` still work. Only use `fixctl doctor --run-setup` after inspecting the configured command.
 
-Consumers should use the exit code and parse JSON diagnostics on controller failures. A busy `next` now returns task=wait. Wait for the lock and re-read before dispatching work. New guidance and performance fields are additive. The controller remains the authority for approvals. Newer isolated retries can save completed jobs before an interruption. Unfinished jobs must run again. Stay on this version to finish tickets using native.json.
+Consumers should use the exit code and parse JSON diagnostics on controller failures. A busy `next` now returns task=wait. Wait for the lock and re-read before dispatching work. For scripts that used `next --perf` or `next --timeline`, run `python3 -m tools.ticket_report --repo /path/to/project 468` from the fixctl source checkout. Add `--timeline` for events. The report JSON now appears directly on stdout. The controller remains the authority for approvals. Newer isolated retries can save completed jobs before an interruption. Unfinished jobs must run again. Stay on this version to finish tickets using native.json.
 
 ## Configuration
 

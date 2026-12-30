@@ -20,7 +20,7 @@ fixctl setup --runtime codex
 | 命令 | 行为 |
 | --- | --- |
 | `fixctl setup` | 补齐项目配置，忽略本地工单数据。用 `--runtime NAME` 安装项目集成 |
-| `fixctl update` | 升级由工具管理器安装的 CLI，同步当前项目已安装的集成 |
+| `fixctl update` | 同步当前项目已安装的集成。用 `--dry-run` 预览 |
 | `fixctl doctor` | 只读检查项目、测试入口、review 渠道、已安装文件和 Hook |
 | `fixctl start 468` | 固定 Issue 与基准提交，创建或恢复隔离的 worktree |
 | `fixctl next 468` | 只读返回下一步和工单路径 |
@@ -33,11 +33,11 @@ fixctl setup --runtime codex
 
 `init` 保留为 `setup` 的兼容别名。重复执行会保留已有配置和本地修改。查看返回的诊断结果后，按团队需要提交共享配置。
 
-先用 `fixctl update --dry-run` 预览当前 CLI 会同步哪些文件。通过 uv tool 或 pipx 安装时，`fixctl update` 会调用原工具升级，再用新版 CLI 同步当前项目。使用 `uv tool install .` 时，先更新安装源所在的 checkout。editable 安装或无法识别安装来源时，需手动更新 CLI。其他项目分别执行 `fixctl update --sync-only`。列在 `customized` 中的文件会保留，模板变化需手动合并。
+用原来的包管理器升级一次 CLI。如果最初使用 `uv tool install .`，先更新 fixctl 源码，再从源码目录运行 `uv tool install --force .`。然后在每个已配置的项目中运行 `fixctl update --dry-run` 预览，确认后执行 `fixctl update`。两个命令只使用当前安装的模板。列在 `customized` 的文件会保留，需要手动合并，其中包括无法确认来源的旧版文件。
 
 ## 接入与原生回归测试
 
-`doctor` 只读检查 Git、常见项目目录、测试入口和 review 配置。建议命令需要先核对。确认项目可信后，可选用 `doctor --run-setup` 在本地 HEAD 的临时 checkout 运行配置的 setup。它会执行项目代码，不能替代工单验证。
+`doctor` 只读检查 Git、已配置的测试目录、runtime 文件、Hook 和 review 配置。参考项目文档和 CI 选择测试命令。确认项目可信后，可选用 `doctor --run-setup` 在本地 HEAD 的临时 checkout 运行配置的 setup。它会执行项目代码，不能替代工单验证。
 
 新增一条独立的 pytest 或 Node `node:test` 单元测试时，可省去 `ac.json` 和 `run.sh`。在 `.fixctl/468/artifacts/repro/` 下放置这两个文件。
 
@@ -83,7 +83,8 @@ Reviewer 在同一会话中先读需求，写下预期行为和一个反例，�
 | 等待运行中的工单，最多 300 秒 | `fixctl next 468 --wait 300`，仍繁忙时返回 `task=wait` |
 | 恢复角色上下文 | `fixctl next 468 --role fixer`，另支持 `main`、`investigator` 和 `reviewer` |
 | 定位当前验证失败的日志 | `fixctl next 468 --failed` |
-| 查看首次交付耗时、返工次数和可选 Token 统计 | `fixctl next 468 --perf`，用 `--timeline` 展开事件 |
+
+需要[事后分析](docs/TECH-DESIGN.md#local-views-and-measurements)时，在 fixctl 源码目录运行 `python3 -m tools.ticket_report --repo /path/to/project 468`。加 `--timeline` 查看原始事件。
 
 派发 reviewer 前查看 `review_ready`、`blocker` 和 `next_action`。具名 fixer 要从第一次修改开始接手。同一 HEAD 且两次都要求 seals 时，refresh 保留当前作者凭据，仍需重新验证和审批。CLI 运行失败时 stderr 输出含 `code`、`message`、`next_action` 的 JSON。独立检查按完成进度保存，Ctrl-C 后可直接重试。仅完整结果可授权 review。
 

@@ -7,7 +7,7 @@ import re
 
 from fixctl.core.privacy import load_local_secrets, scan_privacy
 from fixctl.decision import observe
-from fixctl.metrics import record
+from fixctl.events import record
 from fixctl.screenshots import comparison_table
 from fixctl.store import Record, Ticket, check_user, git, origin, read, require, run, settings, sha, write
 

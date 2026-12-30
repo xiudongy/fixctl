@@ -6,13 +6,15 @@ import hashlib
 import json
 import shlex
 from dataclasses import asdict, dataclass
+from functools import cache
 from pathlib import Path
 
 from fixctl.errors import Blocked, diagnostic
+from fixctl.events import record
 from fixctl.integrations import integration_reports, ready_runtimes
-from fixctl.metrics import record
+from fixctl.proof import explain as explain_plan
 from fixctl.proof import unchanged, valid
-from fixctl.store import Record, Ticket, read, require, run, sha, write
+from fixctl.store import Record, Ticket, digest, read, require, run, sha, write
 
 
 @dataclass(frozen=True)
@@ -89,10 +91,17 @@ def guidance(t: Ticket, result: Record, issue: Record) -> None:
         if result.get("needs_evidence"):
             action = f"fixctl verify {t.id} --supplement FILE"
             raise Blocked("NEEDS_EVIDENCE", "Answer the pending observation request", action)
-        if not issue["seals"]:
-            if checked_reviewer(t, issue):
-                result["next_action"] = f"fixctl verify {t.id} --review"
-            elif not (t.private / "fixer").is_file() and not ready_runtimes(integration_reports(t.root)):
+        if not issue["seals"] and checked_reviewer(t, issue):
+            result["next_action"] = f"fixctl verify {t.id} --review"
+        else:
+            reports = integration_reports(t.root)
+            if reports and not ready_runtimes(reports):
+                raise Blocked(
+                    "NO_REVIEWER",
+                    "Incomplete reviewer integration",
+                    "Run fixctl doctor and repair the reviewer with fixctl update.",
+                )
+            if not reports and not (t.private / "fixer").is_file():
                 raise Blocked(
                     "NO_REVIEWER",
                     "No independent review integration detected",
@@ -103,15 +112,17 @@ def guidance(t: Ticket, result: Record, issue: Record) -> None:
         result.update(blocker=diagnostic(exc), next_action=exc.action)
 
 
-def observe(t: Ticket) -> Record:
+def observe(t: Ticket, *, explain: bool = False) -> Record:
     issue = t.load("issue")
     require(issue, "Run start first")
     base = issue["base"]
     proof = t.load("evidence")
-    unchanged(t, issue, proof)
-    head = t.head
-    red = valid(t, proof.get("base", {}), base)
-    green = red and head != base and valid(t, proof.get("fix", {}), head)
+    files = unchanged(t, issue, proof)
+    head = t.check_head(base) if explain else t.head
+    # One read-only view can share digests. Never reuse them across commands or reviewer calls.
+    digest_of = cache(digest) if explain else digest
+    red = valid(t, proof.get("base", {}), base, digest_of=digest_of)
+    green = red and head != base and valid(t, proof.get("fix", {}), head, digest_of=digest_of)
     receipt = sha(t.path / "evidence.json") if proof else ""
     review = t.load("review")
     verdict = ""
@@ -160,6 +171,8 @@ def observe(t: Ticket) -> Record:
         if not answers or answers[-1]["request_digest"] != sha(t.path / "review.json"):
             result["needs_evidence"] = review["summary"]
     guidance(t, result, issue)
+    if explain:
+        result["verification"] = explain_plan(t, issue, proof, head, files, digest_of)
     return result
 
 

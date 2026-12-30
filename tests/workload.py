@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -87,3 +89,10 @@ def revision(t: Ticket) -> None:
     with (t.wt / "test_calc.py").open("a") as file:
         file.write("assert add(-2,1)==-1\n")
     git(t.wt, "commit", "-am", "additional regression")
+
+
+def report(t: Ticket, timeline: bool = False) -> dict:
+    args = [sys.executable, "-m", "tools.ticket_report", "--repo", str(t.root), t.id]
+    if timeline:
+        args.append("--timeline")
+    return json.loads(subprocess.check_output(args, cwd=Path(__file__).resolve().parents[1]))

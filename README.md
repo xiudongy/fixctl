@@ -20,7 +20,7 @@ Choose `codex`, `claude` or `antigravity` for project integration. Omit the runt
 | Command | Result |
 | --- | --- |
 | `fixctl setup` | Create missing configuration and ignore local artifacts. Add `--runtime NAME` for project integration. |
-| `fixctl update` | Upgrade a managed CLI and sync installed integrations in this checkout. |
+| `fixctl update` | Sync installed integrations in the current project. Preview with `--dry-run`. |
 | `fixctl doctor` | Inspect the project, test commands, review channel, installed files and hooks. |
 | `fixctl start 468` | Pin the GitHub issue and base, then create or resume an isolated worktree. |
 | `fixctl next 468` | Read the current task and evidence paths as JSON. |
@@ -33,11 +33,11 @@ Run these commands in the original checkout. Use a number, `GH-468` or the match
 
 `init` remains an alias for `setup`. Repeating setup keeps existing configuration and local edits. Review the returned diagnostics and commit the project files your team shares.
 
-Run `fixctl update --dry-run` to preview the sync using the current CLI. For uv tool and pipx installations, `fixctl update` uses the original manager, then runs the new CLI to sync this checkout. If you installed with `uv tool install .`, update the source checkout first. For editable or unknown installations, update the CLI manually. Use `fixctl update --sync-only` in each additional project. Review files listed under `customized` and merge template changes manually.
+Upgrade the CLI once using its original package manager. For a local `uv tool install .`, update the fixctl source checkout and run `uv tool install --force .` there. Then run `fixctl update --dry-run` and `fixctl update` in each configured project. These commands only use the installed templates. Files listed under `customized` need a manual merge, including unrecognized files from older installations.
 
 ## First verification
 
-`doctor` inspects Git, package directories, test suggestions and review configuration without executing project code or installing anything. After inspecting the project, `doctor --run-setup` explicitly runs trusted setup in a disposable checkout of local HEAD.
+`doctor` checks Git, configured test directories, runtime files, hooks and review configuration. Use the project's documentation and CI to choose test commands. After inspecting the project, `doctor --run-setup` explicitly runs trusted setup in a disposable checkout of local HEAD.
 
 For one new pytest or Node `node:test` regression, supply [native.json and a test file](docs/TECH-DESIGN.md#native-regression-tests) instead of a shell probe. Verify the expected failing assertion on base, then commit the exact test with the fix and verify again. Project tests remain mandatory.
 
@@ -61,7 +61,8 @@ One independent reviewer reads requirements, challenges the full diff, then insp
 | Wait for an active ticket | `fixctl next 468 --wait 300` returns `task=wait` if still busy |
 | Resume with paths for one role | `fixctl next 468 --role fixer` (also `main`, `investigator`, `reviewer`) |
 | Locate failures in the current verification attempt | `fixctl next 468 --failed` |
-| Inspect first delivery time, rework and optional usage | `fixctl next 468 --perf` or `--timeline` for events |
+
+For [offline measurements](docs/TECH-DESIGN.md#local-views-and-measurements), run `python3 -m tools.ticket_report --repo /path/to/project 468` from the fixctl source checkout. Add `--timeline` for raw events.
 
 Verification runs serially by default. Projects with independent services, data, ports and build outputs may enable [isolated checks](docs/TECH-DESIGN.md#isolated-checks) to retry individual jobs and overlap up to two checks.
 

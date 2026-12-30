@@ -7,12 +7,11 @@ import sys
 import time
 
 import pytest
-from workload import cli, fix, fixture, revision
+from workload import cli, fix, fixture, report, revision
 
+from fixctl import store
 from fixctl.cli import main
 from fixctl.decision import observe, submit_review
-from fixctl.metrics import report
-from fixctl.proof import explain
 from fixctl.runtime import handle_hook_event
 from fixctl.store import git, read, write
 
@@ -30,8 +29,8 @@ def test_read_only_preflight(tmp_path, capsys):
     assert main(args) == 0
     first = json.loads(capsys.readouterr().out)
     assert first["head"] is None and "RUN_SETUP" in first["warnings"]
-    assert [p["path"] for p in first["packages"]] == [".", "packages/front"]
-    assert first["packages"][1]["suggestions"][0]["command"] == "pnpm test"
+    assert first["packages"] == []
+    assert "SUPPLY_TEST_COMMAND_OR_TESTS_SH" in first["warnings"]
     assert "forbidden" not in str(first)
     assert not any((tmp_path / f).exists() for f in (".gitignore", ".fixctl.toml", ".claude", ".fixctl"))
     assert main(["--repo", str(tmp_path), "init", "--runtime", "claude"]) == 0
@@ -42,7 +41,8 @@ def test_read_only_preflight(tmp_path, capsys):
     assert main(args) == 0
     status = json.loads(capsys.readouterr().out)
     assert status["setup_configured"] and status["runtime_files"] == ["claude"]
-    assert status["packages"][1]["configured"] and "test_execution" in status["unverified"]
+    assert status["packages"] == [dict(path="packages/front", valid=True)]
+    assert "test_execution" in status["unverified"]
     assert not list(tmp_path.rglob("forbidden"))
 
 
@@ -133,17 +133,16 @@ def test_plan_follows_execution(tmp_path, capsys):
     perf = report(t, True)
     assert perf["verification_errors"] == {"TEST_FAILED": 1}
     assert all(perf["elapsed_seconds"][k] > 0 for k in ("red", "green", "review", "approved"))
-    assert perf["executed_jobs"] == 4 and perf["reused_jobs_on_success"] == 2
     last = [r for r in perf["timeline"] if r["kind"] == "verify"][-1]
-    assert last["plan"] == planned and len(last["jobs"]) == 1
-    assert last["jobs"][0]["phase_seconds"]["tests-0"] > 0
+    assert last["ok"] and not last["jobs"] and "plan" not in last
+    assert len(list(t.artifacts.glob("*/probe.log"))) == 2
     cli(t, "next", "--role", "reviewer", "--explain", ok=False)
     # The successful test log is the one referenced by the current proof.
     test = t.load("evidence")["fix"]["tests"][0]
     (t.artifacts / test["run"] / "tests-0.log").write_text("changed")
-    assert explain(t, t.head)["plan"][-1]["reason"] == "artifact_invalid"
+    assert observe(t, explain=True)["verification"]["plan"][-1]["reason"] == "artifact_invalid"
     revision(t)
-    assert explain(t, t.head)["plan"][-1]["reason"] == "commit_changed"
+    assert observe(t, explain=True)["verification"]["plan"][-1]["reason"] == "commit_changed"
     (t.artifacts / "repro/tests.sh").write_text("changed")
     capsys.readouterr()
     cli(t, "next", ok=False)
@@ -218,4 +217,68 @@ def test_review_channel_preflight(tmp_path):
     assert not now["review_ready"] and now["blocker"]["code"] == "NO_REVIEWER"
     cli(t, "setup", "--runtime", "claude")
     assert observe(t)["review_ready"]
+    for rel in ("agents/fixctl-reviewer.md", "skills/fixctl/roles/reviewer.md"):
+        (tmp_path / ".claude" / rel).unlink()
+        now = observe(t)
+        assert not now["review_ready"] and now["blocker"]["code"] == "NO_REVIEWER"
+        assert "fixctl update" in now["next_action"]
+        cli(t, "update")
+        assert observe(t)["review_ready"]
     cli(t, "publish", ok=False)
+
+
+@pytest.mark.parametrize("bad_input", ["run.sh", "ac.json", "mixed", "invalid_ac", "native", "tests.sh"])
+def test_plan_and_verifier_agree_on_invalid_inputs(tmp_path, capsys, bad_input):
+    t = fixture(tmp_path)
+    repro = t.artifacts / "repro"
+    if bad_input == "invalid_ac":
+        write(repro / "ac.json", {"items": []})
+    elif bad_input in ("mixed", "native"):
+        if bad_input == "native":
+            (repro / "run.sh").unlink()
+            (repro / "ac.json").unlink()
+        write(repro / "native.json", {})
+    else:
+        (repro / bad_input).unlink()
+    capsys.readouterr()
+    cli(t, "next", "--explain")
+    planned = json.loads(capsys.readouterr().out)["verification"]
+    assert "plan" not in planned
+    cli(t, "verify", ok=False)
+    error = json.loads(capsys.readouterr().err)
+    assert error == planned["blocker"]
+    cli(t, "next", "--failed")
+    assert json.loads(capsys.readouterr().out)["failures"] == [dict(phase="inputs", error=error["code"])]
+    assert not t.load("evidence")
+
+
+def test_offline_report_after_failed_fix_and_dirty_checkout(tmp_path):
+    t = fixture(tmp_path)
+    fix(t)
+    (t.artifacts / "repro/tests.sh").write_text("exit 3")
+    cli(t, "verify", ok=False)
+    assert observe(t)["red"]
+    (t.wt / "calc.py").write_text("uncommitted")
+    summary = report(t)
+    assert "red" in summary["milestones"] and "green" not in summary["milestones"]
+    assert summary["verification_errors"] == {"TEST_FAILED": 1}
+
+
+def test_explain_hashes_once_per_view_and_rechecks_after_changes(tmp_path, monkeypatch):
+    t = fixture(tmp_path)
+    cli(t, "verify")
+    fix(t)
+    cli(t, "verify")
+    reads = []
+    original = store.sha
+
+    def counted(path):
+        if path.name == "probe.log":
+            reads.append(path)
+        return original(path)
+
+    monkeypatch.setattr(store, "sha", counted)
+    assert observe(t, explain=True)["green"]
+    assert len(reads) == len(set(reads)) == 2
+    reads[0].write_text("log changed")
+    assert not observe(t, explain=True)["green"]
