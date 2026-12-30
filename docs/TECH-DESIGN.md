@@ -13,11 +13,63 @@ A ticket has `issue.json`, `evidence.json`, `review.json` and `artifacts/`. The 
 
 The final condition takes precedence over another publication. A dirty worktree, changed frozen probe or damaged controller file stops the command with a diagnostic. `done` records a historical delivery. It makes no claim about subsequent PR state or CI.
 
+## Preflight and recovery
+
+`init --check [--runtime NAME]` works before initialization. It reads Git metadata, the config if present, and common manifests in the root, configured packages and direct children of apps, packages and services. It checks whether suggested executables are on PATH. Suggestions, installed runtime files and reviewer configuration do not prove that dependencies, hooks, GitHub access or tests work. A successful inspection can report warnings. Inspect each command before configuring it. The default branch suggestion uses the local origin/HEAD ref when available.
+
+`init --check-setup` is a separate opt-in for trusted repositories. It creates a temporary detached checkout of local HEAD, executes the configured worktree setup if present, requires a clean checkout on the same commit, then removes it. Setup receives FIXCTL_SIDE=base, FIXCTL_REPO_ROOT and a unique FIXCTL_RUN_ID. This preliminary check has no ticket directory, creates no ticket evidence and does not run tests. External effects of setup are the operator's responsibility.
+
+The CLI emits JSON on stdout. Controller failures emit a JSON diagnostic on stderr with code, message and next_action and exit 1. Argument errors and interrupts retain their own exit codes. Hook transports retain their native refusal format. Common recovery cases follow.
+
+| Code | Recovery |
+| --- | --- |
+| NO_TICKET, MISSING_PROBE, NO_PROJECT_TESTS | Initialize the ticket or complete its frozen inputs before RED |
+| SETUP_FAILED, PROBE_EXIT, INVALID_OBSERVATION, TEST_FAILED, TIMEOUT | Use `next N --failed --explain` to locate the phase and original log before retrying |
+| CONFIG_CHANGED, ORACLE_CHANGED | Inspect and restore the input or refresh deliberately |
+| MISSING_FIXER_RECEIPT, SELF_REVIEW | Let the identified fixer finish and use a different reviewer. If the host cannot provide completion events, report the missing prerequisite |
+| NEEDS_EVIDENCE | Supply the requested observation on this revision |
+| TICKET_BUSY | Wait with `next N --wait 300` and use its new state |
+
+`review_ready` means the controller can accept a review on the current evidence, subject to the named host or external integration being available. It never grants approval. Missing author receipts can be reported even before GREEN. Sealed review checks the author before a host Write and rechecks it at completion. A refresh with unchanged HEAD and seals required on both sides can retain the matching fixer identity. Pending writes and prior approvals never carry over.
+
 ## Investigation
 
 An Investigator owns the four answers. The agent chooses how to get there, including reading callers and issue comments, setting up local services, testing hypotheses and reproducing on the pinned base. Use `artifacts/scratch/` for experiments. Put final inputs in `artifacts/repro/`. Keep the primary checkout and production code unchanged.
 
 Hand off What, Where, Why and Proof using the source, probe and logs. The example includes optional notes in `investigation`. A measured failure earns RED and freezes the entire probe, including any notes. The reviewer must challenge the diagnosis and request changes if evidence for any answer is missing. If reproduction fails, report the experiments, observations and missing input. Resume investigation when the input is available.
+
+## Native regression tests
+
+Use this mode for one new, independent unit test with a stable name and assertion message. Create `artifacts/repro/native.json` and the file specified by `file` under that same directory. Omit ac.json and run.sh. For pytest use the following pair.
+
+```json
+{"runner":"pytest","file":"tests/test_total.py","test":"test_total","failure":"wrong sum"}
+```
+
+```python
+from calc import add
+
+def test_total():
+    assert add(2, 3) == 5, "wrong sum"
+```
+
+For Node use a runtime with a streaming test reporter supporting structured assertion causes. For example, for a CommonJS module exporting add, use these files.
+
+```json
+{"runner":"node","file":"test/total.test.cjs","test":"adds","failure":"wrong sum"}
+```
+
+```js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { add } = require('../calc.cjs');
+test('adds', () => assert.equal(add(2, 3), 5, 'wrong sum'));
+```
+
+1. Use the project's environment on PATH. The Python adapter invokes python3 with pytest installed. The Node adapter invokes node with its built-in test runner. The controller has no runner dependencies. Keep the required project test command or tests.sh. Include the new test in the project's normal test layout.
+2. Before editing the patch, run `verify N`. After setup the controller injects the new file into the temporary base only. The relative path must be absent on base and cannot traverse links. One named case must fail with an assertion whose message contains the literal failure string. Missing, skipped, extra, setup-failing or wrong tests receive no credit. The file is removed from the temporary base before checking Git cleanliness.
+3. Copy the test from repro to the same relative path in the ticket worktree, fix the cause and commit both. Run `verify N`. The committed file must match the frozen bytes. The same case must pass and all configured project checks must pass. The result maps to the defect AC-1. Inspect native.log, probe.log and ac.jsonl on both sides.
+4. The reviewer confirms the assertion actually distinguishes the defect and that the project suite collects the committed regression. Running a file directly cannot prove normal suite discovery. For custom runners, edits to existing tests, additional criteria, UI or external effects, use the shell protocol below.
 
 ## Example probe
 
@@ -76,7 +128,11 @@ After a failure, inspect `fixctl next 468 --failed`, resolve the problem and ret
 
 The controller determines the test list once from the pinned configuration and the file names included in the probe digest. Each isolated test must execute its assigned command and retain its indexed log. On upgrade, run `verify` again for isolated receipts without `test_count`. The controller rechecks the command count and individual logs, reruns missing checks and requires review of the updated digest.
 
-Malformed probe output fails verification while successful independent test receipts remain available for retry. Ctrl-C cancels queued checks and stops active check process groups. The CLI exits with status 130 after worker cleanup. Retry with `verify` after inspecting any external fixtures. Interrupted runs earn no new credit.
+Malformed probe output fails verification while successful independent test receipts remain available for retry. Ctrl-C cancels queued checks and stops active check process groups. The CLI exits with status 130 after worker cleanup. Retry with `verify` after inspecting any external fixtures. An interrupted job earns no credit. Independent jobs already checkpointed under partial can be reused after input checks. A completed partial set still requires successful final collection before GREEN.
+
+`next N --explain` previews the normal verification plan. Reuse requires a current receipt. Reasons include no_receipt, commit_changed, artifact_invalid and base_required. A forced rerun discards all reuse. The shared checkout is one fix_and_tests job. Independent mode lists one fix probe and one job per command. Never combine approvals across revisions.
+
+Verification runs in the foreground or under the host's background facility. The exclusive ticket lock prevents duplicate verification. During a run `next N` can return task=wait with the last reported phase and attempt ID. With `--wait SECONDS` it waits to acquire the lock, then recomputes the state. A timeout returns task=wait without cancelling the active run. A progress snapshot can be stale and cannot authorize a transition. Resume after interruption with next and verify. No background daemon or remote queue is required.
 
 ## When to refresh
 
@@ -122,6 +178,8 @@ An outstanding question follows its commit across both `verify --rerun` and `sta
 `next 468 --role main|investigator|fixer|reviewer` provides paths for one role. The reviewer starts with requirements alone. During evidence review use plain `next 468` to obtain the current digest and comparison pairs. `next 468 --failed` locates failed jobs in the latest recorded verification for the current ticket run and HEAD. The view omits log contents. Use the original logs and CLI error to diagnose a failure.
 
 `next 468 --perf` includes a `perf` object with elapsed seconds from initial start through first successful publication (including pauses), counts of requests, verdicts and other events, and optional usage. Offline publication counts as a local delivery. `--timeline` includes events in recorded order. Verification seconds measure wall time within collection. Concurrent job durations overlap. Keep review waits and retries separate when interpreting results. The best-effort event log lives under the private Git ticket directory. Historical tickets can lack timestamps. No metrics authorize delivery.
+
+The perf summary adds milestone timestamps and elapsed seconds to first observed RED, GREEN, formal review activity and approval. It includes started jobs, reused jobs on successful attempts and error counts. New timeline entries include version, run, verification plan, job timings, phase durations and failure code. queue_seconds measures local worker dispatch delay only. Any external queue hidden inside a project command is part of its execution time. Old events may lack these fields. Times for overlapping jobs must not be summed as wall time.
 
 A host can append one JSON object per request to `.fixctl/468/usage.jsonl`. Use a unique request ID and input inclusive of cached tokens. Cached input and cost in millionths of a US dollar are optional.
 

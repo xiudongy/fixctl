@@ -11,6 +11,7 @@ Agent 定位并修复问题。fixctl 检查原问题能否复现、同一份验�
 ```sh
 uv tool install .
 cd /path/to/project
+fixctl init --check
 fixctl init --runtime codex
 ```
 
@@ -25,6 +26,29 @@ fixctl init --runtime codex
 | `fixctl publish 468` | 在用户授权后创建或更新 Draft PR。用 `--dry-run` 预览 |
 
 从原 checkout 操作控制器。在返回的 worktree 内修代码。参数可用数字、`GH-468` 或完整 GitHub URL。Shell 中的 `'#468'` 要加引号。离线演练用 `fixctl start 468 --offline --title "合计错误"`，此模式只记录本地结果。
+
+## 接入与原生回归测试
+
+`init --check` 只读检查 Git、常见项目目录、测试入口和 review 配置。建议命令需要先核对。确认项目可信后，可选用 `init --check-setup` 在本地 HEAD 的临时 checkout 运行配置的 setup。它会执行项目代码，不能替代工单验证。
+
+新增一条独立的 pytest 或 Node `node:test` 单元测试时，可省去 `ac.json` 和 `run.sh`。在 `.fixctl/468/artifacts/repro/` 下放置这两个文件。
+
+`native.json`
+
+```json
+{"runner":"pytest","file":"tests/test_total.py","test":"test_total","failure":"wrong sum"}
+```
+
+`tests/test_total.py`
+
+```python
+from calc import add
+
+def test_total():
+    assert add(2, 3) == 5, "wrong sum"
+```
+
+先配置项目测试，或在同一个 repro 目录提供 `tests.sh`。在 base 上执行 `fixctl verify 468`。只有指定测试在断言处产生预期错误才获得 RED。修复时将测试原样复制到工单 worktree 的 `tests/test_total.py` 并一同提交。重新验证会核对提交中的测试、执行结果和项目测试。[Node 示例与适用边界](docs/TECH-DESIGN.md#native-regression-tests)。
 
 ## 调查与截图对比
 
@@ -47,9 +71,13 @@ Reviewer 在同一会话中先读需求，写下预期行为和一个反例，�
 
 | 场景 | 命令 |
 | --- | --- |
+| 预览下次验证会复用或重跑的检查及原因 | `fixctl next 468 --explain` |
+| 等待运行中的工单，最多 300 秒 | `fixctl next 468 --wait 300`，仍繁忙时返回 `task=wait` |
 | 恢复角色上下文 | `fixctl next 468 --role fixer`，另支持 `main`、`investigator` 和 `reviewer` |
 | 定位当前验证失败的日志 | `fixctl next 468 --failed` |
 | 查看首次交付耗时、返工次数和可选 Token 统计 | `fixctl next 468 --perf`，用 `--timeline` 展开事件 |
+
+派发 reviewer 前查看 `review_ready`、`blocker` 和 `next_action`。具名 fixer 要从第一次修改开始接手。同一 HEAD 且两次都要求 seals 时，refresh 保留当前作者凭据，仍需重新验证和审批。CLI 运行失败时 stderr 输出含 `code`、`message`、`next_action` 的 JSON。独立检查按完成进度保存，Ctrl-C 后可直接重试。仅完整结果可授权 review。
 
 默认按顺序验证。仅当 probe 和各项测试能分别在干净 checkout 中运行，且服务、数据和端口均隔离时，在 `.fixctl.toml` 中启用[独立重试](docs/TECH-DESIGN.md#isolated-checks)。环境、依赖或 fixture 变化时更新 `environment_id` 并执行 `start --refresh`。临时需要全量重跑可用 `verify --rerun`。
 

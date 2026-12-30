@@ -175,4 +175,4 @@ def publish(t: Ticket, dry: bool, screenshots: bool = False) -> Record:
     write(t.artifacts / "published.json", receipt)
     write(t.private / "published", receipt)
     record(t, "published", head=now["head"], offline=issue["offline"])
-    return dict(now, task="done", published=True, url=url, screenshots=screenshots)
+    return dict(now, task="done", next_action="stop", published=True, url=url, screenshots=screenshots)

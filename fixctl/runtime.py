@@ -9,15 +9,11 @@ import sys
 from pathlib import Path
 
 from fixctl.core.shell import WRITE_TOOLS, check_shell_command
-from fixctl.decision import observe, submit_review
+from fixctl.decision import check_author, observe, submit_review
+from fixctl.errors import Blocked, diagnostic
+from fixctl.preflight import RUNTIMES as RUNTIMES
 from fixctl.proof import unchanged, valid
 from fixctl.store import Record, Ticket, read, require, settings, sha, write
-
-RUNTIMES = {
-    "claude": (".claude", "commands", "settings.json"),
-    "codex": (".codex", "prompts", "hooks.json"),
-    "antigravity": (".agents", "workflows", "hooks.json"),
-}
 
 
 def install(root: Path, runtime: str) -> None:
@@ -74,7 +70,7 @@ def stop(root: Path, actor: str, role: str) -> None:
         pending = t.private / "pending"
         if not pending.is_file() or read(pending)["actor"] != actor:
             continue
-        with t.locked():
+        with t.locked(wait=2):
             record = read(pending)
             require(record["actor"] == actor and record["role"] == role, "Mismatched host role")
             if role == "fixctl-fixer":
@@ -151,7 +147,10 @@ def guard(event: Record, root: Path) -> None:
             content = args.get("content")
             require(isinstance(content, str), "Write the complete review once")
             with t.locked():
-                require(observe(t)["task"] == "review", "No review due")
+                now = observe(t)
+                require(now["task"] == "review", "No review due")
+                if t.load("issue")["seals"]:
+                    check_author(t, now["head"], actor)
                 write(
                     t.private / "pending",
                     dict(actor=actor, role=role, digest=hashlib.sha256(content.encode()).hexdigest()),
@@ -171,8 +170,12 @@ def guard(event: Record, root: Path) -> None:
             proof = t.load("evidence")
             unchanged(t, issue, proof)
             require(valid(t, proof.get("base", {}), issue["base"]), "Reproduce the defect first")
-            if issue["seals"]:
-                require(role == "fixctl-fixer" and agent, "Expected a named fixer")
+            if issue["seals"] and (role != "fixctl-fixer" or not agent):
+                raise Blocked(
+                    "NAMED_FIXER_REQUIRED",
+                    "Expected a named fixer",
+                    "Assign the worktree to fixctl-fixer before editing.",
+                )
             if role == "fixctl-fixer" and agent:
                 with t.locked():
                     write(t.private / "pending", dict(actor=actor, role=role))
@@ -191,7 +194,8 @@ def handle_hook_event(event: Record, repo_root: Path | None = None) -> tuple[int
         guard(event, root)
         return 0, ""
     except (ValueError, OSError, TypeError, KeyError, AttributeError) as exc:
-        return 2, str(exc)
+        error = diagnostic(exc)
+        return 2, f"{error['code']} {error['message']} · {error['next_action']}"
 
 
 def hook() -> int:

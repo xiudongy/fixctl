@@ -21,6 +21,12 @@ External reviewers must inspect the new `comparisons` entries and supply `visual
 
 Update the CLI and installed skills together. Existing final review responses remain valid. To request a [focused observation](TECH-DESIGN.md#focused-evidence-requests), update the external reviewer to handle the request and inspect the supplemental evidence. Configure [isolated checks](TECH-DESIGN.md#isolated-checks) only for independent suites. The previous `isolated` setting does not opt in. For rollback, finish new tickets with this version or collect fresh proof in a separate checkout with the previous CLI. Older versions cannot validate individual test receipts or pending requests.
 
+## Upgrading from 671bc8d
+
+Keep the existing shell probe and project commands for open tickets. Native regression tests are optional for new work. Reinstall the CLI and refresh project skills with `fixctl init --runtime <runtime>` after checking local customizations. Run `fixctl init --check` beforehand to inspect the repository without changes. Only use the separate `--check-setup` mode after inspecting the setup command.
+
+Consumers should use the exit code and parse JSON diagnostics on controller failures. A busy `next` now returns task=wait. Wait for the lock and re-read before dispatching work. New guidance and performance fields are additive. The controller remains the authority for approvals. Newer isolated retries can save completed jobs before an interruption. Unfinished jobs must run again. Stay on this version to finish tickets using native.json.
+
 ## Configuration
 
 Use `version = 2` in new projects. Existing version 1 files can supply `project.default_branch`, `project.worktree_setup_cmd`, `verifier.timeout_seconds`, `packages[].path` and `test_cmd`, `privacy.secret_env_files` and `extra_patterns`, `governance.require_seals`, GitHub repo and account checks and `tracker.close_issue_on_merge`. Each configured test command runs on the patch in its package directory. Replace old placeholders with executable commands. Use `test_command` at the top level for a single suite. Any config edit invalidates the ticket.

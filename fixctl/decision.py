@@ -8,7 +8,9 @@ import shlex
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from fixctl.errors import Blocked, diagnostic
 from fixctl.metrics import record
+from fixctl.preflight import runtime_files
 from fixctl.proof import unchanged, valid
 from fixctl.store import Record, Ticket, read, require, run, sha, write
 
@@ -35,6 +37,70 @@ def decide(f: Observation) -> str:
     return "done" if f.published else "publish"
 
 
+def check_author(t: Ticket, head: str, actor: str | None = None) -> None:
+    path = t.private / "fixer"
+    fix = read(path) if path.is_file() else {}
+    if t.load("issue")["seals"]:
+        if fix.get("head") != head or not str(fix.get("actor", "")).startswith("host:"):
+            raise Blocked(
+                "MISSING_FIXER_RECEIPT",
+                "Missing host role seals for this HEAD",
+                "Finish the named fixctl-fixer host session on this commit before dispatching review.",
+            )
+        require(actor is None or actor.startswith("host:"), "Use a named host reviewer")
+    if actor is not None and actor == fix.get("actor"):
+        raise Blocked(
+            "SELF_REVIEW", "Fixer cannot review its patch", "Assign a different independent reviewer."
+        )
+
+
+def guidance(t: Ticket, result: Record, issue: Record) -> None:
+    task = result["task"]
+    result["review_ready"] = False
+    result["review_channel"] = (
+        "named_host" if issue["seals"] or issue["reviewer"] == hashlib.sha256(b"").hexdigest() else "external"
+    )
+    result["author_mode"] = "named_fixer" if issue["seals"] else "worktree"
+    result["next_action"] = {
+        "investigate": "prepare_probe",
+        "fix": "resolve_findings" if result["verdict"] else "fix_and_commit",
+        "verify": f"fixctl verify {t.id}",
+        "review": "dispatch_independent_reviewer",
+        "publish": f"fixctl publish {t.id} --dry-run",
+        "done": "stop",
+    }[task]
+    if task not in ("verify", "review"):
+        return
+    try:
+        check_author(t, result["head"])
+        if task == "review":
+            if result.get("needs_evidence"):
+                raise Blocked(
+                    "NEEDS_EVIDENCE",
+                    "Answer the pending observation request",
+                    f"fixctl verify {t.id} --supplement FILE",
+                )
+            if not issue["seals"]:
+                program = t.reviewer()
+                if hashlib.sha256(program.encode()).hexdigest() != issue["reviewer"]:
+                    raise Blocked(
+                        "REVIEWER_CHANGED",
+                        "External reviewer configuration changed",
+                        "Inspect configuration and start --refresh or use a named host reviewer.",
+                    )
+                if program:
+                    result["next_action"] = f"fixctl verify {t.id} --review"
+                elif not runtime_files(t.root) and not (t.private / "fixer").is_file():
+                    raise Blocked(
+                        "NO_REVIEWER",
+                        "No independent review integration detected",
+                        "Confirm a named host integration or configure fixctl.reviewer and refresh.",
+                    )
+            result["review_ready"] = True
+    except Blocked as exc:
+        result.update(blocker=diagnostic(exc), next_action=exc.action)
+
+
 def observe(t: Ticket) -> Record:
     issue = t.load("issue")
     require(issue, "Run start first")
@@ -52,13 +118,7 @@ def observe(t: Ticket) -> Record:
     ):
         verdict = review["verdict"]
         if issue["seals"] and verdict == "approve":
-            fix = read(t.private / "fixer")
-            require(
-                fix["head"] == head
-                and fix["actor"] != review["actor"]
-                and review["actor"].startswith("host:"),
-                "Host role seals changed",
-            )
+            check_author(t, head, review["actor"])
     publication = t.private / "published"
     published = read(publication) if publication.exists() else {}
     current = bool(
@@ -97,6 +157,7 @@ def observe(t: Ticket) -> Record:
         answers = proof.get("supplements", [])
         if not answers or answers[-1]["request_digest"] != sha(t.path / "review.json"):
             result["needs_evidence"] = review["summary"]
+    guidance(t, result, issue)
     return result
 
 
@@ -141,15 +202,7 @@ def submit_review(t: Ticket, data: Record, actor: str) -> None:
             "Approve without findings or request changes with findings",
         )
     require(isinstance(data.get("summary"), str) and data["summary"].strip(), "Explain the review")
-    fixer = t.private / "fixer"
-    if fixer.exists():
-        fix = read(fixer)
-        require(actor != fix["actor"], "Fixer cannot review its patch")
-    if t.load("issue")["seals"]:
-        require(
-            fixer.exists() and read(fixer)["head"] == now["head"] and actor.startswith("host:"),
-            "Missing host role seals",
-        )
+    check_author(t, now["head"], actor)
     visuals = data.get("visuals", {}) if verdict == "approve" else {}
     require(
         isinstance(visuals, dict)
@@ -170,7 +223,14 @@ def submit_review(t: Ticket, data: Record, actor: str) -> None:
         review["request"] = data["request"]
     write(t.artifacts / f"review-{now['evidence']}.json", review)
     t.pin("review", review)
-    record(t, verdict or "needs_evidence", head=now["head"])
+    record(
+        t,
+        verdict or "needs_evidence",
+        head=now["head"],
+        run=t.load("issue")["run"],
+        evidence=now["evidence"],
+        findings=len(findings),
+    )
 
 
 def external_review(t: Ticket) -> None:
@@ -180,6 +240,7 @@ def external_review(t: Ticket) -> None:
     require(request["task"] == "review", "No independent review due")
     require("needs_evidence" not in request, "Supply the requested evidence before review")
     issue = t.load("issue")
+    check_author(t, request["head"])
     require(not issue["seals"], "Use named host agents for sealed review")
     program = t.reviewer()
     require(
@@ -187,7 +248,12 @@ def external_review(t: Ticket) -> None:
         "Reviewer configuration changed. Inspect and start --refresh",
     )
     command = shlex.split(program)
-    require(command, "Configure an independent reviewer in local Git settings")
+    if not command:
+        raise Blocked(
+            "NO_REVIEWER",
+            "No external reviewer configured",
+            "Use a named host reviewer or configure fixctl.reviewer and start --refresh.",
+        )
     request["instructions"] = Path(__file__).parent.joinpath("skill/roles/reviewer.md").read_text()
     response = run(t.root, *command, stdin=json.dumps(request), timeout=900)
     submit_review(t, json.loads(response), "external")

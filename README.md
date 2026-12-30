@@ -11,6 +11,7 @@ Use Python 3.12+, Git and Bash on macOS or Linux. GitHub delivery also needs an 
 ```sh
 uv tool install .
 cd /path/to/project
+fixctl init --check
 fixctl init --runtime codex
 ```
 
@@ -26,6 +27,14 @@ Choose `codex`, `claude` or `antigravity` for project integration. Omit the runt
 
 Run these commands in the original checkout. Use a number, `GH-468` or the matching GitHub URL. Quote `'#468'` in a shell. For a local exercise use `fixctl start 468 --offline --title "Wrong total"`. Offline publication records a local result and never pushes.
 
+## First verification
+
+`init --check` inspects Git, package directories, test suggestions and review configuration without executing project code or installing anything. After inspecting the project, `init --check-setup` explicitly runs trusted setup in a disposable checkout of local HEAD.
+
+For one new pytest or Node `node:test` regression, supply [native.json and a test file](docs/TECH-DESIGN.md#native-regression-tests) instead of a shell probe. Verify the expected failing assertion on base, then commit the exact test with the fix and verify again. Project tests remain mandatory.
+
+Check `review_ready`, `blocker` and `next_action` before dispatching a reviewer. In sealed mode use a named fixer from the first edit. Refresh on the same HEAD preserves its author receipt if both tickets require seals. Fresh evidence and review remain mandatory.
+
 ## Investigation and UI evidence
 
 The Investigator explores the codebase and local environment freely and hands off **What, Where, Why and Proof**. The Fixer corrects the cause and adds regression tests. The Reviewer independently challenges all four answers, the patch and the evidence. Notes in `ac.json` are optional. If reproduction fails, report the experiments, observations and missing input.
@@ -40,6 +49,8 @@ One independent reviewer reads requirements, challenges the full diff, then insp
 
 | Goal | Command |
 | --- | --- |
+| Preview reuse and invalidation reasons | `fixctl next 468 --explain` |
+| Wait for an active ticket | `fixctl next 468 --wait 300` returns `task=wait` if still busy |
 | Resume with paths for one role | `fixctl next 468 --role fixer` (also `main`, `investigator`, `reviewer`) |
 | Locate failures in the current verification attempt | `fixctl next 468 --failed` |
 | Inspect first delivery time, rework and optional usage | `fixctl next 468 --perf` or `--timeline` for events |
