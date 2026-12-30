@@ -47,6 +47,20 @@ def add_hooks(data: Record, runtime: str) -> list[str]:
     return missing
 
 
+def reviewer_ready(root: Path, runtime: str) -> bool:
+    folder, _, config = RUNTIMES[runtime]
+    base = root / folder
+    required = [SKILL, "skills/fixctl/roles/reviewer.md"]
+    if runtime == "claude":
+        required.append("agents/fixctl-reviewer.md")
+    try:
+        return all(
+            (base / name).is_file() and (base / name).resolve() == base / name for name in [*required, config]
+        ) and not add_hooks(read(base / config), runtime)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
 def templates(runtime: str) -> dict[Path, str]:
     folder, commands, _ = RUNTIMES[runtime]
     skill = Path(__file__).parent / "skill"
@@ -94,7 +108,7 @@ def plan_install(root: Path, runtime: str) -> InstallPlan:
     previous = prior.get("files", {})
     require(isinstance(previous, dict), "Invalid fixctl install manifest")
     managed: dict[str, str] = {}
-    changes, customized = {}, []
+    changes, customized, pending = {}, [], {}
     for rel, body in files.items():
         path, name = base / rel, str(rel)
         expected = hashlib.sha256(body.encode()).hexdigest()
@@ -104,6 +118,7 @@ def plan_install(root: Path, runtime: str) -> InstallPlan:
             continue
         managed[name] = expected
         if installed != expected:
+            pending[path] = body
             changes[name] = "replace" if installed else "create"
 
     target = dict(version=__version__, files=managed)
@@ -111,39 +126,9 @@ def plan_install(root: Path, runtime: str) -> InstallPlan:
     if prior != target:
         settings[manifest] = target
     report = dict(
-        version=prior.get("version"),
         files=changes,
         missing_hooks=missing,
         customized=customized,
         needs_sync=bool(changes or settings),
     )
-    return InstallPlan(
-        report,
-        {base / name: files[Path(name)] for name in changes},
-        settings,
-    )
-
-
-def integration_reports(root: Path) -> dict[str, Record]:
-    results = {}
-    for name in detected(root):
-        try:
-            results[name] = plan_install(root, name).report
-        except (OSError, ValueError, AttributeError, TypeError) as exc:
-            results[name] = dict(
-                error=str(exc), next_action=f"Inspect {RUNTIMES[name][0]} settings and paths."
-            )
-    return results
-
-
-def ready_runtimes(results: dict[str, Record]) -> list[str]:
-    ready = []
-    for name, report in results.items():
-        if "error" in report or report["missing_hooks"]:
-            continue
-        required = [SKILL, "skills/fixctl/roles/reviewer.md"]
-        if name == "claude":
-            required.append("agents/fixctl-reviewer.md")
-        if all(report["files"].get(path) != "create" for path in required):
-            ready.append(name)
-    return ready
+    return InstallPlan(report, pending, settings)

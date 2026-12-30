@@ -127,8 +127,7 @@ def settings(root: Path) -> Record:
             "Unsupported .fixctl.toml",
             "Review the schema and migrate to version 2 before retrying.",
         )
-    verifier = cfg.get("verifier", {})
-    for section in ("project", "governance", "verifier"):
+    for section in ("project", "governance", "verifier", "forge"):
         require(isinstance(cfg.get(section, {}), dict), f"Invalid {section} section")
     require(
         type(cfg.get("governance", {}).get("require_seals", False)) is bool, "Expected boolean require_seals"
@@ -147,10 +146,9 @@ def settings(root: Path) -> Record:
             command is None or (isinstance(command, str) and (not command or command.strip())),
             "Expected a nonempty command",
         )
-    require(
-        type(verifier.get("timeout_seconds", 300)) is int and verifier.get("timeout_seconds", 300) > 0,
-        "Expected a positive verification timeout",
-    )
+    verifier = cfg.get("verifier", {})
+    timeout = verifier.get("timeout_seconds", 300)
+    require(type(timeout) is int and timeout > 0, "Expected a positive verification timeout")
     python = verifier.get("python", ["python3"])
     require(
         isinstance(python, list)
@@ -169,7 +167,7 @@ def settings(root: Path) -> Record:
         "Set verifier.environment_id before reusing isolated checks",
     )
     require(
-        cfg.get("verifier", {}).get("mode", "worktree") == "worktree",
+        verifier.get("mode", "worktree") == "worktree",
         "Move ephemeral setup and cleanup into the probe first",
     )
     require(cfg.get("forge", {}).get("auto_merge", "off") == "off", "Automatic merge is unsupported")

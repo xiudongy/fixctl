@@ -23,9 +23,9 @@ Update the CLI and installed skills together. Existing final review responses re
 
 ## Upgrading from 671bc8d
 
-Keep the existing shell probe and project commands for open tickets. Native regression tests are optional for new work. Install the new CLI once using your original install method. Run `fixctl doctor` and `fixctl update --dry-run` in each checkout, then `fixctl update`. Reconcile customized templates manually. Use `fixctl setup --runtime NAME` to add a new integration. Scripts using `fixctl init` still work. Only use `fixctl doctor --run-setup` after inspecting the configured command.
+Keep the existing shell probe and project commands for open tickets. Native regression tests are optional for new work. Install the new CLI once using your original install method. Run `fixctl doctor` and `fixctl update --dry-run` in each checkout, then `fixctl update`. Reconcile customized templates manually. Use `fixctl setup --runtime NAME` to add a new integration. Scripts using `fixctl init` still work.
 
-Consumers should use the exit code and parse JSON diagnostics on controller failures. A busy `next` now returns task=wait. Wait for the lock and re-read before dispatching work. For scripts that used `next --perf` or `next --timeline`, run `python3 -m tools.ticket_report --repo /path/to/project 468` from the fixctl source checkout. Add `--timeline` for events. The report JSON now appears directly on stdout. The controller remains the authority for approvals. Newer isolated retries can save completed jobs before an interruption. Unfinished jobs must run again. Stay on this version to finish tickets using native.json.
+Consumers should use the exit code and parse JSON diagnostics on controller failures. A busy `next` now returns task=wait. Wait for the lock and re-read before dispatching work. For scripts that used `next --perf` or `next --timeline`, run `python3 -m tools.ticket_report --repo /path/to/project 468` from the fixctl source checkout. Add `--timeline` for events. The report JSON now appears directly on stdout. The controller remains the authority for approvals. Stay on this version to finish tickets using native.json.
 
 ## Configuration
 

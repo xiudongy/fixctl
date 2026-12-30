@@ -31,13 +31,11 @@ Run these commands in the original checkout. Use a number, `GH-468` or the match
 
 ## Maintaining a project
 
-`init` remains an alias for `setup`. Repeating setup keeps existing configuration and local edits. Review the returned diagnostics and commit the project files your team shares.
+`init` remains an alias for `setup`. Repeating setup keeps existing configuration and local edits. Check `customized` for files that need a manual merge.
 
 Upgrade the CLI once using its original package manager. For a local `uv tool install .`, update the fixctl source checkout and run `uv tool install --force .` there. Then run `fixctl update --dry-run` and `fixctl update` in each configured project. These commands only use the installed templates. Files listed under `customized` need a manual merge, including unrecognized files from older installations.
 
 ## First verification
-
-`doctor` checks Git, configured test directories, runtime files, hooks and review configuration. Use the project's documentation and CI to choose test commands. After inspecting the project, `doctor --run-setup` explicitly runs trusted setup in a disposable checkout of local HEAD.
 
 For one new pytest or Node `node:test` regression, supply [native.json and a test file](docs/TECH-DESIGN.md#native-regression-tests) instead of a shell probe. Verify the expected failing assertion on base, then commit the exact test with the fix and verify again. Project tests remain mandatory.
 
@@ -59,7 +57,6 @@ One independent reviewer reads requirements, challenges the full diff, then insp
 
 | Goal | Command |
 | --- | --- |
-| Preview reuse and invalidation reasons | `fixctl next 468 --explain` |
 | Wait for an active ticket | `fixctl next 468 --wait 300` returns `task=wait` if still busy |
 | Resume with paths for one role | `fixctl next 468 --role fixer` (also `main`, `investigator`, `reviewer`) |
 | Locate failures in the current verification attempt | `fixctl next 468 --failed` |

@@ -15,31 +15,11 @@ The final condition takes precedence over another publication. A dirty worktree,
 
 ## Project maintenance
 
-`setup [--runtime NAME]` creates a missing version 2 config and appends the local artifact ignore rule once. The optional project installation writes the bundled Skill, roles, command and host hooks. `init` is a compatibility alias. Setup and update both return static diagnostics.
+`setup [--runtime NAME]` creates missing project files. `init` is an alias. `doctor` checks the config, test command presence, review settings and installed integrations without executing project commands. It cannot confirm dependencies or host events.
 
-`update` validates the project config and all installed integrations before writing. `update --dry-run` previews changes using the same local templates without modifying any files. Upgrade the CLI separately through the original installation method.
+`update --dry-run` previews the same integration changes as `doctor`. Run `update` to restore missing files and hooks and replace files matching their last installed digest in `skills/fixctl/.fixctl-install.json`. Merge `customized` files manually. Upgrade the CLI through its original package manager.
 
-Each runtime stores a version and managed file digests in `skills/fixctl/.fixctl-install.json`. Sync restores missing files, updates files matching their previous digest and adds missing hook registrations. Divergent files without a matching digest are listed under `customized` for manual review. Sync leaves obsolete files alone. The top-level `integrations` plan describes the proposed changes. `diagnostics.integrations` describes the state at the end of the command.
-
-## Preflight and recovery
-
-`doctor [--runtime NAME]` works before setup. It reads Git metadata, configured test directories and review settings. It checks installed Skills, reviewer roles and Hook registrations. For Claude, both the reviewer role and agent profile must be present. Runtime files alone cannot prove that the host emits the required events. Choose test commands from the project's documentation and CI. The default branch check uses the local origin/HEAD ref when available.
-
-`doctor --run-setup` is a separate opt-in for trusted repositories. It creates a temporary detached checkout of local HEAD, executes the configured worktree setup if present, requires a clean checkout on the same commit, then removes it. Setup receives FIXCTL_SIDE=base, FIXCTL_REPO_ROOT and a unique FIXCTL_RUN_ID. This preliminary check has no ticket directory, creates no ticket evidence and does not run tests. External effects of setup are the operator's responsibility.
-
-The CLI emits JSON on stdout. Controller failures emit a JSON diagnostic on stderr with code, message and next_action and exit 1. Argument errors and interrupts retain their own exit codes. Hook transports retain their native refusal format. Common recovery cases follow.
-
-| Code | Recovery |
-| --- | --- |
-| NO_TICKET, MISSING_PROBE, NO_PROJECT_TESTS | Initialize the ticket or complete its frozen inputs before RED |
-| SETUP_FAILED, PROBE_EXIT, INVALID_OBSERVATION, TEST_FAILED, TIMEOUT | Use `next N --failed --explain` to locate the phase and original log before retrying |
-| PYTEST_UNAVAILABLE | Inspect `verifier.python` and ensure pytest is installed in the detached checkout environment |
-| CONFIG_CHANGED, ORACLE_CHANGED | Inspect and restore the input or refresh deliberately |
-| MISSING_FIXER_RECEIPT, SELF_REVIEW | Let the identified fixer finish and use a different reviewer. If the host cannot provide completion events, report the missing prerequisite |
-| NEEDS_EVIDENCE | Supply the requested observation on this revision |
-| TICKET_BUSY | Wait with `next N --wait 300` and use its new state |
-
-`review_ready` means the controller can accept a review on the current evidence, subject to the named host or external integration being available. It never grants approval. If the project has no local integration or named fixer receipt, `next` can report `HOST_CAPABILITY_UNVERIFIED` on the named host channel. Confirm global hooks and agent completion events before dispatch. A detected but incomplete local integration still blocks dispatch with `NO_REVIEWER` when no other configured channel is ready. Missing author receipts can be reported even before GREEN. Sealed review checks the author before a host Write and rechecks it at completion. A refresh with unchanged HEAD and seals required on both sides can retain the matching fixer identity. Pending writes and prior approvals never carry over.
+Controller failures return JSON with `code`, `message` and `next_action` on stderr. Before dispatching review, check `review_ready` and `blocker`. For `HOST_CAPABILITY_UNVERIFIED`, confirm global host events. For `NO_REVIEWER`, repair the local integration or configure an external reviewer. Sealed tickets require a matching named fixer receipt. Refresh can retain it only on the same HEAD with seals still required. Approval always requires fresh evidence after refresh.
 
 ## Investigation
 
@@ -146,11 +126,9 @@ After a failure, inspect `fixctl next 468 --failed`, resolve the problem and ret
 
 The controller determines the test list once from the pinned configuration and the file names included in the probe digest. Each isolated test must execute its assigned command and retain its indexed log. On upgrade, run `verify` again for isolated receipts without `test_count`. The controller rechecks the command count and individual logs, reruns missing checks and requires review of the updated digest.
 
-The first failure or Ctrl-C cancels queued checks and stops active check process groups. `next --failed` reports the failing jobs and omits cancelled siblings. On Ctrl-C the CLI exits with status 130 after worker cleanup. Retry with `verify` after inspecting any external fixtures. An interrupted job earns no credit. Independent jobs already checkpointed under partial can be reused after input checks. A completed partial set still requires successful final collection before GREEN.
+An isolated failure stops concurrent and queued checks. Completed checks are saved together after the failure. Ctrl-C stops process groups and exits with status 130. Retry with `verify` to collect unsaved results.
 
-`next N --explain` previews the normal verification plan. Reuse requires a current receipt. Reasons include no_receipt, commit_changed, artifact_invalid and base_required. A forced rerun discards all reuse. The shared checkout is one fix_and_tests job. Independent mode lists one fix probe and one job per command. Never combine approvals across revisions.
-
-Verification runs in the foreground or under the host's background facility. The exclusive ticket lock prevents duplicate verification. During a run `next N` can return task=wait with the last reported phase and attempt ID. With `--wait SECONDS` it waits to acquire the lock, then recomputes the state. A timeout returns task=wait without cancelling the active run. A progress snapshot can be stale and cannot authorize a transition. Resume after interruption with next and verify. No background daemon or remote queue is required.
+A busy ticket returns `task=wait` from `next`. Use `next N --wait 300` to wait up to 300 seconds for the lock and read the current state.
 
 ## When to refresh
 
@@ -193,7 +171,7 @@ An outstanding question follows its commit across both `verify --rerun` and `sta
 
 ## Local views and measurements
 
-`next 468 --role main|investigator|fixer|reviewer` provides paths for one role. The reviewer starts with requirements alone. During evidence review use plain `next 468` to obtain the current digest and comparison pairs. `next 468 --failed` locates failed jobs in the latest recorded verification for the current ticket run and HEAD. Input failures report a phase and error code even when no job started. The view omits log contents. Use the original logs and CLI error to diagnose a failure.
+`next 468 --role main|investigator|fixer|reviewer` provides paths for one role. The reviewer starts with requirements alone. During evidence review use plain `next 468` to obtain the current digest and comparison pairs. `next 468 --failed` locates failed jobs in the latest recorded verification for the current ticket run and HEAD. The view omits log contents. Use the original logs and CLI error to diagnose a failure.
 
 Run the offline report from a fixctl source checkout with Python 3.12+. Pass the original project root and ticket number. The script reads the private Git ticket directory's `events.jsonl` and optional usage export. It works even when the ticket worktree is dirty or gone. It neither invokes verification nor grants delivery credit.
 
@@ -202,7 +180,7 @@ python3 -m tools.ticket_report --repo /path/to/project 468
 python3 -m tools.ticket_report --repo /path/to/project 468 --timeline
 ```
 
-The JSON report includes event counts, verification errors and total verification wall time, first RED, GREEN, review and approval timestamps, and time from start to first publication including pauses. Offline publication counts as local delivery. RED and GREEN are recorded when evidence is pinned, so a subsequent failure cannot hide a completed stage. The event log is best effort. Older logs may lack timestamps. The optional timeline includes raw events in recorded order. New records retain failed job details for recovery and omit per-phase timings and full plans.
+The report includes event counts, failed verification count, verification wall time, time to first publication including pauses and optional usage. The timeline contains raw events. Offline publication counts as local delivery.
 
 A host can append one JSON object per request to `.fixctl/468/usage.jsonl`. Use a unique request ID and input inclusive of cached tokens. Cached input and cost in millionths of a US dollar are optional.
 

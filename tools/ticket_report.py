@@ -45,13 +45,11 @@ def usage(t: Ticket) -> Record | None:
     )
 
 
-def report(t: Ticket, timeline: bool = False) -> Record:
+def report(t: Ticket, timeline: bool) -> Record:
     events = list(rows(t.private / "events.jsonl"))
     counts: dict[str, int] = {}
     attempts = []
     start = end = None
-    milestones: dict[str, float] = {}
-    errors: dict[str, int] = {}
     for row in events:
         kind = row.get("kind")
         if not isinstance(kind, str) or type(row.get("at")) not in (float, int):
@@ -59,18 +57,6 @@ def report(t: Ticket, timeline: bool = False) -> Record:
         counts[kind] = counts.get(kind, 0) + 1
         if kind == "verify" and type(row.get("seconds")) in (float, int):
             attempts.append(row)
-            for stage in ("red", "green"):
-                if row.get(stage) is True:
-                    milestones.setdefault(stage, row["at"])
-            error = row.get("error")
-            if isinstance(error, str):
-                errors[error] = errors.get(error, 0) + 1
-        if kind in ("red", "green"):
-            milestones.setdefault(kind, row["at"])
-        if kind in ("approve", "needs_evidence", "changes_requested"):
-            milestones.setdefault("review", row["at"])
-            if kind == "approve":
-                milestones.setdefault("approved", row["at"])
         if kind == "start" and start is None and type(row.get("opened")) in (float, int):
             start = row["opened"]
         if kind == "published" and end is None:
@@ -78,13 +64,6 @@ def report(t: Ticket, timeline: bool = False) -> Record:
     result: Record = dict(
         ticket=t.id,
         counts=counts,
-        milestones=milestones,
-        elapsed_seconds={
-            stage: round(at - start, 3)
-            for stage, at in milestones.items()
-            if start is not None and at >= start
-        },
-        verification_errors=errors,
         verification_seconds=round(sum(a["seconds"] for a in attempts), 3) if attempts else None,
         failed_verifications=sum(a.get("ok") is False for a in attempts),
         first_published_at=end,

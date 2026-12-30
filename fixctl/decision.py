@@ -6,15 +6,13 @@ import hashlib
 import json
 import shlex
 from dataclasses import asdict, dataclass
-from functools import cache
 from pathlib import Path
 
 from fixctl.errors import Blocked, diagnostic
 from fixctl.events import record
-from fixctl.integrations import integration_reports, ready_runtimes
-from fixctl.proof import explain as explain_plan
+from fixctl.integrations import detected, reviewer_ready
 from fixctl.proof import unchanged, valid
-from fixctl.store import Record, Ticket, digest, read, require, run, sha, write
+from fixctl.store import Record, Ticket, read, require, run, sha, write
 
 
 @dataclass(frozen=True)
@@ -94,31 +92,29 @@ def guidance(t: Ticket, result: Record, issue: Record) -> None:
         if not issue["seals"] and checked_reviewer(t, issue):
             result["next_action"] = f"fixctl verify {t.id} --review"
         else:
-            reports = integration_reports(t.root)
-            if reports and not ready_runtimes(reports):
+            runtimes = detected(t.root)
+            if runtimes and not any(reviewer_ready(t.root, name) for name in runtimes):
                 raise Blocked(
                     "NO_REVIEWER",
                     "Incomplete reviewer integration",
                     "Run fixctl doctor and repair the reviewer with fixctl update.",
                 )
-            if not reports and not (t.private / "fixer").is_file():
+            if not runtimes and not (t.private / "fixer").is_file():
                 result["warnings"] = ["HOST_CAPABILITY_UNVERIFIED"]
         result["review_ready"] = True
     except Blocked as exc:
         result.update(blocker=diagnostic(exc), next_action=exc.action)
 
 
-def observe(t: Ticket, *, explain: bool = False) -> Record:
+def observe(t: Ticket) -> Record:
     issue = t.load("issue")
     require(issue, "Run start first")
     base = issue["base"]
     proof = t.load("evidence")
-    files = unchanged(t, issue, proof)
-    head = t.check_head(base) if explain else t.head
-    # One read-only view can share digests. Never reuse them across commands or reviewer calls.
-    digest_of = cache(digest) if explain else digest
-    red = valid(t, proof.get("base", {}), base, digest_of=digest_of)
-    green = red and head != base and valid(t, proof.get("fix", {}), head, digest_of=digest_of)
+    unchanged(t, issue, proof)
+    head = t.head
+    red = valid(t, proof.get("base", {}), base)
+    green = red and head != base and valid(t, proof.get("fix", {}), head)
     receipt = sha(t.path / "evidence.json") if proof else ""
     review = t.load("review")
     verdict = ""
@@ -167,8 +163,6 @@ def observe(t: Ticket, *, explain: bool = False) -> Record:
         if not answers or answers[-1]["request_digest"] != sha(t.path / "review.json"):
             result["needs_evidence"] = review["summary"]
     guidance(t, result, issue)
-    if explain:
-        result["verification"] = explain_plan(t, issue, proof, head, files, digest_of)
     return result
 
 
@@ -234,14 +228,7 @@ def submit_review(t: Ticket, data: Record, actor: str) -> None:
         review["request"] = data["request"]
     write(t.artifacts / f"review-{now['evidence']}.json", review)
     t.pin("review", review)
-    record(
-        t,
-        verdict or "needs_evidence",
-        head=now["head"],
-        run=t.load("issue")["run"],
-        evidence=now["evidence"],
-        findings=len(findings),
-    )
+    record(t, verdict or "needs_evidence", head=now["head"])
 
 
 def external_review(t: Ticket) -> None:

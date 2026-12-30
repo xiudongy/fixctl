@@ -8,8 +8,7 @@ from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 
-from fixctl import __version__
-from fixctl.store import Record, Ticket, read, write
+from fixctl.store import Record, Ticket
 
 
 def record(t: Ticket, kind: str, **fields: object) -> None:
@@ -17,9 +16,7 @@ def record(t: Ticket, kind: str, **fields: object) -> None:
     with suppress(OSError):
         if not path.is_symlink() and (not path.exists() or path.is_file()):
             with path.open("a") as stream:
-                stream.write(
-                    json.dumps(dict(kind=kind, at=time.time(), version=__version__, **fields)) + "\n"
-                )
+                stream.write(json.dumps(dict(kind=kind, at=time.time(), **fields)) + "\n")
 
 
 def rows(path: Path) -> Iterator[Record]:
@@ -42,24 +39,4 @@ def failures(t: Ticket, head: str) -> list[Record]:
             last = event
     if last.get("head") != head:
         return []
-    failed = [job for job in last.get("jobs", []) if not job.get("ok")]
-    if not failed and last.get("error"):
-        return [dict(phase=last.get("phase", "inputs"), error=last["error"])]
-    return failed
-
-
-def active(t: Ticket, **fields: object) -> None:
-    """Atomic last-known phase while the exclusive lock is held. Never grants credit."""
-
-    with suppress(OSError):
-        write(t.private / "active", dict(at=time.time(), **fields))
-
-
-def busy(t: Ticket) -> Record:
-    result: Record = dict(ticket=t.id, task="wait", next_action=f"fixctl next {t.id} --wait 60")
-    with suppress(OSError, ValueError):
-        info = read(t.private / "active")
-        result["activity"] = {
-            k: info[k] for k in ("at", "attempt", "started", "head", "side", "phase", "run") if k in info
-        }
-    return result
+    return [job for job in last.get("jobs", []) if not job.get("ok")]
