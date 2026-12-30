@@ -41,7 +41,9 @@ Upgrade the CLI once using its original package manager. For a local `uv tool in
 
 For one new pytest or Node `node:test` regression, supply [native.json and a test file](docs/TECH-DESIGN.md#native-regression-tests) instead of a shell probe. Verify the expected failing assertion on base, then commit the exact test with the fix and verify again. Project tests remain mandatory.
 
-Check `review_ready`, `blocker` and `next_action` before dispatching a reviewer. In sealed mode use a named fixer from the first edit. Refresh on the same HEAD preserves its author receipt if both tickets require seals. Fresh evidence and review remain mandatory.
+The pytest probe defaults to `python3`. Set `python = ["uv", "run", "python"]` under `[verifier]` in `.fixctl.toml` to use a project runner. Each detached checkout needs access to the interpreter and dependencies.
+
+Check `review_ready`, `blocker` and `next_action` before dispatching a reviewer. If `HOST_CAPABILITY_UNVERIFIED` appears, confirm that the host supplies named agent and completion events. In sealed mode use a named fixer from the first edit. Refresh on the same HEAD preserves its author receipt if both tickets require seals. Fresh evidence and review remain mandatory.
 
 ## Investigation and UI evidence
 

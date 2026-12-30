@@ -151,6 +151,13 @@ def settings(root: Path) -> Record:
         type(verifier.get("timeout_seconds", 300)) is int and verifier.get("timeout_seconds", 300) > 0,
         "Expected a positive verification timeout",
     )
+    python = verifier.get("python", ["python3"])
+    require(
+        isinstance(python, list)
+        and python
+        and all(isinstance(arg, str) and arg.strip() and "\0" not in arg for arg in python),
+        "Set verifier.python to a nonempty array of Python command arguments",
+    )
     isolated = verifier.get("isolated_checks", False)
     workers = verifier.get("workers", 1)
     environment = verifier.get("environment_id")

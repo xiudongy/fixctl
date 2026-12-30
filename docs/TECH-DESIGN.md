@@ -33,12 +33,13 @@ The CLI emits JSON on stdout. Controller failures emit a JSON diagnostic on stde
 | --- | --- |
 | NO_TICKET, MISSING_PROBE, NO_PROJECT_TESTS | Initialize the ticket or complete its frozen inputs before RED |
 | SETUP_FAILED, PROBE_EXIT, INVALID_OBSERVATION, TEST_FAILED, TIMEOUT | Use `next N --failed --explain` to locate the phase and original log before retrying |
+| PYTEST_UNAVAILABLE | Inspect `verifier.python` and ensure pytest is installed in the detached checkout environment |
 | CONFIG_CHANGED, ORACLE_CHANGED | Inspect and restore the input or refresh deliberately |
 | MISSING_FIXER_RECEIPT, SELF_REVIEW | Let the identified fixer finish and use a different reviewer. If the host cannot provide completion events, report the missing prerequisite |
 | NEEDS_EVIDENCE | Supply the requested observation on this revision |
 | TICKET_BUSY | Wait with `next N --wait 300` and use its new state |
 
-`review_ready` means the controller can accept a review on the current evidence, subject to the named host or external integration being available. It never grants approval. Missing author receipts can be reported even before GREEN. Sealed review checks the author before a host Write and rechecks it at completion. A refresh with unchanged HEAD and seals required on both sides can retain the matching fixer identity. Pending writes and prior approvals never carry over.
+`review_ready` means the controller can accept a review on the current evidence, subject to the named host or external integration being available. It never grants approval. If the project has no local integration or named fixer receipt, `next` can report `HOST_CAPABILITY_UNVERIFIED` on the named host channel. Confirm global hooks and agent completion events before dispatch. A detected but incomplete local integration still blocks dispatch with `NO_REVIEWER` when no other configured channel is ready. Missing author receipts can be reported even before GREEN. Sealed review checks the author before a host Write and rechecks it at completion. A refresh with unchanged HEAD and seals required on both sides can retain the matching fixer identity. Pending writes and prior approvals never carry over.
 
 ## Investigation
 
@@ -74,7 +75,16 @@ const { add } = require('../calc.cjs');
 test('adds', () => assert.equal(add(2, 3), 5, 'wrong sum'));
 ```
 
-1. Use the project's environment on PATH. The Python adapter invokes python3 with pytest installed. The Node adapter invokes node with its built-in test runner. The controller has no runner dependencies. Keep the required project test command or tests.sh. Include the new test in the project's normal test layout.
+The pytest adapter defaults to `["python3"]`. To select a launcher, configure its argument list in `.fixctl.toml` before starting a ticket.
+
+```toml
+[verifier]
+python = ["uv", "run", "python"]
+```
+
+Other options include `["poetry", "run", "python"]` and `[".venv/bin/python"]`. fixctl appends `-c` and the adapter directly, without shell expansion. Relative paths resolve inside each detached checkout. If using a local virtual environment, create it there with `project.worktree_setup_cmd` and keep it ignored by Git. The runner needs pytest and the project dependencies on both revisions. Node uses `node` on PATH.
+
+1. Keep the required project test command or tests.sh. Include the new test in the project's normal test layout. A Node `describe` suite may wrap the single case. Suite hook failures, skips and extra tests invalidate the result. Pytest retries must agree on the outcome and assertion, with successful setup and teardown for every attempt.
 2. Before editing the patch, run `verify N`. After setup the controller injects the new file into the temporary base only. The relative path must be absent on base and cannot traverse links. One named case must fail with an assertion whose message contains the literal failure string. Missing, skipped, extra, setup-failing or wrong tests receive no credit. The file is removed from the temporary base before checking Git cleanliness.
 3. Copy the test from repro to the same relative path in the ticket worktree, fix the cause and commit both. Run `verify N`. The committed file must match the frozen bytes. The same case must pass and all configured project checks must pass. The result maps to the defect AC-1. Inspect native.log, probe.log and ac.jsonl on both sides.
 4. The reviewer confirms the assertion actually distinguishes the defect and that the project suite collects the committed regression. Running a file directly cannot prove normal suite discovery. For custom runners, edits to existing tests, additional criteria, UI or external effects, use the shell protocol below.
@@ -136,7 +146,7 @@ After a failure, inspect `fixctl next 468 --failed`, resolve the problem and ret
 
 The controller determines the test list once from the pinned configuration and the file names included in the probe digest. Each isolated test must execute its assigned command and retain its indexed log. On upgrade, run `verify` again for isolated receipts without `test_count`. The controller rechecks the command count and individual logs, reruns missing checks and requires review of the updated digest.
 
-Malformed probe output fails verification while successful independent test receipts remain available for retry. Ctrl-C cancels queued checks and stops active check process groups. The CLI exits with status 130 after worker cleanup. Retry with `verify` after inspecting any external fixtures. An interrupted job earns no credit. Independent jobs already checkpointed under partial can be reused after input checks. A completed partial set still requires successful final collection before GREEN.
+The first failure or Ctrl-C cancels queued checks and stops active check process groups. `next --failed` reports the failing jobs and omits cancelled siblings. On Ctrl-C the CLI exits with status 130 after worker cleanup. Retry with `verify` after inspecting any external fixtures. An interrupted job earns no credit. Independent jobs already checkpointed under partial can be reused after input checks. A completed partial set still requires successful final collection before GREEN.
 
 `next N --explain` previews the normal verification plan. Reuse requires a current receipt. Reasons include no_receipt, commit_changed, artifact_invalid and base_required. A forced rerun discards all reuse. The shared checkout is one fix_and_tests job. Independent mode lists one fix probe and one job per command. Never combine approvals across revisions.
 

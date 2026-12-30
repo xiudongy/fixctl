@@ -1,5 +1,6 @@
 """Regression files must prove the expected failure and survive into the commit."""
 
+import json
 import os
 import shutil
 import sys
@@ -56,7 +57,10 @@ def patch(t, file):
 @pytest.mark.parametrize("runner", ["pytest", "node"])
 def test_native_delivery(native_ticket, runner):
     t = native_ticket
-    name = prepare(t, runner)
+    content = None
+    if runner == "node":
+        content = JS.replace("test('adds'", "test.describe('calculator', () => { test('adds'") + "});"
+    name = prepare(t, runner, content)
     cli(t, "verify")
     assert observe(t)["red"] and not (t.wt / name).exists()
     patch(t, name)
@@ -99,6 +103,9 @@ def test_wrong_red(native_ticket, content, change):
 @pytest.mark.parametrize(
     "body",
     [
+        "test.describe('suite',()=>{test('adds',()=>assert.fail('wrong sum'));test('extra',()=>{})})",
+        "test.describe('suite',()=>{test('adds',()=>assert.fail('wrong sum'));test.skip('extra',()=>{})})",
+        "test.describe('s',()=>{test.after(()=>{throw Error()});test('adds',()=>assert.fail('wrong sum'))})",
         "test.skip('adds',()=>{})",
         "test('adds',()=>{throw new Error('wrong sum')})",
         "test('other',()=>assert.fail('wrong sum'))",
@@ -109,3 +116,59 @@ def test_node_requires_named_assertion(native_ticket, body):
     prepare(t, "node", JS.split("test('adds'")[0] + body)
     cli(t, "verify", ok=False)
     assert not observe(t)["red"]
+
+
+def configure_python(t, argv):
+    with (t.root / ".fixctl.toml").open("a") as config:
+        config.write("[verifier]\npython=" + json.dumps(argv) + "\n")
+    cli(t, "start", "--offline", "--refresh")
+
+
+@pytest.mark.parametrize("argv", [["./missing/python"], [sys.executable, "-S"]])
+def test_missing_pytest_does_not_prove_red(native_ticket, argv, capsys):
+    t = native_ticket
+    configure_python(t, argv)
+    prepare(t)
+    capsys.readouterr()
+    cli(t, "verify", ok=False)
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] == "PYTEST_UNAVAILABLE" and "verifier.python" in error["next_action"]
+    assert not observe(t)["red"]
+
+
+@pytest.mark.parametrize("flaky_side", [None, "base", "fix"])
+def test_pytest_retries_require_consistent_results(native_ticket, monkeypatch, flaky_side):
+    t = native_ticket
+    configure_python(t, ["env", "RUNNER=project python", sys.executable])
+    # Simulate a retry plugin that only publishes the last attempt.
+    (t.private / "retry.py").write_text("""
+from _pytest.runner import runtestprotocol
+def pytest_runtest_protocol(item, nextitem):
+    item.retry = False
+    runtestprotocol(item, nextitem=nextitem, log=False)
+    item.retry = True
+    runtestprotocol(item, nextitem=nextitem)
+    return True
+""")
+    monkeypatch.setenv("PYTHONPATH", str(t.private))
+    monkeypatch.setenv("PYTEST_PLUGINS", "retry")
+    name = prepare(
+        t,
+        content=f"""
+import os
+from calc import add
+def test_total(request):
+    assert os.environ["RUNNER"] == "project python"
+    expected = 5
+    if os.environ["FIXCTL_SIDE"] == {flaky_side!r} and not request.node.retry:
+        expected = -1
+    assert add(2, 3) == expected, 'wrong sum'
+""",
+    )
+    cli(t, "verify", ok=flaky_side != "base")
+    if flaky_side == "base":
+        assert not observe(t)["red"]
+        return
+    patch(t, name)
+    cli(t, "verify", ok=flaky_side != "fix")
+    assert observe(t)["green"] == (flaky_side is None)

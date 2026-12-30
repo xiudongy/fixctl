@@ -206,17 +206,21 @@ def test_opt_in_setup(tmp_path, capsys, setup):
     assert not t.load("evidence")
 
 
-def test_review_channel_preflight(tmp_path):
+def test_review_channel_preflight(tmp_path, capsys):
     t = fixture(tmp_path)
     git(t.root, "config", "--local", "--unset", "fixctl.reviewer")
     cli(t, "start", "--offline", "--refresh")
     cli(t, "verify")
     fix(t)
     cli(t, "verify")
-    now = observe(t)
-    assert not now["review_ready"] and now["blocker"]["code"] == "NO_REVIEWER"
+    capsys.readouterr()
+    cli(t, "next", "--role", "main")
+    now = json.loads(capsys.readouterr().out)
+    assert now["review_ready"] and now["review_channel"] == "named_host"
+    assert now["warnings"] == ["HOST_CAPABILITY_UNVERIFIED"]
+    cli(t, "publish", ok=False)
     cli(t, "setup", "--runtime", "claude")
-    assert observe(t)["review_ready"]
+    assert observe(t)["review_ready"] and not observe(t).get("warnings")
     for rel in ("agents/fixctl-reviewer.md", "skills/fixctl/roles/reviewer.md"):
         (tmp_path / ".claude" / rel).unlink()
         now = observe(t)

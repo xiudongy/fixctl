@@ -56,6 +56,8 @@ def test_total():
     assert add(2, 3) == 5, "wrong sum"
 ```
 
+pytest probe 默认调用 `python3`。使用 uv 的项目可在 `.fixctl.toml` 的 `[verifier]` 下设置 `python = ["uv", "run", "python"]`。每个临时 checkout 都需要能访问解释器和依赖。
+
 先配置项目测试，或在同一个 repro 目录提供 `tests.sh`。在 base 上执行 `fixctl verify 468`。只有指定测试在断言处产生预期错误才获得 RED。修复时将测试原样复制到工单 worktree 的 `tests/test_total.py` 并一同提交。重新验证会核对提交中的测试、执行结果和项目测试。[Node 示例与适用边界](docs/TECH-DESIGN.md#native-regression-tests)。
 
 ## 调查与截图对比
@@ -86,7 +88,7 @@ Reviewer 在同一会话中先读需求，写下预期行为和一个反例，�
 
 需要[事后分析](docs/TECH-DESIGN.md#local-views-and-measurements)时，在 fixctl 源码目录运行 `python3 -m tools.ticket_report --repo /path/to/project 468`。加 `--timeline` 查看原始事件。
 
-派发 reviewer 前查看 `review_ready`、`blocker` 和 `next_action`。具名 fixer 要从第一次修改开始接手。同一 HEAD 且两次都要求 seals 时，refresh 保留当前作者凭据，仍需重新验证和审批。CLI 运行失败时 stderr 输出含 `code`、`message`、`next_action` 的 JSON。独立检查按完成进度保存，Ctrl-C 后可直接重试。仅完整结果可授权 review。
+派发 reviewer 前查看 `review_ready`、`blocker` 和 `next_action`。出现 `HOST_CAPABILITY_UNVERIFIED` 时，先确认宿主会发送具名 agent 身份和完成事件。具名 fixer 要从第一次修改开始接手。同一 HEAD 且两次都要求 seals 时，refresh 保留当前作者凭据，仍需重新验证和审批。CLI 运行失败时 stderr 输出含 `code`、`message`、`next_action` 的 JSON。独立检查失败或按下 Ctrl-C 时，控制器会停止剩余任务。重试时可复用已完成且仍有效的结果。仅完整结果可授权 review。
 
 默认按顺序验证。仅当 probe 和各项测试能分别在干净 checkout 中运行，且服务、数据和端口均隔离时，在 `.fixctl.toml` 中启用[独立重试](docs/TECH-DESIGN.md#isolated-checks)。环境、依赖或 fixture 变化时更新 `environment_id` 并执行 `start --refresh`。临时需要全量重跑可用 `verify --rerun`。
 

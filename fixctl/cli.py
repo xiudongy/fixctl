@@ -68,7 +68,7 @@ def view_ticket(t: Ticket, args: argparse.Namespace) -> Record:
             )
             view["order"] = ["issue.json", "base..head", "evidence.json"]
             return view
-        shared = ("author_mode", "review_channel", "review_ready", "next_action", "blocker")
+        shared = ("author_mode", "review_channel", "review_ready", "next_action", "blocker", "warnings")
         view.update({k: now[k] for k in shared if k in now})
         if role in ("investigator", "fixer"):
             view["probe"] = "artifacts/repro"

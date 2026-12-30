@@ -175,18 +175,23 @@ exit 2
     (failed,) = json.loads(out)["failures"]
     assert failed["phase"] == "tests-0" and failed["exit"] == 1
     assert "private-diagnostic" in (t.path / failed["log"]).read_text()
+    probe_finished = bool(t.load("evidence").get("partial", {}).get("run"))
     (t.path / "ready").touch()
     cli(t, "verify")
     assert observe(t)["task"] == "review"
     capsys.readouterr()
     cli(t, "next", "--failed")
     assert json.loads(capsys.readouterr().out)["failures"] == []
-    assert len(list(t.artifacts.glob("*/probe.log"))) == 2
+    assert len(list(t.artifacts.glob("*/probe.log"))) == (2 if probe_finished else 3)
 
 
 @pytest.mark.parametrize(
     "settings",
     [
+        'python="uv run python"',
+        "python=[]",
+        'python=["python", 1]',
+        'python=[" "]',
         "isolated_checks=true",
         "workers=2",
         "workers=0",

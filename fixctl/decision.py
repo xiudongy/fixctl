@@ -102,11 +102,7 @@ def guidance(t: Ticket, result: Record, issue: Record) -> None:
                     "Run fixctl doctor and repair the reviewer with fixctl update.",
                 )
             if not reports and not (t.private / "fixer").is_file():
-                raise Blocked(
-                    "NO_REVIEWER",
-                    "No independent review integration detected",
-                    "Confirm a named host integration or configure fixctl.reviewer and refresh.",
-                )
+                result["warnings"] = ["HOST_CAPABILITY_UNVERIFIED"]
         result["review_ready"] = True
     except Blocked as exc:
         result.update(blocker=diagnostic(exc), next_action=exc.action)

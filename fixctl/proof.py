@@ -149,7 +149,7 @@ def execute(
         try:
             # SIGINT reaches the controller, not the worker's separate process group.
             while cancel and proc.poll() is None:
-                if cancel.wait(0.05):
+                if cancel.wait(0.05) and proc.poll() is None:
                     raise CancelledError
             code = proc.wait()
             if code == -signal.SIGKILL:
@@ -203,6 +203,8 @@ def measure(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check: 
         result = run_check(t, commit, side, cfg, job, check)
         job["ok"] = True
     except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        if check.cancel:
+            check.cancel.set()
         job["error"] = diagnostic(exc)["code"]
         raise
     return result
@@ -279,8 +281,16 @@ def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check
         if check.probe:
             argv = ["bash", str(repro / "run.sh")]
             if spec:
-                argv = native.prepare(spec, repro, checkout, folder, side, env)
-            code = invoke("probe", argv, checkout)
+                argv = native.prepare(spec, repro, checkout, folder, side, env, cfg.get("verifier", {}))
+            pytest_probe = spec and spec["runner"] == "pytest"
+            try:
+                code = invoke("probe", argv, checkout)
+            except (FileNotFoundError, PermissionError) as exc:
+                if pytest_probe:
+                    raise native.pytest_unavailable() from exc
+                raise
+            if pytest_probe and code == native.PYTEST_IMPORT_ERROR:
+                raise native.pytest_unavailable()
             if code != (1 if side == "base" else 0):
                 raise Blocked("PROBE_EXIT", f"Unexpected {side} exit {code}, see {folder}", recovery)
             try:
@@ -507,7 +517,7 @@ def verify(t: Ticket, rerun: bool = False) -> None:
             head=head,
             ok=ok,
             error=error,
-            jobs=[job for job in jobs if not job["ok"]],
+            jobs=[job for job in jobs if "error" in job],
             phase="inputs" if not jobs else "verification",
             seconds=round(time.monotonic() - started, 3),
         )
@@ -539,7 +549,7 @@ def isolated_fix(
         require(t.head == head, "Commit changed during verification")
         t.pin("evidence", dict(proof, partial=receipts()))
 
-    errors = []
+    failure = None
     if any(parts):
         checkpoint()
     with ThreadPoolExecutor(max_workers=cfg["verifier"].get("workers", 1)) as pool:
@@ -552,8 +562,10 @@ def isolated_fix(
             for future in as_completed(futures):
                 try:
                     parts[futures[future]] = future.result()
+                except CancelledError:
+                    continue  # The worker that signalled cancellation reports the cause.
                 except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-                    errors.append(exc)
+                    failure = failure or exc
                 else:
                     # Another running setup may be replacing an input. Never pin an
                     # inconsistent snapshot. Both final paths recheck without suppression.
@@ -563,7 +575,8 @@ def isolated_fix(
             cancel.set()
             pool.shutdown(wait=True, cancel_futures=True)
             raise
-    if errors:
-        checkpoint()
-        raise errors[0]
+    if failure:
+        if any(parts):
+            checkpoint()
+        raise failure
     return receipts()

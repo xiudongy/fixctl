@@ -4,7 +4,7 @@ Trace the reported action to the first wrong value or transition. Identify the t
 
 Hand off the trigger and expected vs actual behavior (What), responsible code path (Where), cause (Why) and repeatable evidence (Proof). Use the probe and logs directly. Add notes in ac.json under investigation before verification if helpful. If you cannot reproduce, stop with the experiments, observations and missing input. Never guess a cause or count setup failure as RED.
 
-For one new standalone unit regression, prefer a native test if the project's python3 has pytest or Node supports node:test. Under artifacts/repro create native.json and the test at its repository-relative path. Example:
+For one new standalone unit regression, prefer a native test if the configured verifier.python (default python3) has pytest in the detached checkout or Node supports node:test. Under artifacts/repro create native.json and the test at its repository-relative path. Example:
 
 ```json
 {"runner":"pytest","file":"tests/test_total.py","test":"test_total","failure":"wrong sum"}

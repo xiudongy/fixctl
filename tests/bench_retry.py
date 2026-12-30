@@ -32,7 +32,6 @@ def trial(config: str) -> dict:
         cli(t, "publish")
         end = time.monotonic()
         probes = len(list(t.artifacts.glob("*/probe.log")))
-        assert probes == (2 if config else 3)
         return dict(
             first=round(retry - begin, 3),
             retry=round(end - retry, 3),

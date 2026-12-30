@@ -6,30 +6,37 @@ import json
 import re
 from pathlib import Path
 
+from fixctl.errors import Blocked
 from fixctl.store import Record, git, read, require, sha
 
 # These small adapters run inside the project runtime. Don't import project dependencies
 # into the controller. Capture structured runner events, never infer failures from stdout.
-_PYTEST = """
-import json, pathlib, sys, pytest
+PYTEST_IMPORT_ERROR = 86  # Outside pytest's own exit codes.
+_PYTEST = f"""
+import json, pathlib, sys
+try:
+    import pytest
+except ImportError as exc:
+    print(exc, file=sys.stderr)
+    sys.exit({PYTEST_IMPORT_ERROR})
 
 class Results:
     def __init__(self):
-        self.rows = []
+        self.phases = {{"setup": [], "call": [], "teardown": []}}
 
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_makereport(self, item, call):
+        report = (yield).get_result()
         exc = call.excinfo
-        self.rows.append(dict(file=str(item.path), name=item.name, phase=call.when,
-                              failed=exc is not None,
-                              assertion=str(exc.value) if exc and exc.errisinstance(AssertionError) else None))
-
-    def pytest_runtest_logreport(self, report):
-        self.rows.append(dict(phase="report", outcome=report.outcome,
-                              xfail=hasattr(report, "wasxfail")))
+        row = dict(outcome=report.outcome, xfail=hasattr(report, "wasxfail"), failed=exc is not None)
+        if call.when == "call":
+            row.update(file=str(item.path), name=item.name, count=item.session.testscollected,
+                       assertion=str(exc.value) if exc and exc.errisinstance(AssertionError) else None)
+        self.phases[call.when].append(row)
 
 results = Results()
 code = pytest.main(["-p", "no:cacheprovider", "-q", "--", sys.argv[1]], plugins=[results])
-pathlib.Path(sys.argv[2]).write_text(json.dumps(results.rows))
+pathlib.Path(sys.argv[2]).write_text(json.dumps(results.phases))
 sys.exit(code)
 """
 
@@ -39,8 +46,10 @@ module.exports = async function* (events) {
   for await (const { type, data } of events) {
     if (type === 'test:pass' || type === 'test:fail') {
       const error = data.details?.error;
-      const row = {file:data.file, name:data.name, failed:type === 'test:fail',
-        skipped:'skip' in data || 'todo' in data || data.details?.type === 'suite',
+      const skipped = 'skip' in data || 'todo' in data;
+      if (data.details?.type === 'suite' && !skipped &&
+          (type === 'test:pass' || error?.failureType === 'subtestsFailed')) continue;
+      const row = {file:data.file, name:data.name, failed:type === 'test:fail', skipped,
         assertion:error?.failureType === 'testCodeFailure' && error.cause?.code === 'ERR_ASSERTION'
           ? error.cause.message : null};
       fs.appendFileSync(process.env.FIXCTL_NATIVE_RESULTS, JSON.stringify(row)+'\\n');
@@ -76,7 +85,7 @@ def specification(repro: Path) -> Record:
 
 
 def prepare(
-    spec: Record, repro: Path, checkout: Path, folder: Path, side: str, env: dict[str, str]
+    spec: Record, repro: Path, checkout: Path, folder: Path, side: str, env: dict[str, str], verifier: Record
 ) -> list[str]:
     name = spec["file"]
     target = checkout / name
@@ -97,11 +106,19 @@ def prepare(
         )
     output = folder / "native.log"
     if spec["runner"] == "pytest":
-        return ["python3", "-c", _PYTEST, name, str(output)]
+        return [*verifier.get("python", ["python3"]), "-c", _PYTEST, name, str(output)]
     reporter = folder / "reporter.cjs"
     reporter.write_text(_NODE)
     env["FIXCTL_NATIVE_RESULTS"] = str(output)
     return ["node", "--test", "--test-reporter=" + reporter.as_uri(), name]
+
+
+def pytest_unavailable() -> Blocked:
+    return Blocked(
+        "PYTEST_UNAVAILABLE",
+        "Cannot launch Python or import pytest",
+        "Check verifier.python and install pytest in the detached checkout environment.",
+    )
 
 
 def collect(spec: Record, repro: Path, checkout: Path, folder: Path, side: str) -> None:
@@ -116,16 +133,20 @@ def collect(spec: Record, repro: Path, checkout: Path, folder: Path, side: str) 
     require(output.is_file() and not output.is_symlink(), "Missing native test events. Inspect probe.log")
     failed = side == "base"
     if spec["runner"] == "pytest":
-        rows = json.loads(output.read_bytes())
+        phases = json.loads(output.read_bytes())
+        calls = phases["call"]
+        passed = dict(outcome="passed", xfail=False, failed=False)
+        # A retry can confirm an observation, never erase a different outcome.
         require(
-            isinstance(rows, list)
-            and len(rows) == 6
-            and [r["phase"] for r in rows] == ["setup", "report", "call", "report", "teardown", "report"]
-            and [r["outcome"] for r in rows[1::2]] == ["passed", "failed" if failed else "passed", "passed"]
-            and not any(r["xfail"] for r in rows[1::2]),
-            "Expected one executed pytest case without skip or xfail",
+            calls
+            and phases["setup"] == phases["teardown"] == [passed] * len(calls)
+            and all(call == calls[0] for call in calls)
+            and calls[0]["count"] == 1
+            and not calls[0]["xfail"]
+            and calls[0]["outcome"] == ("failed" if failed else "passed"),
+            "Expected one consistent pytest case without skip or xfail",
         )
-        row = rows[2]
+        row = calls[0]
     else:
         rows = [json.loads(line) for line in output.read_bytes().splitlines()]
         require(
