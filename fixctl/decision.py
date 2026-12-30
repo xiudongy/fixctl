@@ -9,8 +9,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from fixctl.errors import Blocked, diagnostic
+from fixctl.integrations import integration_reports, ready_runtimes
 from fixctl.metrics import record
-from fixctl.preflight import runtime_files
 from fixctl.proof import unchanged, valid
 from fixctl.store import Record, Ticket, read, require, run, sha, write
 
@@ -54,6 +54,17 @@ def check_author(t: Ticket, head: str, actor: str | None = None) -> None:
         )
 
 
+def checked_reviewer(t: Ticket, issue: Record) -> str:
+    program = t.reviewer()
+    if hashlib.sha256(program.encode()).hexdigest() != issue["reviewer"]:
+        raise Blocked(
+            "REVIEWER_CHANGED",
+            "External reviewer configuration changed",
+            "Inspect configuration and start --refresh or use a named host reviewer.",
+        )
+    return program
+
+
 def guidance(t: Ticket, result: Record, issue: Record) -> None:
     task = result["task"]
     result["review_ready"] = False
@@ -73,30 +84,21 @@ def guidance(t: Ticket, result: Record, issue: Record) -> None:
         return
     try:
         check_author(t, result["head"])
-        if task == "review":
-            if result.get("needs_evidence"):
+        if task != "review":
+            return
+        if result.get("needs_evidence"):
+            action = f"fixctl verify {t.id} --supplement FILE"
+            raise Blocked("NEEDS_EVIDENCE", "Answer the pending observation request", action)
+        if not issue["seals"]:
+            if checked_reviewer(t, issue):
+                result["next_action"] = f"fixctl verify {t.id} --review"
+            elif not (t.private / "fixer").is_file() and not ready_runtimes(integration_reports(t.root)):
                 raise Blocked(
-                    "NEEDS_EVIDENCE",
-                    "Answer the pending observation request",
-                    f"fixctl verify {t.id} --supplement FILE",
+                    "NO_REVIEWER",
+                    "No independent review integration detected",
+                    "Confirm a named host integration or configure fixctl.reviewer and refresh.",
                 )
-            if not issue["seals"]:
-                program = t.reviewer()
-                if hashlib.sha256(program.encode()).hexdigest() != issue["reviewer"]:
-                    raise Blocked(
-                        "REVIEWER_CHANGED",
-                        "External reviewer configuration changed",
-                        "Inspect configuration and start --refresh or use a named host reviewer.",
-                    )
-                if program:
-                    result["next_action"] = f"fixctl verify {t.id} --review"
-                elif not runtime_files(t.root) and not (t.private / "fixer").is_file():
-                    raise Blocked(
-                        "NO_REVIEWER",
-                        "No independent review integration detected",
-                        "Confirm a named host integration or configure fixctl.reviewer and refresh.",
-                    )
-            result["review_ready"] = True
+        result["review_ready"] = True
     except Blocked as exc:
         result.update(blocker=diagnostic(exc), next_action=exc.action)
 
@@ -242,12 +244,7 @@ def external_review(t: Ticket) -> None:
     issue = t.load("issue")
     check_author(t, request["head"])
     require(not issue["seals"], "Use named host agents for sealed review")
-    program = t.reviewer()
-    require(
-        hashlib.sha256(program.encode()).hexdigest() == issue["reviewer"],
-        "Reviewer configuration changed. Inspect and start --refresh",
-    )
-    command = shlex.split(program)
+    command = shlex.split(checked_reviewer(t, issue))
     if not command:
         raise Blocked(
             "NO_REVIEWER",

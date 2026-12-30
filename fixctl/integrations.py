@@ -1,6 +1,7 @@
 """Plan and apply project integrations from the bundled templates."""
 
 import hashlib
+from dataclasses import dataclass
 from pathlib import Path
 
 from fixctl import __version__
@@ -28,21 +29,24 @@ PRE_MANIFEST = {
     "skills/fixctl/roles/reviewer.md": {"43e7c0b15f88925825192e5f14089debd06e37ca1090c7d0715882f43e14ef89"},
     "agents/fixctl-reviewer.md": {"2bdd15a33b162dd6a19f5b8d750b06cc5819b620914526e6ce32db29faec8760"},
 }
+RETIRED = {
+    "skills/fixctl/roles/reproducer.md": "722c4693b61dfe8a354c8af4e5277fdb0ace6652139fc1861dc98372947003b5",
+    "agents/fixctl-reproducer.md": "26cd64436a5c57767adb096499994e715fb830c76a4d3906321f3ff75854607f",
+}
 MANIFEST = "skills/fixctl/.fixctl-install.json"
+SKILL = "skills/fixctl/SKILL.md"
 
 
 def detected(root: Path) -> list[str]:
     return [
         name
         for name, (folder, commands, _) in RUNTIMES.items()
-        if any(
-            (root / folder / path).is_file()
-            for path in (MANIFEST, "skills/fixctl/SKILL.md", f"{commands}/fixctl.md")
-        )
+        if any((root / folder / path).is_file() for path in (MANIFEST, SKILL, f"{commands}/fixctl.md"))
     ]
 
 
-def add_hooks(data: Record, agy: bool) -> list[str]:
+def add_hooks(data: Record, runtime: str) -> list[str]:
+    agy = runtime == "antigravity"
     missing = []
     hooks = data.setdefault("fixctl" if agy else "hooks", {})
     require(isinstance(hooks, dict), "Invalid runtime hooks")
@@ -65,83 +69,105 @@ def add_hooks(data: Record, agy: bool) -> list[str]:
 def templates(runtime: str) -> dict[Path, str]:
     folder, commands, _ = RUNTIMES[runtime]
     skill = Path(__file__).parent / "skill"
-    files = {
-        Path("skills") / "fixctl" / p.relative_to(skill): p.read_text() for p in sorted(skill.rglob("*.md"))
-    }
-    files[Path(commands) / "fixctl.md"] = (
-        f"Read {folder}/skills/fixctl/SKILL.md and follow it for $ARGUMENTS.\n"
-    )
-    if runtime == "claude":
-        for role in sorted((skill / "roles").glob("*.md")):
-            files[Path("agents") / f"fixctl-{role.name}"] = (
-                f"---\nname: fixctl-{role.stem}\ndescription: Independent fixctl {role.stem}\n---\n\n"
-                + role.read_text()
+    files = {Path(commands) / "fixctl.md": f"Read {folder}/{SKILL} and follow it for $ARGUMENTS.\n"}
+    for source in sorted(skill.rglob("*.md")):
+        body = source.read_text()
+        files[Path(SKILL).parent / source.relative_to(skill)] = body
+        if runtime == "claude" and source.parent == skill / "roles":
+            role = source.stem
+            files[Path("agents") / f"fixctl-{source.name}"] = (
+                f"---\nname: fixctl-{role}\ndescription: Independent fixctl {role}\n---\n\n{body}"
             )
     return files
 
 
-def integration(root: Path, runtime: str, *, apply: bool = False) -> Record:
+@dataclass
+class InstallPlan:
+    """Keep pending writes private. Only the report goes to stdout."""
+
+    report: Record
+    files: dict[Path, str]
+    settings: dict[Path, Record]
+    retire: list[Path]
+
+    def apply(self) -> None:
+        for path, body in self.files.items():
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text(body)
+        for path in self.retire:
+            path.unlink()
+        for path, data in self.settings.items():
+            write(path, data)
+
+
+def plan_install(root: Path, runtime: str) -> InstallPlan:
     folder, _, config = RUNTIMES[runtime]
     base = root / folder
-    manifest = base / MANIFEST
-    config_file = base / config
+    manifest, hooks = base / MANIFEST, base / config
     files = templates(runtime)
-    for path in (manifest, config_file, *(base / name for name in files)):
+    for path in (manifest, hooks, *(base / name for name in files)):
         require(
             path.resolve() == path and (not path.exists() or path.is_file()), f"Unsafe runtime path {path}"
         )
-    data = read(config_file) if config_file.exists() else {}
-    missing_hooks = add_hooks(data, runtime == "antigravity")
+
+    data = read(hooks) if hooks.exists() else {}
+    missing = add_hooks(data, runtime)
     prior = read(manifest) if manifest.exists() else {}
     previous = prior.get("files", {})
     require(isinstance(previous, dict), "Invalid fixctl install manifest")
-    current = {}
-    changes = {}
-    customized = []
+    managed: dict[str, str] = {}
+    changes, customized = {}, []
     for rel, body in files.items():
-        path = base / rel
-        name = str(rel)
+        path, name = base / rel, str(rel)
         expected = hashlib.sha256(body.encode()).hexdigest()
         installed = sha(path) if path.exists() else None
+        if installed and installed not in (expected, previous.get(name), *PRE_MANIFEST.get(name, ())):
+            customized.append(name)
+            continue
+        managed[name] = expected
         if installed != expected:
-            if (
-                installed
-                and installed != previous.get(name)
-                and installed not in PRE_MANIFEST.get(name, set())
-            ):
-                customized.append(name)
-                continue
             changes[name] = "replace" if installed else "create"
-        current[name] = expected
-    target = dict(version=__version__, files=current)
-    # Only retire unmodified files installed by the five-command release.
-    legacy = {
-        base
-        / "skills/fixctl/roles/reproducer.md": "722c4693b61dfe8a354c8af4e5277fdb0ace6652139fc1861dc98372947003b5",
-        base
-        / "agents/fixctl-reproducer.md": "26cd64436a5c57767adb096499994e715fb830c76a4d3906321f3ff75854607f",
-    }
-    retire = [p for p, digest in legacy.items() if p.is_file() and p.resolve() == p and sha(p) == digest]
-    if apply:
-        for name in changes:
-            dest = base / name
-            dest.parent.mkdir(exist_ok=True, parents=True)
-            dest.write_text(files[Path(name)])
-        if missing_hooks:
-            write(config_file, data)
-        for path in retire:
-            path.unlink()
-        if prior != target:
-            write(manifest, target)
-    return dict(
+
+    retire = []
+    for name, digest in RETIRED.items():
+        path = base / name
+        if path.is_file() and path.resolve() == path and sha(path) == digest:
+            retire.append(name)
+    target = dict(version=__version__, files=managed)
+    settings = {hooks: data} if missing else {}
+    if prior != target:
+        settings[manifest] = target
+    report = dict(
         version=prior.get("version"),
         files=changes,
-        missing_hooks=missing_hooks,
+        missing_hooks=missing,
         customized=customized,
-        retire=[str(p.relative_to(base)) for p in retire],
-        needs_sync=bool(changes or missing_hooks or retire or prior != target),
+        retire=retire,
+        needs_sync=bool(changes or retire or settings),
+    )
+    return InstallPlan(
+        report,
+        {base / name: files[Path(name)] for name in changes},
+        settings,
+        [base / name for name in retire],
     )
 
 
-def install(root: Path, runtime: str) -> None:
-    integration(root, runtime, apply=True)
+def integration_reports(root: Path) -> dict[str, Record]:
+    results = {}
+    for name in detected(root):
+        try:
+            results[name] = plan_install(root, name).report
+        except (OSError, ValueError, AttributeError, TypeError) as exc:
+            results[name] = dict(
+                error=str(exc), next_action=f"Inspect {RUNTIMES[name][0]} settings and paths."
+            )
+    return results
+
+
+def ready_runtimes(results: dict[str, Record]) -> list[str]:
+    return [
+        name
+        for name, r in results.items()
+        if "error" not in r and not r["missing_hooks"] and r["files"].get(SKILL) != "create"
+    ]

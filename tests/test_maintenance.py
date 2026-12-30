@@ -1,7 +1,6 @@
 """Maintenance must preserve project-owned configuration and local edits."""
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -69,7 +68,9 @@ def test_sync_plan_and_local_edits(tmp_path, command):
     status = command("doctor")
     assert status["runtime_files"] == ["codex"]
     assert "SYNC_RUNTIME" in status["warnings"]
-    plan = command("update", "--dry-run")["integrations"]["claude"]
+    preview = command("update", "--dry-run")
+    assert preview["diagnostics"] == status
+    plan = preview["integrations"]["claude"]
     assert plan["version"] == "0.0.1" and plan["missing_hooks"] == ["Stop"]
     assert plan["customized"] == ["agents/fixctl-reviewer.md"]
     assert plan["files"] == {"skills/fixctl/SKILL.md": "replace", "skills/fixctl/roles/fixer.md": "create"}
@@ -130,34 +131,41 @@ def test_manager_handoff(command, tmp_path, monkeypatch, owner):
     monkeypatch.setattr(sys, "prefix", str(tmp_path / "fixctl"))
     calls = []
 
-    def run(args, **kwargs):
+    def run(cwd, *args, **kwargs):
         calls.append(args)
-        assert kwargs["cwd"] != str(tmp_path)
+        assert cwd != tmp_path
         if args[0] == sys.executable:
-            assert args[1:] == ["-I", "-m", "fixctl", "--repo", str(tmp_path), "update", "--sync-only"]
-            return subprocess.CompletedProcess(args, 0, '{"diagnostics":{"cli_version":"next"}}')
-        return subprocess.CompletedProcess(args, 0, str(tmp_path))
+            assert args[1:] == ("-I", "-m", "fixctl", "--repo", str(tmp_path), "update", "--sync-only")
+            return '{"diagnostics":{"cli_version":"next"}}'
+        return str(tmp_path)
 
+    monkeypatch.setattr(update, "run", run)
     assert command("update", "--dry-run")["cli"]["action"] == "upgrade"
-    # Isolate the manager subprocess from Git used by diagnostics.
-    monkeypatch.setattr(update, "subprocess", type("Runner", (), {"run": staticmethod(run)}))
+    assert not calls
     result = command("update")
     assert calls[1][0] == owner and "upgrade" in calls[1] and calls[1][-1] == "fixctl"
     assert result["diagnostics"]["cli_version"] == "next"
     assert not (tmp_path / ".codex/hooks.json").exists()
 
 
-def test_failed_upgrade_does_not_sync(command, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["UPGRADE_FAILED", "MANAGER_MISMATCH", "SYNC_FAILED"])
+def test_failed_upgrade_does_not_sync(command, tmp_path, monkeypatch, failure):
     command("setup", "--runtime", "codex")
     (tmp_path / ".codex/hooks.json").unlink()
     monkeypatch.setattr(update, "manager", lambda: "uv")
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "fixctl"))
     before = files(tmp_path)
 
-    def fail(*args, **kwargs):
-        raise subprocess.CalledProcessError(1, "uv")
+    def run(cwd, *args, **kwargs):
+        if args == ("uv", "tool", "dir"):
+            return str(tmp_path / "other" if failure == "MANAGER_MISMATCH" else tmp_path)
+        assert failure != "MANAGER_MISMATCH"
+        if failure == "UPGRADE_FAILED" or args[0] == sys.executable:
+            raise ValueError("tool failed")
+        return ""
 
-    monkeypatch.setattr(subprocess, "run", fail)
-    assert command("update", ok=False)["code"] == "UPGRADE_FAILED"
+    monkeypatch.setattr(update, "run", run)
+    assert command("update", ok=False)["code"] == failure
     assert files(tmp_path) == before
 
 

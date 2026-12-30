@@ -11,9 +11,13 @@ from pathlib import Path
 from fixctl.core.shell import WRITE_TOOLS, check_shell_command
 from fixctl.decision import check_author, observe, submit_review
 from fixctl.errors import Blocked, diagnostic
-from fixctl.integrations import install as install
+from fixctl.integrations import plan_install
 from fixctl.proof import unchanged, valid
 from fixctl.store import Record, Ticket, read, require, settings, sha, write
+
+
+def install(root: Path, runtime: str) -> None:
+    plan_install(root, runtime).apply()
 
 
 def stop(root: Path, actor: str, role: str) -> None:

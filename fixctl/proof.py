@@ -172,10 +172,15 @@ class Check:
     native_probe: bool = False
 
 
-def checks(cfg: Record, files: frozenset[str]) -> tuple[Command, ...]:
+def project_commands(cfg: Record) -> list[tuple[str, str]]:
     commands = [(p.get("path", "."), p["test_cmd"]) for p in cfg.get("packages", []) if p.get("test_cmd")]
     if cfg.get("test_command"):
         commands.append((".", cfg["test_command"]))
+    return commands
+
+
+def checks(cfg: Record, files: frozenset[str]) -> tuple[Command, ...]:
+    commands = project_commands(cfg)
     if "tests.sh" in files:
         commands.append((".", 'bash "$FIXCTL_REPRO/tests.sh"'))
     if not commands:
@@ -207,31 +212,52 @@ def measure(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check: 
     return dict(result, seconds=job["seconds"])
 
 
+@contextlib.contextmanager
+def detached_checkout(root: Path, commit: str, name: str):
+    """Share the checkout lifecycle and cleanliness check across doctor and verify."""
+    with tempfile.TemporaryDirectory() as tmp:
+        checkout = Path(tmp).resolve() / name
+        git(root, "worktree", "add", "--detach", str(checkout), commit)
+        try:
+            yield checkout
+            require(
+                git(checkout, "status", "--branch", "--porcelain=v2").splitlines()
+                == [f"# branch.oid {commit}", "# branch.head (detached)"],
+                "Verification changed checkout",
+            )
+        finally:
+            git(root, "worktree", "remove", "--force", str(checkout))
+
+
+def check_environment(root: Path, side: str, run_id: str) -> dict[str, str]:
+    return dict(
+        os.environ,
+        FIXCTL_REPO_ROOT=str(root),
+        FIXCTL_SIDE=side,
+        FIXCTL_RUN_ID=run_id,
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+
+
 def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check: Check) -> Record:
     repro = t.artifacts / "repro"
     spec = native.specification(repro) if check.native_probe else None
-    acs = (
-        {"AC-1": dict(id="AC-1", kind="defect", level="unit")}
-        if spec
-        else criteria(repro)
-        if check.probe
-        else {}
-    )
+    acs = {}
+    if spec:
+        acs["AC-1"] = dict(id="AC-1", kind="defect", level="unit")
+    elif check.probe:
+        acs = criteria(repro)
     folder = t.artifacts / uuid4().hex
     folder.mkdir()
     job.update(run=folder.name, phase="checkout")
     statuses: Record = {}
     captures: Record = {}
-    timeout = int(cfg.get("verifier", {}).get("timeout_seconds", 300))
-    require(timeout > 0, "Expected a positive verification timeout")
-    env = dict(
-        os.environ,
+    timeout = cfg.get("verifier", {}).get("timeout_seconds", 300)
+    recovery = f"fixctl next {t.id} --failed"
+    env = check_environment(t.root, side, folder.name)
+    env.update(
         FIXCTL_TICKET_DIR=str(t.path),
-        FIXCTL_REPO_ROOT=str(t.root),
         FIXCTL_REPRO=str(repro),
-        PYTHONDONTWRITEBYTECODE="1",
-        FIXCTL_SIDE=side,
-        FIXCTL_RUN_ID=folder.name,
         FIXCTL_CAPTURE_DIR=str(folder),
         FIXCTL_AC_LOG=str(folder / "ac.jsonl"),
     )
@@ -241,15 +267,8 @@ def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check
         job.update(phase=phase, log=str(log.relative_to(t.path)), exit=None)
         begin = time.monotonic()
         try:
-            active(
-                t,
-                attempt=job["attempt"],
-                started=job["started"],
-                side=side,
-                phase=phase,
-                head=commit,
-                run=folder.name,
-            )
+            fields = ("attempt", "started", "side", "phase", "run")
+            active(t, head=commit, **{key: job[key] for key in fields})
             job["exit"] = execute(argv, cwd, env, timeout, log, check.cancel)
         except subprocess.TimeoutExpired:
             job["timeout"] = True
@@ -258,64 +277,38 @@ def run_check(t: Ticket, commit: str, side: str, cfg: Record, job: Record, check
             job.setdefault("phase_seconds", {})[phase] = round(time.monotonic() - begin, 3)
         return job["exit"]
 
-    with tempfile.TemporaryDirectory() as tmp:
-        checkout = Path(tmp).resolve() / folder.name
-        git(t.root, "worktree", "add", "--detach", str(checkout), commit)
-        try:
-            setup = cfg.get("project", {}).get("worktree_setup_cmd")
-            if setup:
-                if invoke("setup", ["bash", "-c", setup], checkout) != 0:
-                    raise Blocked("SETUP_FAILED", "Setup failed", f"fixctl next {t.id} --failed")
-                require(not git(checkout, "status", "--porcelain"), "Setup changed the checkout")
-            if check.probe:
-                argv = (
-                    native.prepare(spec, repro, checkout, folder, side, env)
-                    if spec
-                    else ["bash", str(repro / "run.sh")]
-                )
-                code = invoke("probe", argv, checkout)
-                if code != (1 if side == "base" else 0):
-                    raise Blocked(
-                        "PROBE_EXIT",
-                        f"Unexpected {side} exit {code}, see {folder}",
-                        f"fixctl next {t.id} --failed",
-                    )
-                try:
-                    if spec:
-                        native.collect(spec, repro, checkout, folder, side)
-                    statuses = observations(folder, acs, side, captures)
-                except (ValueError, KeyError, TypeError, AttributeError) as exc:
-                    raise Blocked("INVALID_OBSERVATION", str(exc), f"fixctl next {t.id} --failed") from exc
-            for i, rel, cmd in check.tests:
-                cwd = (checkout / rel).resolve()
-                require(cwd.is_relative_to(checkout.resolve()), "Project tests must run within the checkout")
-                if invoke(f"tests-{i}", ["bash", "-c", cmd], cwd) != 0:
-                    raise Blocked(
-                        "TEST_FAILED",
-                        f"Project tests failed in {rel}, see {folder}",
-                        f"fixctl next {t.id} --failed --explain",
-                    )
-                require((folder / f"tests-{i}.log").is_file(), f"Missing test log for {rel}")
-            require(
-                git(checkout, "status", "--branch", "--porcelain=v2").splitlines()
-                == [f"# branch.oid {commit}", "# branch.head (detached)"],
-                "Verification changed checkout",
-            )
-            checked: Record = {}
-            require(
-                not check.probe
-                or (observations(folder, acs, side, checked) == statuses and checked == captures),
-                "Observations changed during tests",
-            )
-        finally:
-            git(t.root, "worktree", "remove", "--force", str(checkout))
-    return dict(
-        commit=commit,
-        run=folder.name,
-        digest=digest(folder),
-        acs=statuses,
-        captures=captures,
-    )
+    with detached_checkout(t.root, commit, folder.name) as checkout:
+        setup = cfg.get("project", {}).get("worktree_setup_cmd")
+        if setup:
+            if invoke("setup", ["bash", "-c", setup], checkout) != 0:
+                raise Blocked("SETUP_FAILED", "Setup failed", recovery)
+            require(not git(checkout, "status", "--porcelain"), "Setup changed the checkout")
+        if check.probe:
+            argv = ["bash", str(repro / "run.sh")]
+            if spec:
+                argv = native.prepare(spec, repro, checkout, folder, side, env)
+            code = invoke("probe", argv, checkout)
+            if code != (1 if side == "base" else 0):
+                raise Blocked("PROBE_EXIT", f"Unexpected {side} exit {code}, see {folder}", recovery)
+            try:
+                if spec:
+                    native.collect(spec, repro, checkout, folder, side)
+                statuses = observations(folder, acs, side, captures)
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise Blocked("INVALID_OBSERVATION", str(exc), recovery) from exc
+        for i, rel, cmd in check.tests:
+            cwd = (checkout / rel).resolve()
+            require(cwd.is_relative_to(checkout.resolve()), "Project tests must run within the checkout")
+            if invoke(f"tests-{i}", ["bash", "-c", cmd], cwd) != 0:
+                message = f"Project tests failed in {rel}, see {folder}"
+                raise Blocked("TEST_FAILED", message, recovery + " --explain")
+            require((folder / f"tests-{i}.log").is_file(), f"Missing test log for {rel}")
+        checked: Record = {}
+        require(
+            not check.probe or (observations(folder, acs, side, checked) == statuses and checked == captures),
+            "Observations changed during tests",
+        )
+    return dict(commit=commit, run=folder.name, digest=digest(folder), acs=statuses, captures=captures)
 
 
 def valid(t: Ticket, side: Record, commit: str, *, test: int | None = None) -> bool:
