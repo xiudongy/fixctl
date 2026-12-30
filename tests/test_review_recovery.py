@@ -1,5 +1,6 @@
 """Regressions for isolated verification and evidence-request recovery."""
 
+import json
 import os
 import signal
 import subprocess
@@ -86,7 +87,7 @@ def test_request_follows_same_head_across_refresh(tmp_path, changed):
     assert observe(t)["task"] == "publish"
 
 
-def test_malformed_control_preserves_successful_test(tmp_path):
+def test_malformed_control_stops_queued_test(tmp_path):
     t = fixture(tmp_path, ISOLATED)
     repro = t.artifacts / "repro"
     acs = read(repro / "ac.json")
@@ -104,11 +105,10 @@ printf '{"ac":"AC-2","status":"pass","controls":%s}\\n' "$controls" """,
     cli(t, "verify")
     fix(t)
     cli(t, "verify", ok=False)
-    partial = t.load("evidence")["partial"]
+    assert not list(t.artifacts.glob("*/tests-0.log"))
     assert observe(t)["task"] == "verify"
     (t.path / "ready").touch()
     cli(t, "verify", "--review")
-    assert t.load("evidence")["fix"]["tests"] == partial["tests"]
     assert len(list(t.artifacts.glob("*/tests-0.log"))) == 1
 
 
@@ -158,3 +158,27 @@ wait
     assert git(t.root, "worktree", "list", "--porcelain").count("worktree ") == 2
     with t.locked():
         assert observe(t)["task"] == "verify"
+
+
+def test_failed_test_cancels_running_probe_and_queued_check(tmp_path, capsys):
+    t = fixture(
+        tmp_path,
+        """test_command = 'cd "$FIXCTL_TICKET_DIR"; while ! test -f started; do sleep .05; done; exit 1'
+"""
+        + ISOLATED
+        + "workers=2\ntimeout_seconds=5\n",
+    )
+    repro = t.artifacts / "repro"
+    with (repro / "run.sh").open("a") as probe:
+        probe.write('cd "$FIXCTL_TICKET_DIR"; touch started; sleep 2; touch finished\n')
+    cli(t, "verify")
+    fix(t)
+    capsys.readouterr()
+    cli(t, "verify", ok=False)
+    assert json.loads(capsys.readouterr().err)["code"] == "TEST_FAILED"
+    assert (t.path / "started").exists() and not (t.path / "finished").exists()
+    assert not list(t.artifacts.glob("*/tests-1.log"))
+    assert not t.load("evidence").get("partial", {}).get("run")
+    cli(t, "next", "--failed")
+    (failure,) = json.loads(capsys.readouterr().out)["failures"]
+    assert failure["phase"] == "tests-0"

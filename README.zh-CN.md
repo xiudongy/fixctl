@@ -11,20 +11,35 @@ Agent 定位并修复问题。fixctl 检查原问题能否复现、同一份验�
 ```sh
 uv tool install .
 cd /path/to/project
-fixctl init --runtime codex
+fixctl doctor
+fixctl setup --runtime codex
 ```
 
 项目集成支持 `codex`、`claude`、`antigravity`，只用 CLI 可省略 `--runtime`。先设置[独立审查渠道](docs/TECH-DESIGN.md#independent-review)。在 Agent 中调用 `$fixctl 468` 或 `/fixctl 468`。
 
 | 命令 | 行为 |
 | --- | --- |
-| `fixctl init` | 初始化配置，忽略本地工单数据 |
+| `fixctl setup` | 补齐项目配置，忽略本地工单数据。用 `--runtime NAME` 安装项目集成 |
+| `fixctl update` | 同步当前项目已安装的集成。用 `--dry-run` 预览 |
+| `fixctl doctor` | 只读检查项目、测试入口、review 渠道、已安装文件和 Hook |
 | `fixctl start 468` | 固定 Issue 与基准提交，创建或恢复隔离的 worktree |
 | `fixctl next 468` | 只读返回下一步和工单路径 |
 | `fixctl verify 468` | 执行复现脚本与项目测试。指定 `--review` 可调用预先配置的独立 reviewer |
 | `fixctl publish 468` | 在用户授权后创建或更新 Draft PR。用 `--dry-run` 预览 |
 
 从原 checkout 操作控制器。在返回的 worktree 内修代码。参数可用数字、`GH-468` 或完整 GitHub URL。Shell 中的 `'#468'` 要加引号。离线演练用 `fixctl start 468 --offline --title "合计错误"`，此模式只记录本地结果。
+
+## 项目维护
+
+`init` 保留为 `setup` 的兼容别名。重复执行会保留已有配置和本地修改。
+
+用原来的包管理器升级一次 CLI。如果最初使用 `uv tool install .`，先更新 fixctl 源码，再从源码目录运行 `uv tool install --force .`。然后在每个已配置的项目中运行 `fixctl update --dry-run` 预览，确认后执行 `fixctl update`。两个命令只使用当前安装的模板。列在 `customized` 的文件会保留，需要手动合并，其中包括无法确认来源的旧版文件。
+
+## 接入与原生回归测试
+
+针对一条新增 pytest 或 Node `node:test` 回归用例，在 `artifacts/repro/` 中放入 [native.json 和测试文件](docs/TECH-DESIGN.md#native-regression-tests)。先验证 base 上指定断言失败，再将原样测试和修复一起提交。项目测试仍须通过。
+
+pytest 默认调用 `python3`。使用 uv 时，可在 `.fixctl.toml` 的 `[verifier]` 下设置 `python = ["uv", "run", "python"]`。每个临时 checkout 都需要能访问解释器和依赖。
 
 ## 调查与截图对比
 
@@ -47,9 +62,13 @@ Reviewer 在同一会话中先读需求，写下预期行为和一个反例，�
 
 | 场景 | 命令 |
 | --- | --- |
+| 等待运行中的工单，最多 300 秒 | `fixctl next 468 --wait 300`，仍繁忙时返回 `task=wait` |
 | 恢复角色上下文 | `fixctl next 468 --role fixer`，另支持 `main`、`investigator` 和 `reviewer` |
 | 定位当前验证失败的日志 | `fixctl next 468 --failed` |
-| 查看首次交付耗时、返工次数和可选 Token 统计 | `fixctl next 468 --perf`，用 `--timeline` 展开事件 |
+
+需要[事后分析](docs/TECH-DESIGN.md#local-views-and-measurements)时，在 fixctl 源码目录运行 `python3 -m tools.ticket_report --repo /path/to/project 468`。加 `--timeline` 查看原始事件。
+
+派发 reviewer 前查看 `review_ready`、`blocker` 和 `next_action`。出现 `HOST_CAPABILITY_UNVERIFIED` 时，先确认宿主会发送具名 agent 身份和完成事件。具名 fixer 要从第一次修改开始接手。同一 HEAD 且两次都要求 seals 时，refresh 保留当前作者凭据，仍需重新验证和审批。CLI 运行失败时 stderr 输出含 `code`、`message`、`next_action` 的 JSON。独立检查失败时取消剩余任务，重试可复用已完成且仍有效的结果。Ctrl-C 会丢弃本次尚未保存的结果。
 
 默认按顺序验证。仅当 probe 和各项测试能分别在干净 checkout 中运行，且服务、数据和端口均隔离时，在 `.fixctl.toml` 中启用[独立重试](docs/TECH-DESIGN.md#isolated-checks)。环境、依赖或 fixture 变化时更新 `environment_id` 并执行 `start --refresh`。临时需要全量重跑可用 `verify --rerun`。
 

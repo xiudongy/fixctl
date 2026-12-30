@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -35,7 +37,7 @@ print(json.dumps(dict(head=request["head"],evidence=request["evidence"],verdict=
 
 def cli(t: Ticket, cmd: str, *flags: str, ok: bool = True) -> None:
     args = ["--repo", str(t.root), cmd]
-    if cmd != "init":
+    if cmd in ("start", "next", "verify", "publish"):
         args.append(t.id)
     result = main([*args, *flags])
     assert result == (0 if ok else 1), (cmd, flags, result)
@@ -50,7 +52,7 @@ def fixture(root: Path, config: str = "") -> Ticket:
     (root / "calc.py").write_text("def add(a,b): return a-b\n")
     (root / ".gitignore").write_text("__pycache__/\n")
     t = Ticket(root, "468")
-    cli(t, "init")
+    cli(t, "setup")
     if config:
         (root / ".fixctl.toml").write_text("version=2\n" + config)
     git(root, "add", "calc.py", ".gitignore", ".fixctl.toml")
@@ -87,3 +89,10 @@ def revision(t: Ticket) -> None:
     with (t.wt / "test_calc.py").open("a") as file:
         file.write("assert add(-2,1)==-1\n")
     git(t.wt, "commit", "-am", "additional regression")
+
+
+def report(t: Ticket, timeline: bool = False) -> dict:
+    args = [sys.executable, "-m", "tools.ticket_report", "--repo", str(t.root), t.id]
+    if timeline:
+        args.append("--timeline")
+    return json.loads(subprocess.check_output(args, cwd=Path(__file__).resolve().parents[1]))

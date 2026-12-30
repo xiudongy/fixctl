@@ -23,9 +23,15 @@ def fixed(ticket):
     return ticket
 
 
-def test_five_commands():
+def test_seven_commands_and_init_alias():
     parser = build_parser()
-    assert {k for a in parser._actions if a.choices for k in a.choices} == {
+    commands = next(a.choices for a in parser._actions if a.choices)
+    assert isinstance(commands, dict)
+    assert commands["init"] is commands["setup"]
+    assert set(commands) == {
+        "setup",
+        "doctor",
+        "update",
         "init",
         "start",
         "next",

@@ -13,11 +13,61 @@ A ticket has `issue.json`, `evidence.json`, `review.json` and `artifacts/`. The 
 
 The final condition takes precedence over another publication. A dirty worktree, changed frozen probe or damaged controller file stops the command with a diagnostic. `done` records a historical delivery. It makes no claim about subsequent PR state or CI.
 
+## Project maintenance
+
+`setup [--runtime NAME]` creates missing project files. `init` is an alias. `doctor` checks the config, test command presence, review settings and installed integrations without executing project commands. It cannot confirm dependencies or host events.
+
+`update --dry-run` previews the same integration changes as `doctor`. Run `update` to restore missing files and hooks and replace files matching their last installed digest in `skills/fixctl/.fixctl-install.json`. Merge `customized` files manually. Upgrade the CLI through its original package manager.
+
+Controller failures return JSON with `code`, `message` and `next_action` on stderr. Before dispatching review, check `review_ready` and `blocker`. For `HOST_CAPABILITY_UNVERIFIED`, confirm global host events. For `NO_REVIEWER`, repair the local integration or configure an external reviewer. Sealed tickets require a matching named fixer receipt. Refresh can retain it only on the same HEAD with seals still required. Approval always requires fresh evidence after refresh.
+
 ## Investigation
 
 An Investigator owns the four answers. The agent chooses how to get there, including reading callers and issue comments, setting up local services, testing hypotheses and reproducing on the pinned base. Use `artifacts/scratch/` for experiments. Put final inputs in `artifacts/repro/`. Keep the primary checkout and production code unchanged.
 
 Hand off What, Where, Why and Proof using the source, probe and logs. The example includes optional notes in `investigation`. A measured failure earns RED and freezes the entire probe, including any notes. The reviewer must challenge the diagnosis and request changes if evidence for any answer is missing. If reproduction fails, report the experiments, observations and missing input. Resume investigation when the input is available.
+
+## Native regression tests
+
+Use this mode for one new, independent unit test with a stable name and assertion message. Create `artifacts/repro/native.json` and the file specified by `file` under that same directory. Omit ac.json and run.sh. For pytest use the following pair.
+
+```json
+{"runner":"pytest","file":"tests/test_total.py","test":"test_total","failure":"wrong sum"}
+```
+
+```python
+from calc import add
+
+def test_total():
+    assert add(2, 3) == 5, "wrong sum"
+```
+
+For Node use a runtime with a streaming test reporter supporting structured assertion causes. For example, for a CommonJS module exporting add, use these files.
+
+```json
+{"runner":"node","file":"test/total.test.cjs","test":"adds","failure":"wrong sum"}
+```
+
+```js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { add } = require('../calc.cjs');
+test('adds', () => assert.equal(add(2, 3), 5, 'wrong sum'));
+```
+
+The pytest adapter defaults to `["python3"]`. To select a launcher, configure its argument list in `.fixctl.toml` before starting a ticket.
+
+```toml
+[verifier]
+python = ["uv", "run", "python"]
+```
+
+Other options include `["poetry", "run", "python"]` and `[".venv/bin/python"]`. fixctl appends `-c` and the adapter directly, without shell expansion. Relative paths resolve inside each detached checkout. If using a local virtual environment, create it there with `project.worktree_setup_cmd` and keep it ignored by Git. The runner needs pytest and the project dependencies on both revisions. Node uses `node` on PATH.
+
+1. Keep the required project test command or tests.sh. Include the new test in the project's normal test layout. A Node `describe` suite may wrap the single case. Suite hook failures, skips and extra tests invalidate the result. Pytest retries must agree on the outcome and assertion, with successful setup and teardown for every attempt.
+2. Before editing the patch, run `verify N`. After setup the controller injects the new file into the temporary base only. The relative path must be absent on base and cannot traverse links. One named case must fail with an assertion whose message contains the literal failure string. Missing, skipped, extra, setup-failing or wrong tests receive no credit. The file is removed from the temporary base before checking Git cleanliness.
+3. Copy the test from repro to the same relative path in the ticket worktree, fix the cause and commit both. Run `verify N`. The committed file must match the frozen bytes. The same case must pass and all configured project checks must pass. The result maps to the defect AC-1. Inspect native.log, probe.log and ac.jsonl on both sides.
+4. The reviewer confirms the assertion actually distinguishes the defect and that the project suite collects the committed regression. Running a file directly cannot prove normal suite discovery. For custom runners, edits to existing tests, additional criteria, UI or external effects, use the shell protocol below.
 
 ## Example probe
 
@@ -76,7 +126,9 @@ After a failure, inspect `fixctl next 468 --failed`, resolve the problem and ret
 
 The controller determines the test list once from the pinned configuration and the file names included in the probe digest. Each isolated test must execute its assigned command and retain its indexed log. On upgrade, run `verify` again for isolated receipts without `test_count`. The controller rechecks the command count and individual logs, reruns missing checks and requires review of the updated digest.
 
-Malformed probe output fails verification while successful independent test receipts remain available for retry. Ctrl-C cancels queued checks and stops active check process groups. The CLI exits with status 130 after worker cleanup. Retry with `verify` after inspecting any external fixtures. Interrupted runs earn no new credit.
+An isolated failure stops concurrent and queued checks. Completed checks are saved together after the failure. Ctrl-C stops process groups and exits with status 130. Retry with `verify` to collect unsaved results.
+
+A busy ticket returns `task=wait` from `next`. Use `next N --wait 300` to wait up to 300 seconds for the lock and read the current state.
 
 ## When to refresh
 
@@ -121,7 +173,14 @@ An outstanding question follows its commit across both `verify --rerun` and `sta
 
 `next 468 --role main|investigator|fixer|reviewer` provides paths for one role. The reviewer starts with requirements alone. During evidence review use plain `next 468` to obtain the current digest and comparison pairs. `next 468 --failed` locates failed jobs in the latest recorded verification for the current ticket run and HEAD. The view omits log contents. Use the original logs and CLI error to diagnose a failure.
 
-`next 468 --perf` includes a `perf` object with elapsed seconds from initial start through first successful publication (including pauses), counts of requests, verdicts and other events, and optional usage. Offline publication counts as a local delivery. `--timeline` includes events in recorded order. Verification seconds measure wall time within collection. Concurrent job durations overlap. Keep review waits and retries separate when interpreting results. The best-effort event log lives under the private Git ticket directory. Historical tickets can lack timestamps. No metrics authorize delivery.
+Run the offline report from a fixctl source checkout with Python 3.12+. Pass the original project root and ticket number. The script reads the private Git ticket directory's `events.jsonl` and optional usage export. It works even when the ticket worktree is dirty or gone. It neither invokes verification nor grants delivery credit.
+
+```sh
+python3 -m tools.ticket_report --repo /path/to/project 468
+python3 -m tools.ticket_report --repo /path/to/project 468 --timeline
+```
+
+The report includes event counts, failed verification count, verification wall time, time to first publication including pauses and optional usage. The timeline contains raw events. Offline publication counts as local delivery.
 
 A host can append one JSON object per request to `.fixctl/468/usage.jsonl`. Use a unique request ID and input inclusive of cached tokens. Cached input and cost in millionths of a US dollar are optional.
 
@@ -129,7 +188,7 @@ A host can append one JSON object per request to `.fixctl/468/usage.jsonl`. Use 
 {"ticket":"468","id":"req-1","input":2300,"cached":1800,"output":180,"cost_microusd":4200}
 ```
 
-Usage covers the exported requests only, including revisions if exported. Duplicate IDs count once. Check skipped rows for malformed, conflicting or foreign records. Missing cache or spend data stays unknown. For paired trials, save the `perf` object at first delivery on both sides and use `tests/compare_delivery.py` with one JSONL record per matched ticket containing `base` and `candidate`. Keep the host, model, effort and cache conditions comparable. Separately track missed defects, unsupported blocks and QA returns over equal observation windows.
+Usage covers the exported requests only, including revisions if exported. Duplicate IDs count once. Check skipped rows for malformed, conflicting or foreign records. Missing cache or spend data stays unknown. For paired trials, save the report JSON at first delivery on both sides and use `tests/compare_delivery.py` with one JSONL record per matched ticket containing `base` and `candidate`. Keep the host, model, effort and cache conditions comparable. Separately track missed defects, unsupported blocks and QA returns over equal observation windows.
 
 ## UI comparisons
 

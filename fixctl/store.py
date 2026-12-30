@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+from fixctl.errors import Blocked
 
 Record = dict[str, Any]
 
@@ -104,12 +107,55 @@ def check_user(root: Path, cfg: Record) -> None:
         )
 
 
+def reviewer_command(root: Path) -> str:
+    return git(root, "config", "--local", "--default", "", "--get", "fixctl.reviewer")
+
+
+def use_seals(cfg: Record) -> bool:
+    return bool(
+        cfg.get("governance", {}).get("require_seals", False) or os.environ.get("FIXCTL_AGENT_SEALS") == "1"
+    )
+
+
 def settings(root: Path) -> Record:
     file = root / ".fixctl.toml"
-    require(file.is_file() and not file.is_symlink(), "Run fixctl init first")
+    require(file.is_file() and not file.is_symlink(), "Run fixctl setup first")
     cfg = tomllib.loads(file.read_text())
-    require(cfg.get("version") in (1, 2), "Unsupported .fixctl.toml")
+    if cfg.get("version") not in (1, 2):
+        raise Blocked(
+            "UNSUPPORTED_CONFIG",
+            "Unsupported .fixctl.toml",
+            "Review the schema and migrate to version 2 before retrying.",
+        )
+    for section in ("project", "governance", "verifier", "forge"):
+        require(isinstance(cfg.get(section, {}), dict), f"Invalid {section} section")
+    require(
+        type(cfg.get("governance", {}).get("require_seals", False)) is bool, "Expected boolean require_seals"
+    )
+    require(
+        isinstance(cfg.get("packages", []), list)
+        and all(isinstance(p, dict) and isinstance(p.get("path", "."), str) for p in cfg.get("packages", [])),
+        "Invalid packages",
+    )
+    for command in (
+        cfg.get("test_command"),
+        cfg.get("project", {}).get("worktree_setup_cmd"),
+        *(p.get("test_cmd") for p in cfg.get("packages", [])),
+    ):
+        require(
+            command is None or (isinstance(command, str) and (not command or command.strip())),
+            "Expected a nonempty command",
+        )
     verifier = cfg.get("verifier", {})
+    timeout = verifier.get("timeout_seconds", 300)
+    require(type(timeout) is int and timeout > 0, "Expected a positive verification timeout")
+    python = verifier.get("python", ["python3"])
+    require(
+        isinstance(python, list)
+        and python
+        and all(isinstance(arg, str) and arg.strip() and "\0" not in arg for arg in python),
+        "Set verifier.python to a nonempty array of Python command arguments",
+    )
     isolated = verifier.get("isolated_checks", False)
     workers = verifier.get("workers", 1)
     environment = verifier.get("environment_id")
@@ -121,7 +167,7 @@ def settings(root: Path) -> Record:
         "Set verifier.environment_id before reusing isolated checks",
     )
     require(
-        cfg.get("verifier", {}).get("mode", "worktree") == "worktree",
+        verifier.get("mode", "worktree") == "worktree",
         "Move ephemeral setup and cleanup into the probe first",
     )
     require(cfg.get("forge", {}).get("auto_merge", "off") == "off", "Automatic merge is unsupported")
@@ -158,13 +204,24 @@ class Ticket:
         return meta / "fixctl" / self.id
 
     @contextmanager
-    def locked(self):
+    def locked(self, wait: int = 0):
         require(self.id == number(self.id), "Invalid ticket")
         for path in (self.path.parent, self.path, self.artifacts, self.wt.parent, self.wt, self.private):
             require(path.resolve() == path, f"Refusing linked path {path}")
         self.private.mkdir(parents=True, exist_ok=True)
         with (self.private / "lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            deadline = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError as exc:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise Blocked(
+                            "TICKET_BUSY", "Ticket is in use", f"fixctl next {self.id} --wait 60"
+                        ) from exc
+                    time.sleep(min(remaining, 0.1))
             yield
 
     def pin(self, name: str, data: Record) -> None:
@@ -189,9 +246,12 @@ class Ticket:
         require((self.wt / ".git").is_file(), "Ticket worktree unavailable")
         rows = git(self.wt, "status", "--branch", "--porcelain=v2", "--untracked-files=all").splitlines()
         require(f"# branch.head {self.branch}" in rows, "Unexpected ticket branch")
-        require(
-            all(row.startswith("# branch.") for row in rows), "Commit or remove uncommitted ticket changes"
-        )
+        if not all(row.startswith("# branch.") for row in rows):
+            raise Blocked(
+                "DIRTY_WORKTREE",
+                "Uncommitted ticket changes",
+                "Inspect git status in the ticket worktree and commit intended changes.",
+            )
         require(rows[0].startswith("# branch.oid "), "No ticket commit")
         return rows[0].split()[-1]
 
@@ -203,7 +263,7 @@ class Ticket:
         return head
 
     def reviewer(self) -> str:
-        return git(self.root, "config", "--local", "--default", "", "--get", "fixctl.reviewer")
+        return reviewer_command(self.root)
 
     def uploader(self) -> str:
         return git(self.root, "config", "--local", "--default", "", "--get", "fixctl.imageUploader")
@@ -260,6 +320,10 @@ class Ticket:
                 not (review.get("head") == head and review.get("verdict") == "changes_requested"),
                 "Resolve findings before restarting",
             )
+            fixer = self.private / "fixer"
+            keep_author = (
+                issue["seals"] and use_seals(cfg) and fixer.is_file() and read(fixer).get("head") == head
+            )
             backup = self.artifacts / ("previous-" + sha(self.path / "issue.json")[:16])
             backup.mkdir()
             for name in ("issue", "review", "evidence"):
@@ -271,8 +335,9 @@ class Ticket:
                 if path.is_file():
                     path.rename(backup / path.name)
                 (self.private / name).unlink(missing_ok=True)
-            for name in ("pending", "fixer"):
-                (self.private / name).unlink(missing_ok=True)
+            (self.private / "pending").unlink(missing_ok=True)
+            if not keep_author:
+                fixer.unlink(missing_ok=True)
         else:
             require(not self.path.exists() and not self.wt.exists(), "Refusing to reuse unmanaged files")
             git(self.root, "worktree", "add", "-b", self.branch, str(self.wt), base)
@@ -291,7 +356,6 @@ class Ticket:
                 config=sha(self.root / ".fixctl.toml"),
                 reviewer=hashlib.sha256(self.reviewer().encode()).hexdigest(),
                 uploader=hashlib.sha256(self.uploader().encode()).hexdigest(),
-                seals=cfg.get("governance", {}).get("require_seals", False)
-                or os.environ.get("FIXCTL_AGENT_SEALS") == "1",
+                seals=use_seals(cfg),
             ),
         )

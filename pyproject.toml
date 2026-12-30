@@ -57,4 +57,4 @@ pythonVersion = "3.12"
 venvPath = "."
 venv = ".venv"
 typeCheckingMode = "standard"
-include = ["fixctl", "tests"]
+include = ["fixctl", "tests", "tools"]

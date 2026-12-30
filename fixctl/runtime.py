@@ -1,4 +1,4 @@
-"""Install only the selected project runtime and accept named host events."""
+"""Accept named host events."""
 
 from __future__ import annotations
 
@@ -9,63 +9,15 @@ import sys
 from pathlib import Path
 
 from fixctl.core.shell import WRITE_TOOLS, check_shell_command
-from fixctl.decision import observe, submit_review
+from fixctl.decision import check_author, observe, submit_review
+from fixctl.errors import Blocked, diagnostic
+from fixctl.integrations import plan_install
 from fixctl.proof import unchanged, valid
 from fixctl.store import Record, Ticket, read, require, settings, sha, write
 
-RUNTIMES = {
-    "claude": (".claude", "commands", "settings.json"),
-    "codex": (".codex", "prompts", "hooks.json"),
-    "antigravity": (".agents", "workflows", "hooks.json"),
-}
-
 
 def install(root: Path, runtime: str) -> None:
-    folder, commands, config = RUNTIMES[runtime]
-    base = root / folder
-    require(base.resolve() == base, "Refusing linked runtime folder")
-    skill = Path(__file__).parent / "skill"
-    config_file = base / config
-    data = read(config_file) if config_file.exists() else {}
-    agy = runtime == "antigravity"
-    hooks = data.setdefault("fixctl" if agy else "hooks", {})
-    for event in ["PreToolUse", "Stop"] if agy else ["PreToolUse", "SubagentStop", "Stop"]:
-        entries = hooks.setdefault(event, [])
-        require(isinstance(entries, list), "Invalid runtime hook list")
-        hook = {"type": "command", "command": "fixctl hook"}
-        if any(h.get("command") == "fixctl hook" for e in entries for h in e.get("hooks", [e])):
-            continue
-        entry: Record = hook if agy and event == "Stop" else {"hooks": [hook]}
-        if event == "PreToolUse":
-            entry["matcher"] = (
-                "Bash|shell|exec|Write|Edit|MultiEdit|NotebookEdit|run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content"
-            )
-        entries.append(entry)
-    files = {base / "skills" / "fixctl" / p.relative_to(skill): p.read_text() for p in skill.rglob("*.md")}
-    files[base / commands / "fixctl.md"] = (
-        f"Read {folder}/skills/fixctl/SKILL.md and follow it for $ARGUMENTS.\n"
-    )
-    if runtime == "claude":
-        for role in (skill / "roles").glob("*.md"):
-            files[base / "agents" / f"fixctl-{role.name}"] = (
-                f"---\nname: fixctl-{role.stem}\ndescription: Independent fixctl {role.stem}\n---\n\n"
-                + role.read_text()
-            )
-    for file, body in files.items():
-        require(file.resolve() == file, "Refusing linked skill files")
-        file.parent.mkdir(exist_ok=True, parents=True)
-        file.write_text(body)
-    write(config_file, data)
-    # Only retire unmodified files installed by the five-command release.
-    legacy = {
-        base
-        / "skills/fixctl/roles/reproducer.md": "722c4693b61dfe8a354c8af4e5277fdb0ace6652139fc1861dc98372947003b5",
-        base
-        / "agents/fixctl-reproducer.md": "26cd64436a5c57767adb096499994e715fb830c76a4d3906321f3ff75854607f",
-    }
-    for path, expected in legacy.items():
-        if path.is_file() and path.resolve() == path and sha(path) == expected:
-            path.unlink()
+    plan_install(root, runtime).apply()
 
 
 def stop(root: Path, actor: str, role: str) -> None:
@@ -74,7 +26,7 @@ def stop(root: Path, actor: str, role: str) -> None:
         pending = t.private / "pending"
         if not pending.is_file() or read(pending)["actor"] != actor:
             continue
-        with t.locked():
+        with t.locked(wait=2):
             record = read(pending)
             require(record["actor"] == actor and record["role"] == role, "Mismatched host role")
             if role == "fixctl-fixer":
@@ -151,7 +103,10 @@ def guard(event: Record, root: Path) -> None:
             content = args.get("content")
             require(isinstance(content, str), "Write the complete review once")
             with t.locked():
-                require(observe(t)["task"] == "review", "No review due")
+                now = observe(t)
+                require(now["task"] == "review", "No review due")
+                if t.load("issue")["seals"]:
+                    check_author(t, now["head"], actor)
                 write(
                     t.private / "pending",
                     dict(actor=actor, role=role, digest=hashlib.sha256(content.encode()).hexdigest()),
@@ -171,8 +126,12 @@ def guard(event: Record, root: Path) -> None:
             proof = t.load("evidence")
             unchanged(t, issue, proof)
             require(valid(t, proof.get("base", {}), issue["base"]), "Reproduce the defect first")
-            if issue["seals"]:
-                require(role == "fixctl-fixer" and agent, "Expected a named fixer")
+            if issue["seals"] and (role != "fixctl-fixer" or not agent):
+                raise Blocked(
+                    "NAMED_FIXER_REQUIRED",
+                    "Expected a named fixer",
+                    "Assign the worktree to fixctl-fixer before editing.",
+                )
             if role == "fixctl-fixer" and agent:
                 with t.locked():
                     write(t.private / "pending", dict(actor=actor, role=role))
@@ -191,7 +150,8 @@ def handle_hook_event(event: Record, repo_root: Path | None = None) -> tuple[int
         guard(event, root)
         return 0, ""
     except (ValueError, OSError, TypeError, KeyError, AttributeError) as exc:
-        return 2, str(exc)
+        error = diagnostic(exc)
+        return 2, f"{error['code']} {error['message']} · {error['next_action']}"
 
 
 def hook() -> int:

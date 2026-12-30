@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from workload import cli, fix, fixture, revision
+from workload import cli, fix, fixture, report, revision
 
 from fixctl.decision import observe, submit_review
 from fixctl.store import write
@@ -106,7 +106,7 @@ def test_scoped_views_and_usage(tmp_path, capsys):
     assert view("--role", "fixer")["findings_file"] == "review.json"
     assert "private diagnosis" not in str(view("--role", "reviewer"))
     assert view("--role", "investigator")["base_log"].endswith("/probe.log")
-    assert view("--perf")["perf"]["usage"] is None
+    assert report(t)["usage"] is None
     sample = dict(ticket=t.id, id="a", input=120, cached=90, output=12)
     rows = [
         sample,
@@ -120,7 +120,7 @@ def test_scoped_views_and_usage(tmp_path, capsys):
     usage.write_text("\n".join(json.dumps(r) for r in rows) + "\ninvalid\n")
     events = t.private / "events.jsonl"
     before = events.read_bytes()
-    stats = view("--timeline")["perf"]
+    stats = report(t, True)
     assert stats["usage"] == dict(
         requests=2, skipped=4, total=264, cached=180, uncached_plus_output=84, cost_microusd=None
     )
@@ -129,16 +129,16 @@ def test_scoped_views_and_usage(tmp_path, capsys):
     assert "private diagnosis" not in str(stats["timeline"])
     assert events.read_bytes() == before
     usage.write_text(json.dumps(dict(sample, cached=None)))
-    assert view("--perf")["perf"]["usage"]["uncached_plus_output"] is None
+    assert report(t)["usage"]["uncached_plus_output"] is None
     revision(t)
     cli(t, "verify", "--review")
     cli(t, "publish", "--dry-run")
-    assert view("--perf")["perf"]["first_published_at"] is None
+    assert report(t)["first_published_at"] is None
     cli(t, "publish")
-    stats = view("--perf")["perf"]
+    stats = report(t)
     assert stats["engineering_seconds"] > 0
     cli(t, "publish")
-    assert stats == view("--perf")["perf"]
+    assert stats == report(t)
 
 
 def test_isolated_workers_overlap_and_failed_view_expires(tmp_path, capsys):
@@ -167,26 +167,31 @@ exit 2
     cli(t, "verify", ok=False)
     assert (t.path / "probe").read_text() != (t.path / "test").read_text()
     capsys.readouterr()
-    cli(t, "next", "--failed", "--perf")
+    cli(t, "next", "--failed")
     out = capsys.readouterr().out
     assert "private-diagnostic" not in out
-    assert json.loads(out)["perf"]["failed_verifications"] == 1
-    assert json.loads(out)["perf"]["verification_seconds"] > 0
+    assert report(t)["failed_verifications"] == 1
+    assert report(t)["verification_seconds"] > 0
     (failed,) = json.loads(out)["failures"]
     assert failed["phase"] == "tests-0" and failed["exit"] == 1
     assert "private-diagnostic" in (t.path / failed["log"]).read_text()
+    probe_finished = bool(t.load("evidence").get("partial", {}).get("run"))
     (t.path / "ready").touch()
     cli(t, "verify")
     assert observe(t)["task"] == "review"
     capsys.readouterr()
     cli(t, "next", "--failed")
     assert json.loads(capsys.readouterr().out)["failures"] == []
-    assert len(list(t.artifacts.glob("*/probe.log"))) == 2
+    assert len(list(t.artifacts.glob("*/probe.log"))) == (2 if probe_finished else 3)
 
 
 @pytest.mark.parametrize(
     "settings",
     [
+        'python="uv run python"',
+        "python=[]",
+        'python=["python", 1]',
+        'python=[" "]',
         "isolated_checks=true",
         "workers=2",
         "workers=0",
